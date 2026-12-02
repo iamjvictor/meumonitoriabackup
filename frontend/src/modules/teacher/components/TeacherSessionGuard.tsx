@@ -44,9 +44,9 @@ export function TeacherSessionGuard({ children }: TeacherSessionGuardProps) {
 
   if (isCheckingSession) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#F5F1E8] text-[#132E20]">
-        <div className="flex items-center gap-3 text-sm font-semibold text-slate-600">
-          <LoaderCircle className="h-5 w-5 animate-spin text-emerald-700" aria-hidden="true" />
+      <main className="bg-forest-beige-mesh flex min-h-screen items-center justify-center px-4 text-[#2C1E16]">
+        <div className="glass-surface-warm flex items-center gap-3 rounded-2xl px-6 py-4 text-sm font-semibold text-[#2C1E16] shadow-[0_14px_34px_-18px_rgba(8,22,14,0.4)]">
+          <LoaderCircle className="h-5 w-5 animate-spin text-[#2E5B37]" aria-hidden="true" />
           Verificando sua sessão...
         </div>
       </main>

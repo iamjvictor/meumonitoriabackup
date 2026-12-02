@@ -785,7 +785,7 @@ export function MonitorQuestionsReviewTab(props: MonitorQuestionsReviewTabProps)
                                 <QuestionRichText
                                   text={q.prompt}
                                   assets={(q.visualAssets ?? []).filter((asset) => asset.role === 'STATEMENT')}
-                                  className="text-base font-bold text-[#132E20] leading-relaxed"
+                                  className="text-base font-bold text-[#132E20] leading-relaxed [&_p]:text-justify"
                                   variant="statement"
                                 />
                               </div>

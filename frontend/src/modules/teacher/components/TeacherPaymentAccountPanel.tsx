@@ -36,7 +36,7 @@ type Props = {
   isFormOpen?: boolean;
   onFormOpenChange?: (open: boolean) => void;
   initialAccount?: PaymentAccount | null;
-  variant?: 'standalone' | 'extension';
+  variant?: 'standalone' | 'extension' | 'compact';
 };
 
 function formatPhone(value: string) {
@@ -183,6 +183,7 @@ const statusToneClasses = {
 
 export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccountChange, onAccountLoaded, isFormOpen = false, onFormOpenChange, initialAccount, variant = 'standalone' }: Props) {
   const isExtension = variant === 'extension';
+  const isCompact = variant === 'compact';
   const [account, setAccount] = useState<PaymentAccount | null>(initialAccount ?? null);
   const [form, setForm] = useState<PaymentAccountInput>(() => initialForm(teacher));
   const [loading, setLoading] = useState(true);
@@ -403,7 +404,32 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
   }
 
   if (!teacher) return null;
-  if (loading) return <section className={`border border-slate-200 bg-white p-6 shadow-sm ${isExtension ? 'rounded-b-3xl rounded-t-none border-t-0 -mt-px mb-8' : 'rounded-3xl'}`}><div className="flex items-center gap-3 text-sm font-semibold text-slate-600"><Loader2 className="h-5 w-5 animate-spin text-[#2E5B37]" /> Consultando sua conta de recebimento...</div></section>;
+  if (loading) {
+    return (
+      <section
+        aria-busy="true"
+        aria-label="Consultando conta de recebimento"
+        className={`glass-surface-warm shadow-[0_14px_34px_-18px_rgba(8,22,14,0.35)] ${
+          isCompact
+            ? 'rounded-[18px] p-3.5'
+            : isExtension
+              ? '-mt-px mb-6 rounded-b-[22px] rounded-t-none border-t-0 p-6'
+              : 'rounded-[22px] p-6'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 shrink-0 animate-pulse rounded-xl bg-[#3E2B20]/12" />
+            <div className="space-y-1.5">
+              <div className="h-3 w-36 animate-pulse rounded bg-[#3E2B20]/12" />
+              <div className="h-3.5 w-48 animate-pulse rounded bg-[#2C1E16]/14" />
+            </div>
+          </div>
+          <div className="h-9 w-28 shrink-0 animate-pulse rounded-full bg-[#3E2B20]/12" />
+        </div>
+      </section>
+    );
+  }
 
   if (account) {
     const status = statusCopy(account);
@@ -423,24 +449,93 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
       : statusOverview.label === 'Aprovada'
         ? 'bg-emerald-700'
         : 'bg-rose-700';
-    return <section className={`overflow-hidden border border-slate-200 bg-white shadow-sm ${isExtension ? 'rounded-b-3xl rounded-t-none border-t-0 -mt-px mb-8' : 'rounded-3xl'}`}>
-      <div className={`${statusHeaderClass} p-6 text-white`}>
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex gap-4">
-          <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${statusToneClasses[status.tone as keyof typeof statusToneClasses]}`}><StatusIcon className="h-5 w-5" /></div>
-          <div><p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-white/80">Conta de recebimento Asaas</p><h2 className="mt-1 text-xl font-bold text-white">{statusOverview.label}</h2><p className="mt-1 max-w-xl text-sm leading-6 text-white/90">{statusOverview.description}</p></div>
+    return (
+      <section
+        className={`glass-surface-warm overflow-hidden shadow-[0_14px_34px_-18px_rgba(8,22,14,0.35)] ${
+          isExtension ? '-mt-px mb-6 rounded-b-[22px] rounded-t-none border-t-0' : 'rounded-[22px]'
+        }`}
+      >
+        <div className={`${statusHeaderClass} p-5 text-white sm:p-6`}>
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex gap-4">
+              <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${statusToneClasses[status.tone as keyof typeof statusToneClasses]}`}>
+                <StatusIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-white/80">Conta de recebimento Asaas</p>
+                <h2 className="mt-1 font-heading text-xl font-bold text-white">{statusOverview.label}</h2>
+                <p className="mt-1 max-w-xl text-sm leading-6 text-white/90">{statusOverview.description}</p>
+              </div>
+            </div>
+            {dashboardUrl && statusOverview.label === 'Aprovada' ? (
+              <a
+                href={dashboardUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#F5F1E8] px-4 py-3 text-xs font-bold text-[#132E20] transition hover:bg-white"
+              >
+                <span>Abrir painel Asaas</span>
+                <ArrowUpRight className="h-4 w-4" />
+              </a>
+            ) : (
+              <a
+                href={onboardingUrl || dashboardUrl || 'https://www.asaas.com/login'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#F5F1E8] px-4 py-3 text-xs font-bold text-[#132E20] transition hover:bg-white"
+              >
+                <span>Concluir ativação e enviar documentos</span>
+                <ArrowUpRight className="h-4 w-4" />
+              </a>
+            )}
+          </div>
         </div>
-        {dashboardUrl && statusOverview.label === 'Aprovada' ? <a href={dashboardUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-xs font-bold text-[#123B68] transition hover:bg-blue-50"><span>Abrir painel Asaas</span><ArrowUpRight className="h-4 w-4" /></a> : <a href={onboardingUrl || dashboardUrl || 'https://www.asaas.com/login'} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-xs font-bold text-[#123B68] transition hover:bg-blue-50"><span>Concluir ativação e enviar documentos</span><ArrowUpRight className="h-4 w-4" /></a>}
-      </div>
-      </div>
-      {account.webhookSyncState && account.webhookSyncState !== 'ACTIVE' && <div className={`mx-6 mt-5 flex gap-3 rounded-xl border p-4 text-sm ${account.webhookSyncState === 'FAILED' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`} role="status">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>{account.webhookSyncState === 'FAILED' ? 'Não foi possível ativar as notificações automáticas do Asaas. Nossa equipe precisa revisar essa configuração.' : 'Estamos concluindo a configuração das notificações automáticas do Asaas. A atualização continuará em segundo plano.'}</span>
-      </div>}
-      <div className="grid gap-3 p-6 sm:grid-cols-2 lg:grid-cols-4">{kpis.map(([label, value]) => <div key={label} className="rounded-2xl border border-slate-100 bg-slate-50 p-4"><span className="block text-xs font-bold text-slate-500">{label}</span>{overviewLoading ? <div className="mt-3 h-7 w-28 animate-pulse rounded bg-slate-200" aria-label="Carregando indicador" /> : <strong className="mt-2 block text-lg text-[#132E20]">{value}</strong>}</div>)}</div>
-      <p className="px-6 pb-4 text-xs text-slate-500">Prazo estimado: 2 dias úteis</p>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-6 pb-6 text-xs text-slate-500">{overviewError ? <span role="alert">{overviewRetryable ? 'Não foi possível atualizar os indicadores.' : overviewError}</span> : metrics ? <span>Atualizado em {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(metrics.asOf))}</span> : <span>Indicadores financeiros indisponíveis no momento.</span>}{overviewError && overviewRetryable && <button type="button" onClick={() => void loadOverview()} className="font-bold text-[#123B68] underline">Tentar novamente</button>}</div>
-    </section>;
+        {account.webhookSyncState && account.webhookSyncState !== 'ACTIVE' && (
+          <div
+            className={`mx-5 mt-5 flex gap-3 rounded-xl border p-4 text-sm sm:mx-6 ${
+              account.webhookSyncState === 'FAILED'
+                ? 'border-rose-300/80 bg-rose-50/90 text-rose-900'
+                : 'border-amber-300/80 bg-amber-50/90 text-amber-950'
+            }`}
+            role="status"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              {account.webhookSyncState === 'FAILED'
+                ? 'Não foi possível ativar as notificações automáticas do Asaas. Nossa equipe precisa revisar essa configuração.'
+                : 'Estamos concluindo a configuração das notificações automáticas do Asaas. A atualização continuará em segundo plano.'}
+            </span>
+          </div>
+        )}
+        <div className="grid gap-3.5 p-5 sm:grid-cols-2 sm:p-6 lg:grid-cols-4">
+          {kpis.map(([label, value]) => (
+            <div key={label} className="rounded-2xl border border-[#2C1E16]/10 bg-white/70 p-4">
+              <span className="block text-xs font-bold text-[#7D6352]">{label}</span>
+              {overviewLoading ? (
+                <div className="mt-3 h-7 w-28 animate-pulse rounded bg-[#2C1E16]/10" aria-label="Carregando indicador" />
+              ) : (
+                <strong className="mt-2 block font-heading text-lg text-[#132E20]">{value}</strong>
+              )}
+            </div>
+          ))}
+        </div>
+        <p className="px-5 pb-4 text-xs text-[#7D6352] sm:px-6">Prazo estimado: 2 dias úteis</p>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#2C1E16]/10 px-5 py-4 text-xs text-[#5A4233] sm:px-6">
+          {overviewError ? (
+            <span role="alert">{overviewRetryable ? 'Não foi possível atualizar os indicadores.' : overviewError}</span>
+          ) : metrics ? (
+            <span>Atualizado em {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(metrics.asOf))}</span>
+          ) : (
+            <span>Indicadores financeiros indisponíveis no momento.</span>
+          )}
+          {overviewError && overviewRetryable && (
+            <button type="button" onClick={() => void loadOverview()} className="font-bold text-[#2E5B37] underline cursor-pointer">
+              Tentar novamente
+            </button>
+          )}
+        </div>
+      </section>
+    );
   }
 
   const field = (
@@ -463,13 +558,13 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
 
     return (
       <div className="flex flex-col">
-        <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+        <div className="flex items-center justify-between text-xs font-semibold text-[#E6D9C6]">
           <label htmlFor={`input-${key}`} className="flex items-center gap-1.5 cursor-pointer">
             <span>{label}</span>
             {required ? (
-              <span className="text-rose-500 font-bold" title="Campo obrigatório">*</span>
+              <span className="font-bold text-rose-400" title="Campo obrigatório">*</span>
             ) : (
-              <span className="text-[10px] font-normal text-slate-400 font-sans">(opcional)</span>
+              <span className="font-sans text-[10px] font-normal text-[#9A8472]">(opcional)</span>
             )}
           </label>
           {extraBadge}
@@ -513,23 +608,23 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
                 });
               }
             }}
-            className={`min-h-11 w-full rounded-xl border px-3.5 text-sm font-normal text-slate-900 outline-none transition-all placeholder:text-slate-400 ${
+            className={`min-h-11 w-full rounded-xl border px-3.5 text-sm font-normal text-[#F5F1E8] outline-none transition-all placeholder:text-[#9A8472] ${
               fieldError
-                ? 'border-rose-400 bg-rose-50/20 text-rose-950 focus:border-rose-600 focus:ring-4 focus:ring-rose-500/10'
-                : 'border-slate-200 bg-white hover:border-slate-300 focus:border-[#2E5B37] focus:bg-white focus:ring-4 focus:ring-emerald-500/10'
+                ? 'border-rose-400 bg-rose-950/40 text-rose-100 focus:border-rose-300 focus:ring-2 focus:ring-rose-400/25'
+                : 'border-[#4D3B2F] bg-[#1C1510] hover:border-[#6A5243] focus:border-[#6BB57F] focus:ring-2 focus:ring-[#2E5B37]/40'
             }`}
           />
 
           {key === 'postalCode' && (
-            <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs text-slate-400 pointer-events-none">
+            <div className="pointer-events-none absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5 text-xs text-[#9A8472]">
               {cepLoading ? (
-                <span className="flex items-center gap-1 text-[11px] text-emerald-700 font-medium">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                <span className="flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
                   Buscando CEP...
                 </span>
               ) : cepSuccess ? (
-                <span className="flex items-center gap-1 text-[11px] text-emerald-600 font-semibold">
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
                   Localizado
                 </span>
               ) : null}
@@ -538,12 +633,12 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
         </div>
 
         {fieldError ? (
-          <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-rose-600 animate-in fade-in duration-200">
+          <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-rose-300 animate-in fade-in duration-200">
             <AlertCircle className="h-3 w-3 shrink-0" />
             <span>{fieldError}</span>
           </p>
         ) : helperText ? (
-          <p className="mt-1 text-[11px] text-slate-500">{helperText}</p>
+          <p className="mt-1 text-[11px] text-[#9A8472]">{helperText}</p>
         ) : null}
       </div>
     );
@@ -552,229 +647,260 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
   const cleanDocument = form.cpfCnpj.replace(/\D/g, '');
   const isIndividual = cleanDocument.length <= 11;
 
-  const accountForm = <>
-    {error && (
-      <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50/90 p-4 sm:p-5 text-rose-900 shadow-sm" role="alert">
-        <div className="flex items-start gap-3">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
-            <AlertCircle className="h-5 w-5" />
-          </div>
-          <div className="flex-1">
-            <h3 className="text-sm font-bold text-rose-900">Atenção ao preencher os dados cadastrais</h3>
-            <p className="mt-1 text-xs sm:text-sm text-rose-800 leading-relaxed">{error}</p>
-            <div className="mt-3 rounded-xl border border-rose-200/70 bg-white/70 p-3 text-xs text-slate-700">
-              <p className="font-semibold text-rose-950 mb-1.5">Dicas para aprovação imediata no Asaas:</p>
-              <ul className="space-y-1 list-disc list-inside text-slate-600">
-                <li><strong>CPF e Data de Nascimento:</strong> Devem ser idênticos aos cadastrados na Receita Federal.</li>
-                <li><strong>CEP e Endereço:</strong> Certifique-se de que o CEP existe e o logradouro está preenchido corretamente.</li>
-                <li><strong>Telefone celular:</strong> Deve ser um número ativo com DDD brasileiro válido.</li>
-              </ul>
+  const accountForm = (
+    <>
+      {error && (
+        <div className="mt-5 rounded-2xl border border-rose-500/40 bg-rose-950/60 p-4 text-rose-100 shadow-sm sm:p-5" role="alert">
+          <div className="flex items-start gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-300">
+              <AlertCircle className="h-5 w-5" />
             </div>
-          </div>
-        </div>
-      </div>
-    )}
-
-    <form onSubmit={submit} className="mt-6 space-y-6">
-      {/* Seção 1: Identificação */}
-      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 sm:p-5">
-        <div className="flex items-center justify-between border-b border-slate-200/60 pb-3 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-100 text-emerald-800">
-              <UserCheck className="h-4 w-4" />
-            </div>
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wide">
-                Identificação do Titular
-              </h3>
-              <p className="text-[11px] text-slate-500">Dados cadastrais na Receita Federal</p>
-            </div>
-          </div>
-          <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/60 rounded-full px-2.5 py-0.5">
-            {isIndividual ? 'Pessoa Física' : 'Pessoa Jurídica'}
-          </span>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            {field('name', 'Nome completo ou razão social', 'text', true, 'Nome conforme documento oficial')}
-          </div>
-          {field(
-            'cpfCnpj',
-            'CPF ou CNPJ',
-            'text',
-            true,
-            '000.000.000-00 ou 00.000.000/0000-00',
-            cleanDocument.length > 0 ? (
-              <span className="text-[10px] font-semibold text-slate-500">
-                {isIndividual ? 'CPF (11 dígitos)' : 'CNPJ (14 dígitos)'}
-              </span>
-            ) : null,
-          )}
-          {isIndividual ? (
-            field('birthDate', 'Data de nascimento', 'text', true, 'DD/MM/AAAA', null, 'O titular deve ter no mínimo 18 anos')
-          ) : (
-            <div className="flex flex-col">
-              <label htmlFor="input-companyType" className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                <span>Tipo de empresa</span>
-                <span className="text-rose-500 font-bold">*</span>
-              </label>
-              <div className="mt-1.5">
-                <select
-                  id="input-companyType"
-                  required
-                  value={form.companyType ?? ''}
-                  onChange={(event) => {
-                    const val = event.target.value as PaymentAccountInput['companyType'];
-                    setForm((current) => ({ ...current, companyType: val }));
-                    if (fieldErrors.companyType) {
-                      setFieldErrors((current) => {
-                        const copy = { ...current };
-                        delete copy.companyType;
-                        return copy;
-                      });
-                    }
-                  }}
-                  className={`min-h-11 w-full rounded-xl border px-3.5 text-sm font-normal text-slate-900 outline-none transition-all ${
-                    fieldErrors.companyType
-                      ? 'border-rose-400 bg-rose-50/20 text-rose-950 focus:border-rose-600 focus:ring-4 focus:ring-rose-500/10'
-                      : 'border-slate-200 bg-white hover:border-slate-300 focus:border-[#2E5B37] focus:bg-white focus:ring-4 focus:ring-emerald-500/10'
-                  }`}
-                >
-                  <option value="">Selecione o formato jurídico</option>
-                  <option value="MEI">MEI (Microempreendedor Individual)</option>
-                  <option value="LIMITED">LTDA (Sociedade Limitada)</option>
-                  <option value="INDIVIDUAL">Empresário Individual</option>
-                  <option value="ASSOCIATION">Associação</option>
-                </select>
+            <div className="flex-1">
+              <h3 className="text-sm font-bold text-rose-100">Atenção ao preencher os dados cadastrais</h3>
+              <p className="mt-1 text-xs leading-relaxed text-rose-200/90 sm:text-sm">{error}</p>
+              <div className="mt-3 rounded-xl border border-rose-400/25 bg-[#1C1510]/80 p-3 text-xs text-[#E6D9C6]">
+                <p className="mb-1.5 font-semibold text-rose-200">Dicas para aprovação imediata no Asaas:</p>
+                <ul className="list-inside list-disc space-y-1 text-[#D2C2AE]">
+                  <li><strong className="text-[#F5F1E8]">CPF e Data de Nascimento:</strong> Devem ser idênticos aos cadastrados na Receita Federal.</li>
+                  <li><strong className="text-[#F5F1E8]">CEP e Endereço:</strong> Certifique-se de que o CEP existe e o logradouro está preenchido corretamente.</li>
+                  <li><strong className="text-[#F5F1E8]">Telefone celular:</strong> Deve ser um número ativo com DDD brasileiro válido.</li>
+                </ul>
               </div>
-              {fieldErrors.companyType && (
-                <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-rose-600">
-                  <AlertCircle className="h-3 w-3 shrink-0" />
-                  <span>{fieldErrors.companyType}</span>
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Seção 2: Contato & Financeiro */}
-      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 sm:p-5">
-        <div className="flex items-center justify-between border-b border-slate-200/60 pb-3 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-100 text-blue-800">
-              <Wallet className="h-4 w-4" />
-            </div>
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wide">
-                Contato & Financeiro
-              </h3>
-              <p className="text-[11px] text-slate-500">Notificações da conta e volume de recebimento</p>
             </div>
           </div>
         </div>
+      )}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          {field('email', 'E-mail para repasses e avisos', 'email', true, 'seu@email.com')}
-          {field('mobilePhone', 'Celular com DDD (WhatsApp)', 'tel', true, '(00) 00000-0000')}
-          <div className="sm:col-span-2">
+      <form onSubmit={submit} className="mt-6 space-y-5">
+        {/* Seção 1: Identificação */}
+        <div className="rounded-2xl border border-[#4D3B2F] bg-[#32261E] p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#4D3B2F]/70 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">
+                <UserCheck className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#F5F1E8] sm:text-sm">
+                  Identificação do Titular
+                </h3>
+                <p className="text-[11px] text-[#D2C2AE]">Dados cadastrais na Receita Federal</p>
+              </div>
+            </div>
+            <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+              {isIndividual ? 'Pessoa Física' : 'Pessoa Jurídica'}
+            </span>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              {field('name', 'Nome completo ou razão social', 'text', true, 'Nome conforme documento oficial')}
+            </div>
             {field(
-              'incomeValue',
-              'Renda ou faturamento mensal estimado',
+              'cpfCnpj',
+              'CPF ou CNPJ',
               'text',
               true,
-              'R$ 0,00',
-              null,
-              'Valor estimado de movimentação mensal para fins cadastrais do BACEN',
+              '000.000.000-00 ou 00.000.000/0000-00',
+              cleanDocument.length > 0 ? (
+                <span className="text-[10px] font-semibold text-[#D2C2AE]">
+                  {isIndividual ? 'CPF (11 dígitos)' : 'CNPJ (14 dígitos)'}
+                </span>
+              ) : null,
+            )}
+            {isIndividual ? (
+              field('birthDate', 'Data de nascimento', 'text', true, 'DD/MM/AAAA', null, 'O titular deve ter no mínimo 18 anos')
+            ) : (
+              <div className="flex flex-col">
+                <label htmlFor="input-companyType" className="flex items-center gap-1.5 text-xs font-semibold text-[#E6D9C6]">
+                  <span>Tipo de empresa</span>
+                  <span className="font-bold text-rose-400">*</span>
+                </label>
+                <div className="mt-1.5">
+                  <select
+                    id="input-companyType"
+                    required
+                    value={form.companyType ?? ''}
+                    onChange={(event) => {
+                      const val = event.target.value as PaymentAccountInput['companyType'];
+                      setForm((current) => ({ ...current, companyType: val }));
+                      if (fieldErrors.companyType) {
+                        setFieldErrors((current) => {
+                          const copy = { ...current };
+                          delete copy.companyType;
+                          return copy;
+                        });
+                      }
+                    }}
+                    className={`min-h-11 w-full rounded-xl border px-3.5 text-sm font-normal text-[#F5F1E8] outline-none transition-all ${
+                      fieldErrors.companyType
+                        ? 'border-rose-400 bg-rose-950/40 text-rose-100 focus:border-rose-300 focus:ring-2 focus:ring-rose-400/25'
+                        : 'border-[#4D3B2F] bg-[#1C1510] hover:border-[#6A5243] focus:border-[#6BB57F] focus:ring-2 focus:ring-[#2E5B37]/40'
+                    }`}
+                  >
+                    <option value="" className="bg-[#1C1510]">Selecione o formato jurídico</option>
+                    <option value="MEI" className="bg-[#1C1510]">MEI (Microempreendedor Individual)</option>
+                    <option value="LIMITED" className="bg-[#1C1510]">LTDA (Sociedade Limitada)</option>
+                    <option value="INDIVIDUAL" className="bg-[#1C1510]">Empresário Individual</option>
+                    <option value="ASSOCIATION" className="bg-[#1C1510]">Associação</option>
+                  </select>
+                </div>
+                {fieldErrors.companyType && (
+                  <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-rose-300">
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                    <span>{fieldErrors.companyType}</span>
+                  </p>
+                )}
+              </div>
             )}
           </div>
         </div>
-      </div>
 
-      {/* Seção 3: Endereço */}
-      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 sm:p-5">
-        <div className="flex items-center justify-between border-b border-slate-200/60 pb-3 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-100 text-teal-800">
-              <MapPin className="h-4 w-4" />
+        {/* Seção 2: Contato & Financeiro */}
+        <div className="rounded-2xl border border-[#4D3B2F] bg-[#32261E] p-4 sm:p-5">
+          <div className="mb-4 flex items-center justify-between border-b border-[#4D3B2F]/70 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                <Wallet className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#F5F1E8] sm:text-sm">
+                  Contato &amp; Financeiro
+                </h3>
+                <p className="text-[11px] text-[#D2C2AE]">Notificações da conta e volume de recebimento</p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wide">
-                Endereço
-              </h3>
-              <p className="text-[11px] text-slate-500">Preenchimento automático ao digitar o CEP</p>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            {field('email', 'E-mail para repasses e avisos', 'email', true, 'seu@email.com')}
+            {field('mobilePhone', 'Celular com DDD (WhatsApp)', 'tel', true, '(00) 00000-0000')}
+            <div className="sm:col-span-2">
+              {field(
+                'incomeValue',
+                'Renda ou faturamento mensal estimado',
+                'text',
+                true,
+                'R$ 0,00',
+                null,
+                'Valor estimado de movimentação mensal para fins cadastrais do BACEN',
+              )}
             </div>
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            {field('postalCode', 'CEP', 'text', true, '00000-000', null, 'Digite o CEP para buscar rua e bairro automaticamente')}
+        {/* Seção 3: Endereço */}
+        <div className="rounded-2xl border border-[#4D3B2F] bg-[#32261E] p-4 sm:p-5">
+          <div className="mb-4 flex items-center justify-between border-b border-[#4D3B2F]/70 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">
+                <MapPin className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#F5F1E8] sm:text-sm">
+                  Endereço
+                </h3>
+                <p className="text-[11px] text-[#D2C2AE]">Preenchimento automático ao digitar o CEP</p>
+              </div>
+            </div>
           </div>
-          <div className="sm:col-span-2">
-            {field('address', 'Endereço (Rua, Avenida, Estrada...)', 'text', true, 'Ex: Av. Paulista')}
-          </div>
-          {field('addressNumber', 'Número', 'text', true, '123 ou S/N')}
-          {field('province', 'Bairro', 'text', true, 'Ex: Centro')}
-          <div className="sm:col-span-2">
-            {field('complement', 'Complemento', 'text', false, 'Apto, Bloco, Sala...')}
-          </div>
-        </div>
-      </div>
 
-      {/* Rodapé da modal */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-slate-200 pt-5 mt-2">
-        <p className="flex items-center gap-2 text-xs text-slate-500">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-[#2E5B37]" />
-          <span>A aprovação acontece no Asaas. Seus dados são criptografados de ponta a ponta.</span>
-        </p>
-        <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
-          <button
-            type="button"
-            onClick={() => onFormOpenChange?.(false)}
-            className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#132E20] hover:bg-[#23472B] px-6 py-3 text-xs sm:text-sm font-bold text-white shadow-lg shadow-emerald-950/20 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:cursor-wait disabled:opacity-60 cursor-pointer"
-          >
-            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            Iniciar configuração
-          </button>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              {field('postalCode', 'CEP', 'text', true, '00000-000', null, 'Digite o CEP para buscar rua e bairro automaticamente')}
+            </div>
+            <div className="sm:col-span-2">
+              {field('address', 'Endereço (Rua, Avenida, Estrada...)', 'text', true, 'Ex: Av. Paulista')}
+            </div>
+            {field('addressNumber', 'Número', 'text', true, '123 ou S/N')}
+            {field('province', 'Bairro', 'text', true, 'Ex: Centro')}
+            <div className="sm:col-span-2">
+              {field('complement', 'Complemento', 'text', false, 'Apto, Bloco, Sala...')}
+            </div>
+          </div>
         </div>
-      </div>
-    </form>
-  </>;
+
+        {/* Rodapé da modal */}
+        <div className="mt-2 flex flex-col items-center justify-between gap-4 border-t border-[#3E2F25] pt-5 sm:flex-row">
+          <p className="flex items-center gap-2 text-xs text-[#D2C2AE]">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>A aprovação acontece no Asaas. Seus dados são criptografados de ponta a ponta.</span>
+          </p>
+          <div className="flex w-full items-center justify-end gap-3 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => onFormOpenChange?.(false)}
+              className="min-h-11 rounded-xl border border-[#4D3B2F] bg-[#32261E] px-4 py-2.5 text-xs font-bold text-[#E6D9C6] transition-colors hover:bg-[#47362A] cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#2E5B37] px-6 py-3 text-xs font-bold text-white shadow-lg transition-all hover:bg-[#3A7045] disabled:cursor-wait disabled:opacity-60 sm:text-sm cursor-pointer"
+            >
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              Iniciar configuração
+            </button>
+          </div>
+        </div>
+      </form>
+    </>
+  );
 
   return <>
-    {isExtension ? (
-      <section className="w-full rounded-b-3xl rounded-t-none border-x border-b border-t border-amber-500/40 bg-gradient-to-r from-[#241708] via-[#331F0A] to-[#221507] p-6 sm:p-7 text-white shadow-xl relative overflow-hidden -mt-px mb-8">
-        {/* Glow de fundo âmbar */}
-        <div className="absolute -left-10 -bottom-10 w-56 h-56 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-4">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-[0_0_16px_rgba(245,158,11,0.25)]">
-              <AlertTriangle className="h-6 w-6 stroke-[2.2]" />
+    {isCompact ? (
+      <section className="relative w-full overflow-hidden rounded-[18px] border border-amber-600/35 bg-[#FFFAF0]/80 p-3.5 text-[#2C1E16] shadow-[0_10px_24px_-12px_rgba(19,46,32,0.18)] backdrop-blur-md">
+        <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-600/35 bg-amber-500/15 text-amber-700">
+              <AlertTriangle className="h-4 w-4 stroke-[2.2]" />
             </div>
-            <div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.11em] text-amber-800">
+                Pendência de ativação (Asaas)
+              </p>
+              <h2 className="mt-0.5 font-heading text-sm font-extrabold text-[#2C1E16]">
+                Configure sua conta de recebimento
+              </h2>
+              <p className="mt-0.5 text-xs leading-snug text-[#5A4233]">
+                Libere os repasses das suas vendas na vitrine.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onFormOpenChange?.(true)}
+            className="inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 px-4 py-2 text-xs font-extrabold text-white shadow-[0_8px_18px_rgba(217,119,6,0.3)] transition-all hover:from-amber-400 hover:to-amber-500 active:scale-[0.98]"
+          >
+            <span>Configurar</span>
+            <ArrowRight className="h-3.5 w-3.5 text-white" />
+          </button>
+        </div>
+      </section>
+    ) : isExtension ? (
+      <section className="relative -mt-px mb-6 w-full overflow-hidden rounded-b-[22px] rounded-t-none border-x border-b border-t border-white/15 bg-[#241B15]/92 p-5 text-[#F5F1E8] shadow-[0_18px_40px_-18px_rgba(8,22,14,0.5)] backdrop-blur-md sm:p-6">
+        <div className="pointer-events-none absolute -bottom-10 -left-10 h-56 w-56 rounded-full bg-amber-500/10 blur-3xl" />
+
+        <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-amber-500/40 bg-amber-500/15 text-amber-400">
+              <AlertTriangle className="h-5 w-5 stroke-[2.2]" />
+            </div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
                 </span>
-                <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-amber-400">
+                <p className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-amber-400">
                   Pendência de Ativação • Próximo passo para vender
                 </p>
               </div>
-              <h2 className="mt-1 text-lg sm:text-xl font-bold text-white font-heading">
+              <h2 className="mt-1 font-heading text-lg font-bold text-[#F5F1E8] sm:text-xl">
                 Configure sua conta de recebimento
               </h2>
-              <p className="mt-1 max-w-2xl text-xs sm:text-sm leading-relaxed text-amber-200/85">
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[#D2C2AE] sm:text-sm">
                 Informe os dados complementares para iniciar o cadastro da sua subconta no Asaas e liberar o recebimento dos repasses das vendas.
               </p>
             </div>
@@ -783,31 +909,32 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
           <button
             type="button"
             onClick={() => onFormOpenChange?.(true)}
-            className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 px-5 py-3 text-xs sm:text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/25 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+            className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-3 text-xs font-bold text-white shadow-md transition-all hover:bg-amber-500 active:scale-[0.98] sm:text-sm"
           >
-            <CreditCard className="h-4 w-4 text-slate-950" />
+            <CreditCard className="h-4 w-4 text-white" />
             <span>Configurar recebimento</span>
-            <ArrowRight className="h-4 w-4 text-slate-950" />
+            <ArrowRight className="h-4 w-4 text-white" />
           </button>
         </div>
       </section>
     ) : (
-      <section className="rounded-3xl border border-amber-400/60 bg-amber-50/80 p-6 shadow-sm">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+      <section className="relative w-full overflow-hidden rounded-[22px] border border-white/15 bg-[#241B15]/92 p-5 text-[#F5F1E8] shadow-[0_18px_40px_-18px_rgba(8,22,14,0.5)] backdrop-blur-md sm:p-6">
+        <div className="pointer-events-none absolute -bottom-10 -left-10 h-56 w-56 rounded-full bg-amber-500/10 blur-3xl" />
+        <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex gap-4">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-amber-500/40 bg-amber-500/15 text-amber-400">
               <CreditCard className="h-5 w-5" />
             </div>
             <div>
-              <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-amber-800">Próximo passo para vender</p>
-              <h2 className="mt-1 text-xl font-bold text-amber-950">Configure sua conta de recebimento</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-6 text-amber-900/80">Informe os dados complementares para iniciar o cadastro da sua subconta no Asaas.</p>
+              <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-amber-300">Próximo passo para vender</p>
+              <h2 className="mt-1 font-heading text-xl font-bold text-[#F5F1E8]">Configure sua conta de recebimento</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-6 text-[#D2C2AE]">Informe os dados complementares para iniciar o cadastro da sua subconta no Asaas.</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => onFormOpenChange?.(true)}
-            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-amber-600 px-5 py-3 text-xs font-bold text-white transition hover:bg-amber-700 cursor-pointer"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-amber-600 px-5 py-3 text-xs font-bold text-white shadow-md transition hover:bg-amber-500 cursor-pointer"
           >
             Configurar recebimento
           </button>
@@ -816,7 +943,7 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
     )}
     {isFormOpen && (
       <div
-        className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 p-3 sm:p-6 backdrop-blur-md overflow-y-auto"
+        className="fixed inset-0 z-[120] flex items-center justify-center overflow-y-auto bg-[#120D0A]/75 p-3 backdrop-blur-md sm:p-6"
         role="dialog"
         aria-modal="true"
         aria-labelledby="payment-account-modal-title"
@@ -824,32 +951,32 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
           if (e.target === e.currentTarget) onFormOpenChange?.(false);
         }}
       >
-        <div className="relative max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-[28px] border border-[#B7D5BE]/80 bg-white shadow-2xl">
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#1B432C] via-[#2E5B37] to-[#123B68]" />
+        <div className="relative max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-[24px] border border-[#4D3B2F] bg-[#241B15] text-[#F5F1E8] shadow-[0_32px_72px_-16px_rgba(10,6,3,0.78)]">
+          <div className="h-1.5 w-full bg-gradient-to-r from-[#2E5B37] via-[#4E9660] to-[#B7791F]" />
 
-          <div className="p-6 sm:p-8">
-            <div className="flex items-start justify-between gap-4">
+          <div className="p-5 sm:p-7">
+            <div className="flex items-start justify-between gap-4 border-b border-[#3E2F25] pb-5">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-[#2E5B37] border border-emerald-200/60">
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
                     Configuração de recebimento
                   </span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                  <span className="rounded-full border border-[#4D3B2F] bg-[#32261E] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#D2C2AE]">
                     Asaas
                   </span>
                 </div>
-                <h2 id="payment-account-modal-title" className="mt-2 text-xl sm:text-2xl font-bold text-[#132E20] font-heading">
+                <h2 id="payment-account-modal-title" className="mt-2.5 font-heading text-xl font-bold text-[#F5F1E8] sm:text-2xl">
                   Dados complementares da conta Asaas
                 </h2>
-                <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-600">
+                <p className="mt-1 text-xs leading-relaxed text-[#D2C2AE] sm:text-sm">
                   Esses dados serão enviados para iniciar a análise da sua conta de recebimento.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onFormOpenChange?.(false)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-800 transition cursor-pointer"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#4D3B2F] bg-[#32261E] text-[#D2C2AE] transition hover:bg-[#47362A] hover:text-white cursor-pointer"
                 aria-label="Fechar"
               >
                 <X className="h-4 w-4" />

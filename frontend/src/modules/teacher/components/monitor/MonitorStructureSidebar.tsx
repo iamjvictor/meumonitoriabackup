@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ArrowLeft, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderTree, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderTree, GripVertical, Plus, Trash2, X } from 'lucide-react';
 import type { TeacherMonitor } from '@/modules/teacher/services/TeacherMonitorService';
+import type { MonitorLeafMoveInput, MonitorStructureKind, MonitorStructureMoveInput, MonitorStructureReorderInput } from '@/modules/teacher/services/TeacherMonitorService';
 import { isTeacherDocumentProcessing, isTeacherDocumentValid, type TeacherDocumentStatus } from '@/modules/teacher/models/document-status';
 
 type SidebarItem = { subjectId?: string; subjectName?: string; topicId?: string; topicName?: string; status: TeacherDocumentStatus | string };
@@ -30,6 +31,11 @@ export interface MonitorStructureSidebarProps {
   setSelectedSubjectId: (subjectId: string) => void;
   setSelectedTopic: (topic: string | null) => void;
   handleDeleteTopic: (subjectId: string, topicId: string | undefined, topic: string) => void;
+  onReorderStructure: (input: MonitorStructureReorderInput) => Promise<boolean>;
+  onMoveStructureFolder: (input: MonitorStructureMoveInput) => Promise<boolean>;
+  onMoveLeafFolder: (input: MonitorLeafMoveInput) => Promise<boolean>;
+  structureNotice: string | null;
+  isSavingStructure: boolean;
 }
 
 export function MonitorStructureSidebar({
@@ -37,15 +43,205 @@ export function MonitorStructureSidebar({
   documents, questions, flashcards, activeTopicInputSubjectId, newTopicName, newTopicDefinition,
   openAddSubjectModal, selectSubject, setActiveTopicInputSubjectId, setNewTopicName, setNewTopicDefinition,
   handleDeleteSubject, handleAddTopic, setSelectedSubjectId, setSelectedTopic, handleDeleteTopic,
+  onReorderStructure, onMoveStructureFolder, onMoveLeafFolder, structureNotice, isSavingStructure,
 }: MonitorStructureSidebarProps) {
   void selectedSubjectId;
   void selectedTopicId;
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  useEffect(() => {
+    const resetForMobile = () => {
+      if (window.innerWidth < 1024) setIsCollapsed(false);
+    };
+    window.addEventListener('resize', resetForMobile);
+    return () => window.removeEventListener('resize', resetForMobile);
+  }, []);
   const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>({});
   const [expandedSubtopics, setExpandedSubtopics] = useState<Record<string, boolean>>({});
   const [activeChildInputKey, setActiveChildInputKey] = useState<string | null>(null);
   const [newChildName, setNewChildName] = useState('');
+  const [keyboardMove, setKeyboardMove] = useState<{ id: string; target: number; position: number } | null>(null);
+  const [dragKind, setDragKind] = useState<MonitorStructureKind | null>(null);
+  const [dropHint, setDropHint] = useState<{ id: string; mode: 'inside' | 'before' | 'after' } | null>(null);
+  const [dragAnnouncement, setDragAnnouncement] = useState('');
+
+  const announceMutation = (mutation: Promise<boolean>, success: string) => {
+    setDragAnnouncement('Salvando alteração…');
+    void mutation.then((saved) => {
+      setDragAnnouncement(saved ? success : 'Não foi possível salvar a nova ordem.');
+    });
+  };
+
+  const siblingsFor = (kind: MonitorStructureKind, parentId: string) => {
+    if (kind === 'subject') return monitor.subjects;
+    if (kind === 'topic') return monitor.subjects.find((subject) => subject.id === parentId)?.topicRefs ?? [];
+    if (kind === 'subtopic') return monitor.subjects.flatMap((subject) => subject.topicRefs).find((topic) => topic.id === parentId)?.subtopics ?? [];
+    return monitor.subjects.flatMap((subject) => subject.topicRefs).flatMap((topic) => topic.subtopics).find((subtopic) => subtopic.id === parentId)?.subsubtopics ?? [];
+  };
+
+  const parentFor = (kind: MonitorStructureKind, nodeId: string) => {
+    if (kind === 'subject') return monitor.id;
+    if (kind === 'topic') return monitor.subjects.find((subject) => subject.topicRefs.some((topic) => topic.id === nodeId))?.id ?? '';
+    if (kind === 'subtopic') return monitor.subjects.flatMap((subject) => subject.topicRefs).find((topic) => topic.subtopics.some((subtopic) => subtopic.id === nodeId))?.id ?? '';
+    return monitor.subjects.flatMap((subject) => subject.topicRefs).flatMap((topic) => topic.subtopics).find((subtopic) => subtopic.subsubtopics.some((leaf) => leaf.id === nodeId))?.id ?? '';
+  };
+
+  const handleDragStart = (event: React.DragEvent, kind: MonitorStructureKind, id: string) => {
+    if (isSavingStructure) { event.preventDefault(); return; }
+    event.stopPropagation();
+    setDragKind(kind);
+    const parentId = parentFor(kind, id);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-monitor-structure-node', JSON.stringify({ kind, id, parentId }));
+    setDragAnnouncement(`Movendo ${kind}. Escolha uma pasta de mesmo nível ou um pai compatível.`);
+  };
+
+  const insertionIndex = (event: React.DragEvent, index: number) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return event.clientY > rect.top + rect.height / 2 ? index + 1 : index;
+  };
+
+  const performDrop = (event: React.DragEvent, targetKind: MonitorStructureKind, targetParentId: string, targetIndex: number) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDropHint(null);
+    setDragKind(null);
+    if (isSavingStructure) return;
+    let dragged: { kind: MonitorStructureKind; id: string; parentId: string } | null = null;
+    try { dragged = JSON.parse(event.dataTransfer.getData('application/x-monitor-structure-node')); } catch { return; }
+    if (!dragged || dragged.kind !== targetKind) {
+      setDragAnnouncement('Este destino aceita apenas pastas do mesmo nível.');
+      return;
+    }
+    const sourceNodes = siblingsFor(dragged.kind, dragged.parentId);
+    const targetNodes = siblingsFor(targetKind, targetParentId);
+    const expectedSourceIds = sourceNodes.map((node) => node.id);
+    const expectedTargetIds = targetNodes.map((node) => node.id);
+    if (!expectedSourceIds.includes(dragged.id) || !targetParentId) {
+      setDragAnnouncement('Não foi possível identificar a pasta de origem ou destino.');
+      return;
+    }
+    if (dragged.parentId === targetParentId) {
+      const reordered = expectedSourceIds.filter((id) => id !== dragged!.id);
+      const sourceIndex = expectedSourceIds.indexOf(dragged.id);
+      const adjustedIndex = Math.max(0, Math.min(reordered.length, targetIndex - (sourceIndex < targetIndex ? 1 : 0)));
+      reordered.splice(adjustedIndex, 0, dragged.id);
+      if (reordered.every((id, index) => id === expectedSourceIds[index])) return;
+      announceMutation(
+        onReorderStructure({ kind: targetKind, parentId: targetParentId, expectedIds: expectedSourceIds, orderedIds: reordered }),
+        'Nova ordem salva.',
+      );
+      return;
+    }
+    if (dragged.kind === 'topic' || dragged.kind === 'subtopic') {
+      announceMutation(
+        onMoveStructureFolder({ kind: dragged.kind, nodeId: dragged.id, expectedSourceParentId: dragged.parentId, targetParentId, expectedSourceIds, expectedTargetIds, targetIndex }),
+        'Pasta movida. Questões e classificações vinculadas acompanham a pasta.',
+      );
+    } else if (dragged.kind === 'subsubtopic') {
+      announceMutation(
+        onMoveLeafFolder({ leafId: dragged.id, expectedSourceParentId: dragged.parentId, targetParentId, expectedSourceIds, expectedTargetIds, targetIndex }),
+        'Pasta movida. Questões e classificações vinculadas acompanham a pasta.',
+      );
+    } else {
+      setDragAnnouncement('Matérias só podem ser reordenadas dentro do monitor.');
+      return;
+    }
+  };
+
+  const draggedFrom = (event: React.DragEvent): { kind: MonitorStructureKind; id: string; parentId: string } | null => {
+    try { return JSON.parse(event.dataTransfer.getData('application/x-monitor-structure-node')); } catch { return null; }
+  };
+
+  const handleDropOnNode = (event: React.DragEvent, kind: MonitorStructureKind, parentId: string, nodeId: string, targetIndex: number) => {
+    const dragged = draggedFrom(event);
+    if (!dragged) return;
+    if (dragged.kind === kind) {
+      performDrop(event, kind, parentId, targetIndex);
+      return;
+    }
+    const childKind: Partial<Record<MonitorStructureKind, MonitorStructureKind>> = { subject: 'topic', topic: 'subtopic', subtopic: 'subsubtopic' };
+    if (childKind[kind] === dragged.kind) {
+      performDrop(event, dragged.kind, nodeId, siblingsFor(dragged.kind, nodeId).length);
+      return;
+    }
+    setDragAnnouncement('Esse destino não aceita pastas desse nível.');
+  };
+
+  const getMoveTargets = (kind: MonitorStructureKind, nodeId: string) => {
+    const sourceParentId = parentFor(kind, nodeId);
+    if (kind === 'topic') return monitor.subjects.filter((subject) => subject.id !== sourceParentId).map((subject) => ({ id: subject.id, label: subject.name }));
+    if (kind === 'subtopic') return monitor.subjects.flatMap((subject) => subject.topicRefs.map((topic) => ({ id: topic.id, label: `${subject.name} / ${topic.name}` }))).filter((target) => target.id !== sourceParentId);
+    if (kind === 'subsubtopic') return monitor.subjects.flatMap((subject) => subject.topicRefs.flatMap((topic) => topic.subtopics.map((subtopic) => ({ id: subtopic.id, label: `${subject.name} / ${topic.name} / ${subtopic.name}` })))).filter((target) => target.id !== sourceParentId);
+    return [];
+  };
+
+  const renderHandle = (kind: MonitorStructureKind, parentId: string, nodeId: string, nodeName: string) => {
+    const ids = siblingsFor(kind, parentId).map((node) => node.id);
+    const index = ids.indexOf(nodeId);
+    const targets = getMoveTargets(kind, nodeId);
+    const active = keyboardMove?.id === nodeId;
+    return <button type="button" draggable={!isSavingStructure} disabled={isSavingStructure}
+      aria-label={`Organizar ${nodeName}`} title="Espaço inicia; setas organizam; Enter confirma; Escape cancela"
+      onClick={(event) => event.stopPropagation()}
+      onDragStart={(event) => handleDragStart(event, kind, nodeId)}
+      onDragEnd={() => { setDropHint(null); setDragKind(null); }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && active) { event.preventDefault(); setKeyboardMove(null); setDragAnnouncement('Movimento cancelado.'); return; }
+        if ((event.key === ' ' || event.key === 'Enter') && !active) { event.preventDefault(); setKeyboardMove({ id: nodeId, target: -1, position: index }); setDragAnnouncement(`${nodeName} selecionada. Setas para cima e baixo escolhem posição; direita e esquerda escolhem destino; Enter confirma; Escape cancela.`); return; }
+        if (!active || !keyboardMove) return;
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault(); const next = keyboardMove.position + (event.key === 'ArrowUp' ? -1 : 1);
+          if (next < 0 || next >= ids.length) { setDragAnnouncement('Limite da lista.'); return; }
+          setKeyboardMove({ id: nodeId, target: -1, position: next });
+          setDragAnnouncement(`Posição ${next + 1} de ${ids.length}. Enter confirma; Escape cancela.`); return;
+        }
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+          event.preventDefault(); if (!targets.length) { setDragAnnouncement('Não há outro destino compatível.'); return; }
+          const next = keyboardMove.target < 0 ? (event.key === 'ArrowRight' ? 0 : targets.length - 1) : (keyboardMove.target + (event.key === 'ArrowRight' ? 1 : -1) + targets.length) % targets.length;
+          setKeyboardMove({ id: nodeId, target: next, position: index }); setDragAnnouncement(`Destino: ${targets[next].label}. Enter confirma.`); return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault(); const target = targets[keyboardMove.target];
+          if (!target) {
+            setKeyboardMove(null);
+            if (keyboardMove.position === index || index < 0) { setDragAnnouncement('Nenhuma alteração.'); return; }
+            const orderedIds = [...ids]; orderedIds.splice(index, 1); orderedIds.splice(keyboardMove.position, 0, nodeId);
+            announceMutation(onReorderStructure({ kind, parentId, expectedIds: ids, orderedIds }), `${nodeName} reordenada.`); return;
+          }
+          const expectedTargetIds = siblingsFor(kind, target.id).map((node) => node.id);
+          const mutation = kind === 'topic' || kind === 'subtopic'
+            ? onMoveStructureFolder({ kind, nodeId, expectedSourceParentId: parentId, targetParentId: target.id, expectedSourceIds: ids, expectedTargetIds, targetIndex: expectedTargetIds.length })
+            : kind === 'subsubtopic' ? onMoveLeafFolder({ leafId: nodeId, expectedSourceParentId: parentId, targetParentId: target.id, expectedSourceIds: ids, expectedTargetIds, targetIndex: expectedTargetIds.length }) : null;
+          setKeyboardMove(null); if (mutation) announceMutation(mutation, `${nodeName} movida para ${target.label}.`);
+        }
+      }} className="shrink-0 rounded p-1 text-slate-500 hover:bg-emerald-50 focus-visible:outline-2 cursor-grab active:cursor-grabbing disabled:opacity-40">
+      <GripVertical className="h-4 w-4" aria-hidden="true" />
+    </button>;
+  };
+
+  const dragOver = (event: React.DragEvent, kind: MonitorStructureKind, nodeId: string, index: number) => {
+    event.stopPropagation();
+    const child: Partial<Record<MonitorStructureKind, MonitorStructureKind>> = { subject: 'topic', topic: 'subtopic', subtopic: 'subsubtopic' };
+    if (!dragKind || (dragKind !== kind && child[kind] !== dragKind)) { event.dataTransfer.dropEffect = 'none'; setDropHint(null); return; }
+    event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+    const mode = dragKind === child[kind] ? 'inside' : insertionIndex(event, index) === index ? 'before' : 'after';
+    setDropHint((old) => old?.id === nodeId && old.mode === mode ? old : { id: nodeId, mode });
+  };
+  const dropClass = (id: string) => dropHint?.id !== id ? '' : dropHint.mode === 'inside' ? ' ring-2 ring-emerald-500 bg-emerald-50' : dropHint.mode === 'before' ? ' border-t-4 border-t-emerald-500' : ' border-b-4 border-b-emerald-500';
+
+  const handleSelectSubject = (subjectId: string) => {
+    selectSubject(subjectId);
+    setMobileOpen(false);
+  };
+
+  const handleSelectTopic = (subjectId: string, topic: string) => {
+    setSelectedSubjectId(subjectId);
+    setSelectedTopic(topic);
+    setMobileOpen(false);
+  };
 
   const renderStatus = (topicDocs: SidebarItem[], topicQuestions: SidebarItem[]) => {
     const hasReported = topicQuestions.some((question) => question.status === 'reported');
@@ -96,7 +292,7 @@ export function MonitorStructureSidebar({
 
         {/* Lista Compacta de Matérias (Atalhos) */}
         <div className="flex-1 overflow-y-auto p-2 space-y-2.5 flex flex-col items-center">
-          {monitor.subjects.map((subject) => {
+          {monitor.subjects.map((subject, subjectIndex) => {
             const isCurrentSubject = selectedSubject?.id === subject.id;
 
             const subjectDocuments = documents.filter(
@@ -123,8 +319,10 @@ export function MonitorStructureSidebar({
               <button
                 key={subject.id}
                 type="button"
+                onDragOver={(event) => dragOver(event, 'subject', subject.id, subjectIndex)}
+                onDrop={(event) => handleDropOnNode(event, 'subject', monitor.id, subject.id, insertionIndex(event, subjectIndex))}
                 onClick={() => {
-                  selectSubject(subject.id);
+                  handleSelectSubject(subject.id);
                   setIsCollapsed(false);
                 }}
                 className={`relative p-2.5 rounded-xl border transition-all cursor-pointer flex flex-col items-center justify-center ${
@@ -163,7 +361,7 @@ export function MonitorStructureSidebar({
   }
 
   return (
-    <aside className={`h-[40vh] w-full shrink-0 bg-white border-b border-slate-200 flex flex-col overflow-hidden shadow-2xs z-10 lg:h-full lg:w-80 lg:border-b-0 lg:border-r transition-all duration-300 ${sidebarView === 'settings' ? 'hidden' : ''}`}>
+    <aside className={`${mobileOpen ? 'h-[40vh]' : 'h-auto'} w-full shrink-0 bg-white border-b border-slate-200 flex flex-col overflow-hidden shadow-2xs z-10 lg:h-full lg:w-80 lg:border-b-0 lg:border-r transition-all duration-300 ${sidebarView === 'settings' ? 'hidden' : ''}`}>
       <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
         <div className="flex min-w-0 items-center gap-2">
           <Link href="/professor" aria-label="Voltar ao painel do professor" title="Voltar ao painel do professor" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-emerald-800">
@@ -174,11 +372,14 @@ export function MonitorStructureSidebar({
         </div>
         
         <div className="flex items-center gap-2 shrink-0">
+          <button type="button" onClick={() => setMobileOpen((open) => !open)} aria-expanded={mobileOpen} aria-controls="monitor-structure-list" className="rounded-lg px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 lg:hidden">
+            {mobileOpen ? 'Fechar' : 'Abrir estrutura'}
+          </button>
           {/* Botão de Recolher Sidebar */}
           <button
             type="button"
             onClick={() => setIsCollapsed(true)}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 transition-colors cursor-pointer"
+            className="hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 transition-colors cursor-pointer lg:block"
             title="Recolher Estrutura do Monitor"
           >
             <ChevronLeft className="h-4 w-4 stroke-[2.5px]" />
@@ -186,6 +387,10 @@ export function MonitorStructureSidebar({
         </div>
       </div>
 
+      {structureNotice && <p role="alert" className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800">{structureNotice}</p>}
+      <p aria-live="polite" className="sr-only">{dragAnnouncement}</p>
+
+          <div id="monitor-structure-list" className={`${mobileOpen ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col lg:flex`}>
           {/* Adicionar Nova Matéria Button (Abre o Modal) */}
           <div className="p-3 border-b border-slate-100 bg-slate-50/40 shrink-0">
             <button
@@ -199,7 +404,7 @@ export function MonitorStructureSidebar({
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-            {monitor.subjects.map((subject) => {
+            {monitor.subjects.map((subject, subjectIndex) => {
               const isCurrentSubject = selectedSubject?.id === subject.id;
               const isDirectSubjectSelected = isCurrentSubject && selectedTopic === null;
               const isParentSubjectOfActiveTopic = isCurrentSubject && selectedTopic !== null;
@@ -229,7 +434,9 @@ export function MonitorStructureSidebar({
               return (
                 <div
                   key={subject.id}
-                  className={`rounded-xl border overflow-hidden shadow-2xs group transition-all ${
+                  onDragOver={(event) => dragOver(event, 'subject', subject.id, subjectIndex)}
+                  onDrop={(event) => handleDropOnNode(event, 'subject', monitor.id, subject.id, insertionIndex(event, subjectIndex))}
+                  className={`rounded-xl border overflow-hidden shadow-2xs group transition-all ${dropClass(subject.id)} ${
                     hasSubjectReported
                       ? 'border-rose-400/90 bg-rose-50/30 ring-2 ring-rose-200/70 animate-pulse'
                       : hasSubjectPending
@@ -246,11 +453,11 @@ export function MonitorStructureSidebar({
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => selectSubject(subject.id)}
+                    onClick={() => handleSelectSubject(subject.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        selectSubject(subject.id);
+                        handleSelectSubject(subject.id);
                       }
                     }}
                     className={`flex w-full items-center justify-between px-3.5 py-3 text-left text-sm font-semibold transition-all cursor-pointer select-none ${
@@ -296,6 +503,7 @@ export function MonitorStructureSidebar({
                       className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {renderHandle('subject', monitor.id, subject.id, subject.name)}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -384,7 +592,7 @@ export function MonitorStructureSidebar({
 
                   {/* Árvore de Tópicos: tópico raiz → subtópico → subsubtópico */}
                   <div className="p-2 space-y-1 bg-slate-50/40">
-                    {subject.topicRefs.map((topicRef) => {
+                    {subject.topicRefs.map((topicRef, topicIndex) => {
                       const topic = topicRef.name;
                       const topicId = topicRef.id;
                       const topicKey = `${subject.id}:${topicId}`;
@@ -399,7 +607,12 @@ export function MonitorStructureSidebar({
                       const subtopics = topicRef.subtopics ?? [];
 
                       return (
-                        <div key={topicKey} className="space-y-0.5">
+                        <div
+                          key={topicKey}
+                          className={`space-y-0.5 ${dropClass(topicId)}`}
+                          onDragOver={(event) => dragOver(event, 'topic', topicId, topicIndex)}
+                          onDrop={(event) => handleDropOnNode(event, 'topic', subject.id, topicId, insertionIndex(event, topicIndex))}
+                        >
                           <div className={`flex items-center rounded-lg text-xs transition-all group/topic ${hasTopicReported ? 'border border-rose-300 bg-rose-50 text-rose-950 font-bold shadow-2xs animate-pulse' : isTopicSelected ? 'bg-emerald-100 text-emerald-950 font-bold shadow-2xs border border-emerald-200' : 'text-slate-700 hover:bg-white hover:text-slate-900 hover:shadow-2xs'}`}>
                             <button type="button" onClick={() => setExpandedTopics((current) => ({ ...current, [topicKey]: !isExpanded }))} className="p-1.5 text-slate-400 hover:text-emerald-700 cursor-pointer" aria-label={`${isExpanded ? 'Recolher' : 'Expandir'} ${topic}`}>
                               {subtopics.length > 0 ? (isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />) : <span className="inline-block w-3.5" />}
@@ -408,10 +621,9 @@ export function MonitorStructureSidebar({
                               type="button"
                               onClick={() => {
                                 if (isTopicSelected) {
-                                  selectSubject(subject.id);
+                                  handleSelectSubject(subject.id);
                                 } else {
-                                  setSelectedSubjectId(subject.id);
-                                  setSelectedTopic(topic);
+                                  handleSelectTopic(subject.id, topic);
                                 }
                               }}
                               className={`flex min-w-0 flex-1 items-center justify-between py-1.5 pr-1 text-left cursor-pointer ${hasTopicReported ? 'border-l-2 border-rose-500 pl-2' : 'border-l-2 border-slate-300 pl-2'}`}
@@ -421,6 +633,7 @@ export function MonitorStructureSidebar({
                             </button>
                             <button type="button" onClick={() => handleDeleteTopic(subject.id, topicId, topic)} className="mr-1 p-0.5 text-slate-400 opacity-0 group-hover/topic:opacity-100 hover:text-rose-600 rounded transition-all cursor-pointer" title="Remover Tópico"><X className="h-3.5 w-3.5" /></button>
                             <button type="button" onClick={() => { setActiveChildInputKey(topicKey); setNewChildName(''); setExpandedTopics((current) => ({ ...current, [topicKey]: true })); }} className="mr-1 p-0.5 text-slate-400 opacity-0 group-hover/topic:opacity-100 hover:text-emerald-700 rounded transition-all cursor-pointer" title="Adicionar subtópico"><Plus className="h-3.5 w-3.5" /></button>
+                            {renderHandle('topic', subject.id, topicId, topic)}
                           </div>
 
                           {activeChildInputKey === topicKey && (
@@ -433,14 +646,19 @@ export function MonitorStructureSidebar({
 
                           {isExpanded && subtopics.length > 0 && (
                             <div className="ml-4 space-y-0.5 border-l border-slate-200 pl-1.5">
-                              {subtopics.map((subtopic) => {
+                              {subtopics.map((subtopic, subtopicIndex) => {
                                 const subtopicKey = `${topicKey}:${subtopic.id}`;
                                 const subtopicExpanded = expandedSubtopics[subtopicKey] ?? false;
                                 const subsubtopics = subtopic.subsubtopics ?? [];
                                 const selectionName = `${topic} > ${subtopic.name}`;
                                 const isSubtopicSelected = selectedTopic === selectionName && isCurrentSubject;
                                 return (
-                                  <div key={subtopicKey}>
+                                  <div
+                                    key={subtopicKey}
+                                    className={dropClass(subtopic.id)}
+                                    onDragOver={(event) => dragOver(event, 'subtopic', subtopic.id, subtopicIndex)}
+                                    onDrop={(event) => handleDropOnNode(event, 'subtopic', topicId, subtopic.id, insertionIndex(event, subtopicIndex))}
+                                  >
                                     <div className={`flex items-center rounded-md text-xs ${isSubtopicSelected ? 'bg-emerald-100 text-emerald-950 font-semibold' : 'text-slate-600 hover:bg-white'}`}>
                                       <button type="button" onClick={() => setExpandedSubtopics((current) => ({ ...current, [subtopicKey]: !subtopicExpanded }))} className="p-1.5 text-slate-400 hover:text-emerald-700 cursor-pointer" aria-label={`${subtopicExpanded ? 'Recolher' : 'Expandir'} ${subtopic.name}`}>
                                         {subsubtopics.length > 0 ? (subtopicExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />) : <span className="inline-block w-3.5" />}
@@ -449,10 +667,9 @@ export function MonitorStructureSidebar({
                                         type="button"
                                         onClick={() => {
                                           if (isSubtopicSelected) {
-                                            selectSubject(subject.id);
+                                            handleSelectSubject(subject.id);
                                           } else {
-                                            setSelectedSubjectId(subject.id);
-                                            setSelectedTopic(selectionName);
+                                            handleSelectTopic(subject.id, selectionName);
                                           }
                                         }}
                                         className="flex min-w-0 flex-1 items-center justify-between py-1.5 pr-1 text-left cursor-pointer"
@@ -460,6 +677,7 @@ export function MonitorStructureSidebar({
                                         <span className="truncate">{subtopic.name}</span>
                                       </button>
                                       <button type="button" onClick={() => { setActiveChildInputKey(subtopicKey); setNewChildName(''); setExpandedTopics((current) => ({ ...current, [topicKey]: true })); setExpandedSubtopics((current) => ({ ...current, [subtopicKey]: true })); }} className="mr-1 p-0.5 text-slate-400 opacity-0 hover:opacity-100 hover:text-emerald-700 rounded cursor-pointer" title="Adicionar sub-subtópico"><Plus className="h-3.5 w-3.5" /></button>
+                                      {renderHandle('subtopic', topicId, subtopic.id, subtopic.name)}
                                     </div>
                                     {activeChildInputKey === subtopicKey && (
                                       <div className="ml-5 flex items-center gap-1.5 rounded-md bg-emerald-50 p-1.5">
@@ -470,25 +688,31 @@ export function MonitorStructureSidebar({
                                     )}
                                     {subtopicExpanded && subsubtopics.length > 0 && (
                                       <div className="ml-5 space-y-0.5 border-l border-slate-200 pl-2">
-                                        {subsubtopics.map((subsubtopic) => {
+                                        {subsubtopics.map((subsubtopic, leafIndex) => {
                                           const leafName = `${selectionName} > ${subsubtopic.name}`;
                                           const isLeafSelected = selectedTopic === leafName && isCurrentSubject;
                                           return (
-                                            <button
+                                            <div
                                               key={subsubtopic.id}
+                                              onDragOver={(event) => dragOver(event, 'subsubtopic', subsubtopic.id, leafIndex)}
+                                              onDrop={(event) => handleDropOnNode(event, 'subsubtopic', subtopic.id, subsubtopic.id, insertionIndex(event, leafIndex))}
+                                              className={`flex min-w-0 items-center rounded-md ${dropClass(subsubtopic.id)}`}
+                                            >
+                                            <button
                                               type="button"
                                               onClick={() => {
                                                 if (isLeafSelected) {
-                                                  selectSubject(subject.id);
+                                                  handleSelectSubject(subject.id);
                                                 } else {
-                                                  setSelectedSubjectId(subject.id);
-                                                  setSelectedTopic(leafName);
+                                                  handleSelectTopic(subject.id, leafName);
                                                 }
                                               }}
                                               className={`flex w-full items-center justify-between rounded-md py-1.5 pl-2 pr-1 text-left text-xs cursor-pointer ${isLeafSelected ? 'bg-emerald-100 text-emerald-950 font-semibold' : 'text-slate-600 hover:bg-white hover:text-slate-900'}`}
                                             >
                                               <span className="truncate">{subsubtopic.name}</span>
                                             </button>
+                                            {renderHandle('subsubtopic', subtopic.id, subsubtopic.id, subsubtopic.name)}
+                                            </div>
                                           );
                                         })}
                                       </div>
@@ -505,6 +729,7 @@ export function MonitorStructureSidebar({
                 </div>
               );
             })}
+          </div>
           </div>
     </aside>
   );

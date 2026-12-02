@@ -12,7 +12,7 @@ import {
   ListChecks,
   LoaderCircle,
 } from 'lucide-react';
-import { TeacherMonitor, TeacherMonitorService, type QuestionBankMaterializationRun } from '@/modules/teacher/services/TeacherMonitorService';
+import { TeacherMonitor, TeacherMonitorService, type MonitorLeafMoveInput, type MonitorStructureMoveInput, type MonitorStructureReorderInput, type QuestionBankMaterializationRun } from '@/modules/teacher/services/TeacherMonitorService';
 import { getQuestionReviewValidationMessage, validateQuestionReviewDraft } from '@/modules/teacher/services/question-review-validation';
 import type { MonitorDraft } from '@/modules/teacher/components/TeacherMonitorCreationModal';
 import { TeacherSessionError } from '@/modules/teacher/services/TeacherSessionError';
@@ -21,6 +21,7 @@ import { AlertModal } from '@/shared';
 import { MonitorContextSidebar } from '@/modules/teacher/components/monitor/MonitorContextSidebar';
 import { MonitorStructureSidebar } from '@/modules/teacher/components/monitor/MonitorStructureSidebar';
 import { MonitorKnowledgeTab } from '@/modules/teacher/components/monitor/MonitorKnowledgeTab';
+import { MonitorStudentMaterialsTab } from '@/modules/teacher/components/monitor/MonitorStudentMaterialsTab';
 import { QuestionBankMaterializationProgress } from '@/modules/teacher/components/monitor/QuestionBankMaterializationProgress';
 import { MonitorQuestionsReviewTab } from '@/modules/teacher/components/monitor/MonitorQuestionsReviewTab';
 import { MonitorFlashcardsReviewTab } from '@/modules/teacher/components/monitor/MonitorFlashcardsReviewTab';
@@ -148,11 +149,14 @@ export default function TeacherMonitorPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<WorkspaceView>('knowledge');
+  const [showStudentMaterials, setShowStudentMaterials] = useState(false);
   const [questionBankMaterialization, setQuestionBankMaterialization] = useState<QuestionBankMaterializationRun | null>(null);
   const [isRetryingMaterialization, setIsRetryingMaterialization] = useState(false);
   const [materializationPollVersion, setMaterializationPollVersion] = useState(0);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
+  const [structureNotice, setStructureNotice] = useState<string | null>(null);
+  const [isSavingStructure, setIsSavingStructure] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const flashcardFileInputRef = useRef<HTMLInputElement>(null);
   const questionFileInputRef = useRef<HTMLInputElement>(null);
@@ -215,6 +219,43 @@ export default function TeacherMonitorPage() {
   const { flashcards, setFlashcards } = useMonitorFlashcards<FlashcardItem>(INITIAL_FLASHCARDS);
   const { setSettings: setMonitorSettings, save: saveMonitorSettings } =
     useMonitorSettings<TeacherMonitor | null>(null);
+  const refreshMonitorStructure = useCallback(async () => {
+    const refreshed = await TeacherMonitorService.getMine(params.monitorId);
+    setMonitor(refreshed);
+    setMonitorSettings(refreshed);
+  }, [params.monitorId, setMonitorSettings]);
+  const runStructureMutation = useCallback(async (operation: () => Promise<void>) => {
+    if (isSavingStructure) return false;
+    setIsSavingStructure(true);
+    setStructureNotice(null);
+    try {
+      await operation();
+      try {
+        await refreshMonitorStructure();
+      } catch {
+        setStructureNotice('A alteração foi salva, mas a estrutura não atualizou. Recarregue o monitor.');
+      }
+      return true;
+    } catch (mutationError) {
+      if (mutationError instanceof TeacherSessionError) {
+        router.replace('/?login=true&perfil=professor&session=expired');
+      }
+      setStructureNotice(mutationError instanceof Error ? mutationError.message : 'Não foi possível salvar a nova estrutura.');
+      await refreshMonitorStructure().catch(() => undefined);
+      return false;
+    } finally {
+      setIsSavingStructure(false);
+    }
+  }, [isSavingStructure, refreshMonitorStructure, router]);
+  const handleReorderStructure = useCallback((input: MonitorStructureReorderInput) => {
+    return runStructureMutation(() => TeacherMonitorService.reorderStructure(params.monitorId, input));
+  }, [params.monitorId, runStructureMutation]);
+  const handleMoveStructureFolder = useCallback((input: MonitorStructureMoveInput) => {
+    return runStructureMutation(() => TeacherMonitorService.moveStructureFolder(params.monitorId, input));
+  }, [params.monitorId, runStructureMutation]);
+  const handleMoveLeafFolder = useCallback((input: MonitorLeafMoveInput) => {
+    return runStructureMutation(() => TeacherMonitorService.moveLeafFolder(params.monitorId, input));
+  }, [params.monitorId, runStructureMutation]);
   const { upload: uploadDocument } = useQuestionUpload();
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const refreshDocuments = useCallback(async () => {
@@ -977,6 +1018,7 @@ export default function TeacherMonitorPage() {
     : 'Organize os materiais e a experiência de estudo desta específica.';
 
   const selectSubject = (subjectId: string) => {
+    setShowStudentMaterials(false);
     setSelectedSubjectId(subjectId);
     setSelectedTopic(null);
     setActiveView('knowledge');
@@ -1394,26 +1436,38 @@ export default function TeacherMonitorPage() {
           setSelectedSubjectId={setSelectedSubjectId}
           setSelectedTopic={setSelectedTopic}
           handleDeleteTopic={handleDeleteTopic}
+          onReorderStructure={handleReorderStructure}
+          onMoveStructureFolder={handleMoveStructureFolder}
+          onMoveLeafFolder={handleMoveLeafFolder}
+          structureNotice={structureNotice}
+          isSavingStructure={isSavingStructure}
         />
 
         {/* WORKSPACE PRINCIPAL (Com Espaço Amplo para Exercícios, Flashcards e Documentos) */}
         <section className={`flex min-h-[60vh] min-w-0 flex-1 flex-col overflow-hidden bg-slate-50/40 lg:h-full lg:min-h-0 ${sidebarView === 'settings' ? 'hidden' : ''}`}>
+            {!showStudentMaterials && (
+              <header className="shrink-0 border-b border-emerald-900/10 bg-[#F8F6F0] px-4 py-4 sm:px-8">
+                <p className="text-xs font-semibold text-emerald-900/60">{monitor.name}{selectedSubject ? ` / ${selectedSubject.name}` : ''}</p>
+                <h1 className="mt-1 break-words text-xl font-bold text-[#132E20]">{currentScope}</h1>
+                <p className="mt-1 text-sm text-emerald-950/60">Gerencie os materiais e conteúdos deste {isSubjectScope ? 'assunto' : 'tópico'}.</p>
+                <dl aria-label="Resumo do conteúdo selecionado" className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-emerald-950/70">
+                  <div className="flex gap-1"><dt>Base da matéria</dt><dd className="font-bold">{scopeDocuments.length}</dd></div>
+                  <div className="flex gap-1"><dt>Questões</dt><dd className="font-bold">{scopeQuestions.length}</dd></div>
+                  <div className="flex gap-1"><dt>Flashcards</dt><dd className="font-bold">{scopeFlashcards.length}</dd></div>
+                </dl>
+              </header>
+            )}
             {/* Abas fixas do workspace: permanecem visíveis enquanto o conteúdo rola. */}
             <nav aria-label="Conteúdo do monitor" className="z-20 flex shrink-0 overflow-x-auto border-b border-slate-200 bg-white px-4 sm:px-8">
               {workspaceViews.map((view) => {
                 const Icon = view.icon;
-                const isActive = activeView === view.id;
+                const isActive = !showStudentMaterials && activeView === view.id;
                 const isDisabled = view.id !== 'knowledge' && !selectedTopicId;
-                let badgeCount = monitor[view.key] ?? 0;
                 let pendingBadge = 0;
 
-                if (view.id === 'knowledge') {
-                  badgeCount = scopeDocuments.length;
-                } else if (view.id === 'questions') {
-                  badgeCount = scopeQuestions.length;
+                if (view.id === 'questions') {
                   pendingBadge = pendingQuestionsCount;
                 } else if (view.id === 'flashcards') {
-                  badgeCount = scopeFlashcards.length;
                   pendingBadge = pendingFlashcardsCount;
                 }
 
@@ -1423,7 +1477,7 @@ export default function TeacherMonitorPage() {
                     type="button"
                     disabled={isDisabled}
                     title={isDisabled ? 'Selecione um tópico para acessar esta aba.' : undefined}
-                    onClick={() => setActiveView(view.id)}
+                    onClick={() => { setShowStudentMaterials(false); setActiveView(view.id); }}
                     className={`flex shrink-0 items-center gap-2.5 border-b-2 px-6 py-4 text-sm font-bold transition-all ${
                       isDisabled
                         ? 'cursor-not-allowed border-transparent text-slate-300 opacity-60'
@@ -1434,11 +1488,6 @@ export default function TeacherMonitorPage() {
                   >
                     <Icon className={`h-4 w-4 ${isActive ? 'text-emerald-700' : 'text-slate-400'}`} aria-hidden="true" />
                     <span>{view.label}</span>
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                      isActive ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}>
-                      {badgeCount}
-                    </span>
                     {pendingBadge > 0 && (
                       <span className="rounded-full bg-amber-500 text-white px-2 py-0.2 text-[10px] font-extrabold animate-pulse">
                         {pendingBadge} pendentes
@@ -1452,12 +1501,17 @@ export default function TeacherMonitorPage() {
                   </button>
                 );
               })}
+              <button type="button" onClick={() => setShowStudentMaterials(true)} className={`flex shrink-0 items-center gap-2.5 border-b-2 px-6 py-4 text-sm font-bold transition-all ${showStudentMaterials ? 'border-emerald-700 bg-emerald-50/40 text-emerald-950' : 'border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800'}`}>
+                <FileText className={`h-4 w-4 ${showStudentMaterials ? 'text-emerald-700' : 'text-slate-400'}`} aria-hidden="true" />
+                Materiais dos alunos
+              </button>
             </nav>
 
           {/* Conteúdo rolável; a navegação das abas fica fora desta área. */}
           <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-6 sm:p-6 lg:p-8">
 
-            {questionBankMaterialization && (
+            {showStudentMaterials && <MonitorStudentMaterialsTab monitorId={monitor.id} />}
+            {!showStudentMaterials && questionBankMaterialization && (
               <QuestionBankMaterializationProgress
                 run={questionBankMaterialization}
                 isRetrying={isRetryingMaterialization}
@@ -1466,7 +1520,7 @@ export default function TeacherMonitorPage() {
             )}
             
             {/* VIEW 1: BASE DE CONHECIMENTO */}
-            {activeView === 'knowledge' && (
+            {!showStudentMaterials && activeView === 'knowledge' && (
               <MonitorKnowledgeTab
                 filteredDocuments={filteredDocuments}
                 queuedUploads={queuedUploads}
@@ -1485,7 +1539,7 @@ export default function TeacherMonitorPage() {
               />
             )}
 
-            {activeView === 'questions' && <MonitorQuestionsReviewTab
+            {!showStudentMaterials && activeView === 'questions' && <MonitorQuestionsReviewTab
               questionFileInputRef={questionFileInputRef}
               selectedTopicId={selectedTopicId ?? null}
               isSubmittingUploads={isSubmittingUploads}
@@ -1536,7 +1590,7 @@ export default function TeacherMonitorPage() {
               handleSaveQuestionEdit={handleSaveQuestionEdit}
               handleQuestionAction={handleQuestionAction}
             />}
-            {activeView === 'flashcards' && (
+            {!showStudentMaterials && activeView === 'flashcards' && (
               <>
                 <MonitorFlashcardsReviewTab
                   flashcardFileInputRef={flashcardFileInputRef}

@@ -104,6 +104,11 @@ export type TeacherMonitor = Omit<MonitorDraft, 'subjects'> & {
   }>;
 };
 
+export type MonitorStructureKind = 'subject' | 'topic' | 'subtopic' | 'subsubtopic';
+export type MonitorStructureReorderInput = { kind: MonitorStructureKind; parentId: string; expectedIds: string[]; orderedIds: string[] };
+export type MonitorStructureMoveInput = { kind: 'topic' | 'subtopic'; nodeId: string; expectedSourceParentId: string; targetParentId: string; expectedSourceIds: string[]; expectedTargetIds: string[]; targetIndex: number };
+export type MonitorLeafMoveInput = { leafId: string; expectedSourceParentId: string; targetParentId: string; expectedSourceIds: string[]; expectedTargetIds: string[]; targetIndex: number };
+
 const mapMonitor = (data: RawMonitor): TeacherMonitor => ({
   id: data.id,
   name: data.name,
@@ -140,6 +145,33 @@ const mapMonitor = (data: RawMonitor): TeacherMonitor => ({
 });
 
 export const TeacherMonitorService = {
+  async reorderStructure(monitorId: string, input: MonitorStructureReorderInput): Promise<void> {
+    const response = await fetch(`${getBackendUrl()}/api/v1/monitors/${encodeURIComponent(monitorId)}/structure/reorder`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(input),
+    });
+    if (response.status === 401) throw new TeacherSessionError();
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.message || 'Não foi possível reorganizar as pastas.');
+  },
+
+  async moveStructureFolder(monitorId: string, input: MonitorStructureMoveInput): Promise<void> {
+    const response = await fetch(`${getBackendUrl()}/api/v1/monitors/${encodeURIComponent(monitorId)}/structure/move-parent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(input),
+    });
+    if (response.status === 401) throw new TeacherSessionError();
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.message || 'Não foi possível mover a pasta.');
+  },
+
+  async moveLeafFolder(monitorId: string, input: MonitorLeafMoveInput): Promise<void> {
+    const response = await fetch(`${getBackendUrl()}/api/v1/monitors/${encodeURIComponent(monitorId)}/structure/move-leaf`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(input),
+    });
+    if (response.status === 401) throw new TeacherSessionError();
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.message || 'Não foi possível mover a pasta.');
+  },
+
   async uploadDocument(input: {
     monitorId: string;
     subjectId: string;

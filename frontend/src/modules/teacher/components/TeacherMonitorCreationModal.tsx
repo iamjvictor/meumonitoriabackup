@@ -1355,20 +1355,26 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm">
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#120D0A]/75 p-3 backdrop-blur-md sm:p-5"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-[24px] border border-[#4D3B2F] bg-[#241B15] text-[#F5F1E8] shadow-[0_32px_72px_-16px_rgba(10,6,3,0.78)]">
         {/* Top Header */}
-        <div className="flex items-center justify-between border-b border-emerald-950 bg-gradient-to-r from-emerald-900 via-[#132E20] to-[#2E5B37] px-5 py-4 sm:px-7 text-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-[#3E2F25] bg-[#1C1510] px-5 py-4 text-[#F5F1E8] sm:px-7">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-300">{isEditMonitorMode ? 'Editar monitor' : 'Novo produto'}</p>
-            <h2 className="mt-1 font-heading text-lg font-extrabold text-white uppercase tracking-wide">
+            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-emerald-300">
+              {isEditMonitorMode ? 'Editar monitor' : 'Novo produto'}
+            </p>
+            <h2 className="mt-1 font-heading text-lg font-extrabold uppercase tracking-wide text-[#F5F1E8]">
               {isEditMonitorMode ? 'Editar estrutura do Monitor de IA' : 'Estruture seu Monitor de IA'}
             </h2>
           </div>
           <button
             type="button"
             onClick={resetAndClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-emerald-200 hover:bg-emerald-800/50 hover:text-white transition-all cursor-pointer"
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[#4D3B2F] bg-[#32261E] text-[#D2C2AE] transition-all hover:bg-[#47362A] hover:text-white"
             title="Fechar"
           >
             <X className="h-5 w-5" aria-hidden="true" />
@@ -1380,47 +1386,49 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
             {!isCreationStarted ? (
               <div className="mx-auto max-w-2xl space-y-7 py-2">
                 <div>
-                  <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800 shadow-2xs">
+                  <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-emerald-400/30 bg-emerald-500/15 text-emerald-300">
                     <Lightbulb className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700">Antes de começar</p>
-                  <h3 className="mt-2 font-heading text-3xl font-bold text-[#132E20]">Um monitor especialista gera um produto melhor.</h3>
-                  <p className="mt-3 max-w-xl text-sm leading-6 text-slate-600">
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">Antes de começar</p>
+                  <h3 className="mt-2 font-heading text-2xl font-bold text-[#F5F1E8] sm:text-3xl">
+                    Um monitor especialista gera um produto melhor.
+                  </h3>
+                  <p className="mt-3 max-w-xl text-sm leading-6 text-[#D2C2AE]">
                     Escolha um recorte claro para que o aluno saiba exatamente o que vai aprender e a IA responda com mais profundidade e alinhamento com provas reais.
                   </p>
                 </div>
 
-                <div className="border-y border-slate-200">
-                  <div className="flex gap-4 py-3.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#132E20] text-xs font-bold text-white">01</span>
+                <div className="rounded-2xl border border-[#4D3B2F] bg-[#32261E] px-4">
+                  <div className="flex gap-4 py-4">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2E5B37] text-xs font-bold text-white">01</span>
                     <div>
-                      <h4 className="text-sm font-bold text-[#132E20]">Selecione os Perfis de Prova & Bancas</h4>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">Escolha bancas e exames como ENEM, FGV, CEBRASPE, FUVEST, ITA, OAB ou ENARE.</p>
+                      <h4 className="text-sm font-bold text-[#F5F1E8]">Selecione os Perfis de Prova &amp; Bancas</h4>
+                      <p className="mt-1 text-sm leading-6 text-[#D2C2AE]">Escolha bancas e exames como ENEM, FGV, CEBRASPE, FUVEST, ITA, OAB ou ENARE.</p>
                     </div>
                   </div>
-                  <div className="flex gap-4 border-t border-slate-200 py-3.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#132E20] text-xs font-bold text-white">02</span>
+                  <div className="flex gap-4 border-t border-[#4D3B2F] py-4">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2E5B37] text-xs font-bold text-white">02</span>
                     <div>
-                      <h4 className="text-sm font-bold text-[#132E20]">Selecione Matérias & Tópicos do Banco</h4>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">Navegue de forma limpa pelas matérias e marque os tópicos e detalhamentos oficiais.</p>
+                      <h4 className="text-sm font-bold text-[#F5F1E8]">Selecione Matérias &amp; Tópicos do Banco</h4>
+                      <p className="mt-1 text-sm leading-6 text-[#D2C2AE]">Navegue de forma limpa pelas matérias e marque os tópicos e detalhamentos oficiais.</p>
                     </div>
                   </div>
-                  <div className="flex gap-4 border-t border-slate-200 py-3.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#132E20] text-xs font-bold text-white">03</span>
+                  <div className="flex gap-4 border-t border-[#4D3B2F] py-4">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2E5B37] text-xs font-bold text-white">03</span>
                     <div>
-                      <h4 className="text-sm font-bold text-[#132E20]">Personalize e revise a árvore</h4>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">Adicione conteúdos complementares e revise tudo antes de publicar.</p>
+                      <h4 className="text-sm font-bold text-[#F5F1E8]">Personalize e revise a árvore</h4>
+                      <p className="mt-1 text-sm leading-6 text-[#D2C2AE]">Adicione conteúdos complementares e revise tudo antes de publicar.</p>
                     </div>
                   </div>
                 </div>
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <label className="flex items-center gap-3 text-sm text-slate-600 cursor-pointer select-none">
+                  <label className="flex cursor-pointer select-none items-center gap-3 text-sm text-[#E6D9C6]">
                     <input
                       type="checkbox"
                       checked={hasReviewedRecommendations}
                       onChange={(event) => setHasReviewedRecommendations(event.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700"
+                      className="h-4 w-4 rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                     />
                     <span>Entendi a importância de escolher um tema específico</span>
                   </label>
@@ -1431,10 +1439,10 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                       setIsCreationStarted(true);
                       setStep(1);
                     }}
-                    className={`inline-flex h-11 items-center justify-center rounded-xl px-5 text-sm font-semibold transition cursor-pointer ${
+                    className={`inline-flex h-11 cursor-pointer items-center justify-center rounded-xl px-5 text-sm font-semibold transition ${
                       hasReviewedRecommendations
-                        ? 'bg-[#132E20] text-white hover:bg-[#1E432D] shadow-xs'
-                        : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                        ? 'bg-[#2E5B37] text-white shadow-xs hover:bg-[#3A7045]'
+                        : 'cursor-not-allowed border border-[#4D3B2F] bg-[#32261E] text-[#9A8472]'
                     }`}
                   >
                     Começar estruturação
@@ -1446,7 +1454,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
             {isCreationStarted ? (
               <>
                 {/* Stepper Progress Bar (5 Passos por Fases) */}
-                <div className="mb-6 flex items-center gap-1.5 overflow-x-auto pb-1">
+                <div className="mb-6 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#3E2F25] bg-[#1C1510] px-3 py-2.5">
                   {steps.map((label, index) => {
                     const position = index + 1;
                     const isCurrent = position === step;
@@ -1456,23 +1464,25 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                         <div className="flex shrink-0 items-center gap-1.5">
                           <span
                             className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition-all ${
-                              isCurrent || isComplete
-                                ? 'bg-[#132E20] text-white shadow-xs'
-                                : 'bg-slate-100 text-slate-500'
+                              isCurrent
+                                ? 'bg-[#47362A] text-[#F5F1E8] ring-2 ring-[#6BB57F]/60'
+                                : isComplete
+                                  ? 'bg-[#2E5B37] text-white shadow-xs'
+                                  : 'bg-[#32261E] text-[#9A8472]'
                             }`}
                           >
                             {isComplete ? <Check className="h-3 w-3 stroke-[3px]" /> : position}
                           </span>
                           <span
-                            className={`text-xs whitespace-nowrap ${
-                              isCurrent ? 'text-[#132E20] font-bold' : 'text-slate-500 font-medium'
+                            className={`whitespace-nowrap text-xs ${
+                              isCurrent ? 'font-bold text-[#F5F1E8]' : isComplete ? 'font-semibold text-emerald-300' : 'font-medium text-[#9A8472]'
                             }`}
                           >
                             {label}
                           </span>
                         </div>
                         {position < steps.length ? (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" aria-hidden="true" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6A5243]" aria-hidden="true" />
                         ) : null}
                       </React.Fragment>
                     );
@@ -1483,30 +1493,30 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                 {step === 1 ? (
                   <div className="max-w-xl space-y-6">
                     <div>
-                      <h3 className="font-heading text-2xl font-bold text-[#132E20]">Qual é o escopo geral?</h3>
-                      <p className="mt-2 text-sm leading-6 text-slate-600">
+                      <h3 className="font-heading text-2xl font-bold text-[#F5F1E8]">Qual é o escopo geral?</h3>
+                      <p className="mt-2 text-sm leading-6 text-[#D2C2AE]">
                         Comece definindo o nome e a proposta do seu Monitor de IA. Nas próximas etapas você selecionará as bancas e as matérias do banco de questões.
                       </p>
                     </div>
                     <label className="block">
-                      <span className="text-sm font-semibold text-[#132E20]">Nome do Monitor de IA</span>
+                      <span className="text-sm font-semibold text-[#E6D9C6]">Nome do Monitor de IA</span>
                       <input
                         value={name}
                         onChange={(event) => setName(event.target.value)}
                         placeholder="Ex.: Monitor de Física & Matemática — ENEM & Vestibulares"
-                        className="mt-2 h-12 w-full rounded-xl border border-slate-300 px-3.5 text-sm outline-none transition focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 shadow-2xs"
+                        className="mt-2 h-12 w-full rounded-xl border border-[#4D3B2F] bg-[#1C1510] px-3.5 text-sm text-[#F5F1E8] placeholder:text-[#9A8472] outline-none transition focus:border-[#6BB57F] focus:ring-2 focus:ring-[#2E5B37]/40"
                         autoFocus
                       />
                     </label>
                     <label className="block">
-                      <span className="text-sm font-semibold text-[#132E20]">
-                        Descrição curta <span className="font-normal text-slate-400">(opcional)</span>
+                      <span className="text-sm font-semibold text-[#E6D9C6]">
+                        Descrição curta <span className="font-normal text-[#9A8472]">(opcional)</span>
                       </span>
                       <textarea
                         value={description}
                         onChange={(event) => setDescription(event.target.value)}
                         placeholder="Ex.: Preparação direcionada com teoria aplicada, resolução de questões oficiais e banco de desafios diários."
-                        className="mt-2 min-h-28 w-full resize-y rounded-xl border border-slate-300 p-3.5 text-sm outline-none transition focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 shadow-2xs"
+                        className="mt-2 min-h-28 w-full resize-y rounded-xl border border-[#4D3B2F] bg-[#1C1510] p-3.5 text-sm text-[#F5F1E8] placeholder:text-[#9A8472] outline-none transition focus:border-[#6BB57F] focus:ring-2 focus:ring-[#2E5B37]/40"
                       />
                     </label>
                   </div>
@@ -1514,23 +1524,23 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                 {/* FASE 2: PERFIS DE PROVA & BANCAS (Fase Isolada com Filtros e Busca) */}
                 {step === 2 ? (
-                  <div className="space-y-5 max-w-3xl">
+                  <div className="max-w-3xl space-y-5">
                     <div>
-                      <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-2">
-                        <Database className="w-3.5 h-3.5" />
-                        <span>Fase 1 de Conteúdo • Perfis de Prova & Bancas</span>
+                      <div className="mb-2 inline-flex items-center space-x-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-300">
+                        <Database className="h-3.5 w-3.5" />
+                        <span>Fase 1 de Conteúdo • Perfis de Prova &amp; Bancas</span>
                       </div>
-                      <h3 className="font-heading text-2xl font-bold text-[#132E20]">
+                      <h3 className="font-heading text-2xl font-bold text-[#F5F1E8]">
                         Selecione as Bancas e Perfis de Questões
                       </h3>
-                      <p className="mt-1.5 text-sm leading-6 text-slate-600">
+                      <p className="mt-1.5 text-sm leading-6 text-[#D2C2AE]">
                         Escolha as bancas examinadoras e perfis de prova que alimentarão as questões do seu monitor. Você pode selecionar múltiplos perfis.
                       </p>
                     </div>
 
                     {/* Filtros de Categoria (se houver mais de uma) e Barra de Busca */}
                     {(availableExamCategories.length > 1 || examProfilesList.length > 2) && (
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-y border-slate-200 py-3">
+                      <div className="flex flex-col gap-3 border-y border-[#3E2F25] py-3 sm:flex-row sm:items-center sm:justify-between">
                         {/* Abas de Categorias */}
                         {availableExamCategories.length > 1 && (
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1539,10 +1549,10 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                 key={cat}
                                 type="button"
                                 onClick={() => setExamCategoryFilter(cat)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                                className={`cursor-pointer whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                                   examCategoryFilter === cat
-                                    ? 'bg-[#132E20] text-white shadow-2xs'
-                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    ? 'bg-[#47362A] text-[#F5F1E8] ring-1 ring-[#6A5243]'
+                                    : 'bg-[#32261E] text-[#D2C2AE] hover:bg-[#3E2F25]'
                                 }`}
                               >
                                 {cat}
@@ -1554,13 +1564,13 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                         {/* Busca */}
                         {examProfilesList.length > 2 && (
                           <div className="relative min-w-[220px]">
-                            <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                            <Search className="absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#9A8472]" />
                             <input
                               type="text"
                               placeholder="Buscar banca ou perfil..."
                               value={examSearch}
                               onChange={(e) => setExamSearch(e.target.value)}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-[#0F2942] placeholder:text-slate-400 focus:bg-white focus:border-[#2E5B37] focus:outline-none"
+                              className="w-full rounded-xl border border-[#4D3B2F] bg-[#1C1510] py-2 pr-3 pl-8 text-xs text-[#F5F1E8] placeholder:text-[#9A8472] focus:border-[#6BB57F] focus:outline-none"
                             />
                           </div>
                         )}
@@ -1568,12 +1578,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                     )}
 
                     {/* Contador de Seleção */}
-                    <div className="flex items-center justify-between text-xs px-3.5 py-2.5 rounded-xl bg-slate-100 font-semibold text-slate-700">
+                    <div className="flex items-center justify-between rounded-xl border border-[#4D3B2F] bg-[#32261E] px-3.5 py-2.5 text-xs font-semibold text-[#E6D9C6]">
                       <span>
                         {selectedExamProfiles.length} perfil de prova selecionado
                       </span>
                       {selectedExamProfiles.length > 0 && (
-                        <span className="text-emerald-800 text-[11px] font-bold">
+                        <span className="text-[11px] font-bold text-emerald-300">
                           ✓ Integrado com o banco oficial
                         </span>
                       )}
@@ -1581,52 +1591,52 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                     {/* Grid de Cards de Bancas */}
                     {isLoadingCatalog ? (
-                      <div className="flex flex-col items-center justify-center p-12 text-slate-400">
-                        <Loader2 className="h-8 w-8 animate-spin text-emerald-700 mb-2" />
+                      <div className="flex flex-col items-center justify-center p-12 text-[#D2C2AE]">
+                        <Loader2 className="mb-2 h-8 w-8 animate-spin text-emerald-400" />
                         <p className="text-xs font-semibold">Carregando bancas e questões do banco oficial...</p>
                       </div>
                     ) : catalogLoadError ? (
-                      <div role="alert" className="p-8 text-center text-amber-800 bg-amber-50 rounded-2xl border border-amber-200">
+                      <div role="alert" className="rounded-2xl border border-amber-500/40 bg-amber-500/15 p-8 text-center text-amber-200">
                         <p className="text-sm font-semibold">{catalogLoadError}</p>
                       </div>
                     ) : filteredExamProfiles.length === 0 ? (
-                      <div className="p-8 text-center text-slate-500 bg-slate-50 rounded-2xl border border-slate-200">
+                      <div className="rounded-2xl border border-[#4D3B2F] bg-[#32261E] p-8 text-center text-[#D2C2AE]">
                         <p className="text-sm font-semibold">Nenhuma banca encontrada com os filtros selecionados.</p>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
+                      <div className="grid max-h-[460px] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
                         {filteredExamProfiles.map((profile) => {
                           const isSelected = selectedExamProfiles.includes(profile.id);
                           return (
                             <label
                               key={profile.id}
-                              className={`flex items-start gap-3.5 p-4 rounded-2xl border cursor-pointer transition-all ${
+                              className={`flex cursor-pointer items-start gap-3.5 rounded-2xl border p-4 transition-all ${
                                 isSelected
-                                  ? 'bg-[#132E20]/05 border-[#132E20] ring-1 ring-[#132E20]/20 shadow-2xs'
-                                  : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/50'
+                                  ? 'border-[#6BB57F] bg-[#3A2D23] ring-1 ring-[#6BB57F]/40'
+                                  : 'border-[#4D3B2F] bg-[#32261E] hover:border-[#6A5243] hover:bg-[#3A2D23]'
                               }`}
                             >
                               <input
                                 type="checkbox"
                                 checked={isSelected}
                                 onChange={() => toggleExamProfile(profile.id)}
-                                className="mt-1 h-4 w-4 rounded border-slate-300 text-[#132E20] focus:ring-[#132E20] cursor-pointer"
+                                className="mt-1 h-4 w-4 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-1">
-                                  <span className="font-bold text-sm text-[#0F2942]">{profile.name}</span>
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-900 uppercase">
+                                  <span className="text-sm font-bold text-[#F5F1E8]">{profile.name}</span>
+                                  <span className="rounded border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold uppercase text-emerald-300">
                                     {profile.badge}
                                   </span>
                                 </div>
-                                <p className="text-xs text-slate-500 leading-relaxed mt-1">
+                                <p className="mt-1 text-xs leading-relaxed text-[#D2C2AE]">
                                   {profile.description}
                                 </p>
-                                <div className="mt-3 flex items-center justify-between">
-                                  <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200/60">
+                                <div className="mt-3 flex items-center justify-between gap-2">
+                                  <span className="rounded-lg border border-emerald-400/25 bg-emerald-500/12 px-2.5 py-1 text-xs font-bold text-emerald-300">
                                     {profile.questionCount.toLocaleString('pt-BR')} questões no banco
                                   </span>
-                                  <span className="text-[11px] text-slate-400 font-medium">
+                                  <span className="text-[11px] font-medium text-[#9A8472]">
                                     {profile.category}
                                   </span>
                                 </div>
@@ -1638,10 +1648,10 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                     )}
 
                     {/* Aviso informativo */}
-                    <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/60 rounded-xl text-xs text-emerald-950 flex items-start gap-2.5">
-                      <Lightbulb className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2.5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3.5 text-xs text-emerald-200">
+                      <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
                       <p className="leading-5">
-                        <span className="font-bold">Banco em tempo real:</span> As opções acima refletem diretamente as questões indexadas na plataforma. Conforme novas provas forem adicionadas ao sistema, elas ficarão disponíveis automaticamente nesta etapa.
+                        <span className="font-bold text-emerald-100">Banco em tempo real:</span> As opções acima refletem diretamente as questões indexadas na plataforma. Conforme novas provas forem adicionadas ao sistema, elas ficarão disponíveis automaticamente nesta etapa.
                       </p>
                     </div>
                   </div>
@@ -1649,32 +1659,32 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                 {/* FASE 3: BANCO DE QUESTÕES (Layout Master-Detail: Matéria Ativa à Esquerda, Tópicos à Direita) */}
                 {step === 3 ? (
-                  <div className="space-y-4 max-w-4xl">
+                  <div className="max-w-4xl space-y-4">
                     <div>
-                      <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-1.5">
-                        <Sparkles className="w-3.5 h-3.5" />
+                      <div className="mb-1.5 inline-flex items-center space-x-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-300">
+                        <Sparkles className="h-3.5 w-3.5" />
                         <span>Fase 3 • Acervo de Questões Pré-Salvas</span>
                       </div>
-                      <h3 className="font-heading text-2xl font-bold text-[#132E20]">
+                      <h3 className="font-heading text-2xl font-bold text-[#F5F1E8]">
                         Aproveite nosso Banco de Questões
                       </h3>
-                      <p className="text-sm leading-6 text-slate-600">
+                      <p className="text-sm leading-6 text-[#D2C2AE]">
                         Disponibilizamos uma ampla seleção de matérias e tópicos com questões oficiais já cadastradas para você aproveitar e agilizar o lançamento do seu monitor. Esta etapa serve para você explorar e selecionar os conteúdos pré-salvos — em breve, você também poderá personalizar totalmente e fazer upload dos seus próprios bancos de questões.
                       </p>
                     </div>
 
                     {/* Barra Superior: Filtro pelos Perfis Selecionados na Fase Anterior e Busca */}
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between border-y border-slate-200 py-2.5">
+                    <div className="flex flex-col gap-2.5 border-y border-[#3E2F25] py-2.5 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {availableProfileFilterOptions.map((opt) => (
                           <button
                             key={opt.id}
                             type="button"
                             onClick={() => setSubjectCategoryFilter(opt.id)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                            className={`cursor-pointer whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                               subjectCategoryFilter === opt.id
-                                ? 'bg-[#132E20] text-white shadow-2xs'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                ? 'bg-[#47362A] text-[#F5F1E8] ring-1 ring-[#6A5243]'
+                                : 'bg-[#32261E] text-[#D2C2AE] hover:bg-[#3E2F25]'
                             }`}
                           >
                             {opt.label}
@@ -1683,37 +1693,37 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                       </div>
 
                       <div className="relative min-w-[200px]">
-                        <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <Search className="absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#9A8472]" />
                         <input
                           type="text"
                           placeholder="Buscar matéria ou tópico..."
                           value={catalogSearch}
                           onChange={(e) => setCatalogSearch(e.target.value)}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-[#0F2942] placeholder:text-slate-400 focus:bg-white focus:border-[#2E5B37] focus:outline-none"
+                          className="w-full rounded-xl border border-[#4D3B2F] bg-[#1C1510] py-2 pr-3 pl-8 text-xs text-[#F5F1E8] placeholder:text-[#9A8472] focus:border-[#6BB57F] focus:outline-none"
                         />
                       </div>
                     </div>
 
                     {/* Resumo consolidado de seleção */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3.5 py-2 rounded-xl bg-slate-100 font-semibold text-slate-700">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#4D3B2F] bg-[#32261E] px-3.5 py-2.5 text-xs font-semibold text-[#E6D9C6]">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span>
                           {selectedCatalogSubjects.length} matéria{selectedCatalogSubjects.length === 1 ? '' : 's'} • {totalSelectedSubtopicsCount} tópico{totalSelectedSubtopicsCount === 1 ? '' : 's'}
                         </span>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#132E20] text-white">
+                        <span className="inline-flex items-center rounded-full bg-[#2E5B37] px-2.5 py-0.5 text-[11px] font-bold text-white">
                           {totalSelectedQuestionsCount.toLocaleString('pt-BR')} questões selecionadas
                         </span>
                       </div>
                       {totalSelectedSubtopicsCount > 0 && (
-                        <span className="text-emerald-800 text-[11px] font-bold">✓ Prontos para importar</span>
+                        <span className="text-[11px] font-bold text-emerald-300">✓ Prontos para importar</span>
                       )}
                     </div>
 
                     {/* Master-Detail: Coluna de Matérias (Esquerda) + Coluna de Tópicos e Árvore da Matéria Ativa (Direita) */}
-                    <div className="grid grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)] gap-3 border rounded-2xl border-slate-200 bg-white p-3 min-h-[380px]">
+                    <div className="grid min-h-[380px] grid-cols-1 gap-3 rounded-2xl border border-[#4D3B2F] bg-[#1C1510] p-3 md:grid-cols-[260px_minmax(0,1fr)]">
                       {/* Menu de Matérias (Master) */}
-                      <div className="space-y-1.5 md:border-r md:border-slate-100 md:pr-3 max-h-[460px] overflow-y-auto">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block px-2 pb-1">
+                      <div className="max-h-[460px] space-y-1.5 overflow-y-auto md:border-r md:border-[#3E2F25] md:pr-3">
+                        <span className="block px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-[#9A8472]">
                           Matérias Disponíveis
                         </span>
                         {filteredCatalogSubjects.map((subject) => {
@@ -1725,13 +1735,13 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                             <div
                               key={subject.id}
                               onClick={() => setActiveCatalogSubjectId(subject.id)}
-                              className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
+                              className={`flex cursor-pointer items-center justify-between rounded-xl border p-2.5 transition-all ${
                                 isActive
-                                  ? 'bg-[#132E20]/08 border-[#132E20] shadow-2xs'
-                                  : 'bg-white border-slate-200/80 hover:bg-slate-50'
+                                  ? 'border-[#6BB57F] bg-[#47362A]'
+                                  : 'border-[#4D3B2F] bg-[#32261E] hover:bg-[#3A2D23]'
                               }`}
                             >
-                              <div className="flex items-center gap-2 min-w-0">
+                              <div className="flex min-w-0 items-center gap-2">
                                 <input
                                   type="checkbox"
                                   checked={isSelected}
@@ -1739,13 +1749,13 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                     e.stopPropagation();
                                     toggleCatalogSubject(subject);
                                   }}
-                                  className="h-4 w-4 rounded border-slate-300 text-[#132E20] focus:ring-[#132E20] cursor-pointer"
+                                  className="h-4 w-4 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                                 />
                                 <div className="min-w-0">
-                                  <span className={`block text-xs font-bold truncate ${isActive ? 'text-[#132E20]' : 'text-slate-800'}`}>
+                                  <span className={`block truncate text-xs font-bold ${isActive ? 'text-[#F5F1E8]' : 'text-[#E6D9C6]'}`}>
                                     {subject.name}
                                   </span>
-                                  <span className="block text-[10px] text-slate-400 truncate">
+                                  <span className="block truncate text-[10px] text-[#9A8472]">
                                     {subject.category}
                                   </span>
                                 </div>
@@ -1753,10 +1763,10 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                               {/* Badge de Questões da Matéria de acordo com nós selecionados */}
                               <span
-                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ml-1.5 transition-all ${
+                                className={`ml-1.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold transition-all ${
                                   selectedQuestions > 0
-                                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                    : 'bg-slate-100 text-slate-400'
+                                    ? 'border border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                    : 'bg-[#241B15] text-[#9A8472]'
                                 }`}
                               >
                                 {selectedQuestions.toLocaleString('pt-BR')} q.
@@ -1767,39 +1777,39 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                       </div>
 
                       {/* Painel de Tópicos e Árvore da Matéria Ativa (Detail) */}
-                      <div className="space-y-3.5 md:pl-2 max-h-[460px] overflow-y-auto pr-1">
+                      <div className="max-h-[460px] space-y-3.5 overflow-y-auto pr-1 md:pl-2">
                         {!activeSubject ? (
-                          <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center p-6 text-slate-400">
-                            <BookOpen className="h-8 w-8 text-slate-300 mb-2" />
+                          <div className="flex h-full min-h-[220px] flex-col items-center justify-center p-6 text-center text-[#9A8472]">
+                            <BookOpen className="mb-2 h-8 w-8 text-[#6A5243]" />
                             {selectedExamProfiles.length === 0 ? (
                               <>
-                                <p className="text-sm font-semibold text-slate-600">O banco de questões é opcional</p>
-                                <p className="text-xs text-slate-400 mt-1">Selecione uma banca para importar questões ou continue para criar as matérias manualmente.</p>
+                                <p className="text-sm font-semibold text-[#E6D9C6]">O banco de questões é opcional</p>
+                                <p className="mt-1 text-xs text-[#9A8472]">Selecione uma banca para importar questões ou continue para criar as matérias manualmente.</p>
                               </>
                             ) : (
                               <>
-                                <p className="text-sm font-semibold text-slate-600">Nenhuma matéria selecionada</p>
-                                <p className="text-xs text-slate-400 mt-1">Selecione uma matéria na lista ao lado para ver seus tópicos.</p>
+                                <p className="text-sm font-semibold text-[#E6D9C6]">Nenhuma matéria selecionada</p>
+                                <p className="mt-1 text-xs text-[#9A8472]">Selecione uma matéria na lista ao lado para ver seus tópicos.</p>
                               </>
                             )}
                           </div>
                         ) : (
                           <>
                             {/* Header da Matéria Ativa */}
-                            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3E2F25] pb-2.5">
                               <div className="flex items-center gap-2">
-                                <BookOpen className="h-4 w-4 text-emerald-700" />
-                                <h4 className="font-bold text-sm text-[#132E20]">{activeSubject.name}</h4>
-                                <span className="text-[11px] text-slate-400 font-normal">
+                                <BookOpen className="h-4 w-4 text-emerald-400" />
+                                <h4 className="text-sm font-bold text-[#F5F1E8]">{activeSubject.name}</h4>
+                                <span className="text-[11px] font-normal text-[#9A8472]">
                                   ({activeSubject.category})
                                 </span>
                               </div>
-                              <div className="flex items-center gap-2.5">
-                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <div className="flex items-center gap-1.5 text-[11px] text-[#9A8472]">
                                   <button
                                     type="button"
                                     onClick={() => expandAllCatalogForSubject(activeSubject)}
-                                    className="font-semibold text-emerald-800 hover:underline cursor-pointer"
+                                    className="cursor-pointer font-semibold text-emerald-300 hover:underline"
                                   >
                                     Expandir todos
                                   </button>
@@ -1807,16 +1817,16 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                   <button
                                     type="button"
                                     onClick={() => collapseAllCatalogForSubject(activeSubject)}
-                                    className="font-semibold text-slate-500 hover:underline cursor-pointer"
+                                    className="cursor-pointer font-semibold text-[#D2C2AE] hover:underline"
                                   >
                                     Recolher todos
                                   </button>
                                 </div>
-                                <span className="text-slate-200">|</span>
+                                <span className="text-[#4D3B2F]">|</span>
                                 <button
                                   type="button"
                                   onClick={() => toggleCatalogSubject(activeSubject)}
-                                  className="text-xs font-bold text-emerald-800 hover:text-emerald-950 underline cursor-pointer"
+                                  className="cursor-pointer text-xs font-bold text-emerald-300 underline hover:text-emerald-200"
                                 >
                                   {(() => {
                                     const allLeafIds = getAllSubjectLeafIds(activeSubject);
@@ -1843,11 +1853,11 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                 return (
                                   <div
                                     key={topic.id}
-                                    className="rounded-xl border border-slate-200/90 bg-white shadow-2xs overflow-hidden"
+                                    className="overflow-hidden rounded-xl border border-[#4D3B2F] bg-[#241B15]"
                                   >
                                     {/* Cabeçalho do Tópico Mestre com Botão Expansível */}
-                                    <div className="flex items-center justify-between bg-slate-50/90 px-3.5 py-2 border-b border-slate-100 gap-2">
-                                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2 border-b border-[#3E2F25] bg-[#32261E] px-3.5 py-2">
+                                      <div className="flex min-w-0 flex-1 items-center gap-2">
                                         <input
                                           type="checkbox"
                                           checked={isTopicFullyChecked}
@@ -1855,43 +1865,43 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                             if (el) el.indeterminate = isTopicIndeterminate;
                                           }}
                                           onChange={() => toggleCatalogTopic(activeSubject.id, topic)}
-                                          className="h-4 w-4 rounded border-slate-300 text-[#132E20] focus:ring-[#132E20] cursor-pointer shrink-0"
+                                          className="h-4 w-4 shrink-0 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                                         />
                                         <button
                                           type="button"
                                           onClick={() => toggleCatalogTopicExpanded(topicKey)}
-                                          className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group py-0.5"
+                                          className="group flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left"
                                         >
                                           {isCatalogTopicExpanded ? (
-                                            <ChevronDown className="h-4 w-4 text-emerald-800 shrink-0 transition-transform" />
+                                            <ChevronDown className="h-4 w-4 shrink-0 text-emerald-300 transition-transform" />
                                           ) : (
-                                            <ChevronRight className="h-4 w-4 text-slate-400 shrink-0 group-hover:text-emerald-800 transition-transform" />
+                                            <ChevronRight className="h-4 w-4 shrink-0 text-[#9A8472] transition-transform group-hover:text-emerald-300" />
                                           )}
-                                          <span className="text-xs font-bold uppercase tracking-wider text-[#132E20] truncate group-hover:text-emerald-900">
+                                          <span className="truncate text-xs font-bold uppercase tracking-wider text-[#F5F1E8] group-hover:text-emerald-200">
                                             {topic.name}
                                           </span>
                                         </button>
                                       </div>
 
-                                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                      <div className="ml-2 flex shrink-0 items-center gap-1.5">
                                         <span
-                                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-all ${
+                                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition-all ${
                                             topicSelectedQuestions > 0
-                                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                              : 'bg-white text-slate-600 border-slate-200'
+                                              ? 'border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                              : 'border-[#4D3B2F] bg-[#241B15] text-[#D2C2AE]'
                                           }`}
                                         >
                                           {topicSelectedQuestions > 0
                                             ? `${topicSelectedQuestions.toLocaleString('pt-BR')} / ${topic.totalQuestions.toLocaleString('pt-BR')} q.`
                                             : `${topic.totalQuestions.toLocaleString('pt-BR')} questões`}
                                         </span>
-                                        <span className="text-[10px] font-bold text-slate-400 bg-white px-1.5 py-0.5 rounded-md border border-slate-200">
+                                        <span className="rounded-md border border-[#4D3B2F] bg-[#241B15] px-1.5 py-0.5 text-[10px] font-bold text-[#9A8472]">
                                           {checkedTopicLeaves.length}/{topicLeafIds.length}
                                         </span>
                                         <button
                                           type="button"
                                           onClick={() => toggleCatalogTopicExpanded(topicKey)}
-                                          className="p-1 rounded text-slate-400 hover:text-emerald-800 hover:bg-slate-200/60 transition cursor-pointer"
+                                          className="cursor-pointer rounded p-1 text-[#9A8472] transition hover:bg-[#47362A] hover:text-emerald-300"
                                           title={isCatalogTopicExpanded ? 'Recolher subtópicos' : 'Expandir subtópicos'}
                                         >
                                           {isCatalogTopicExpanded ? (
@@ -1905,7 +1915,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                                     {/* Árvore de Subtópicos e Subsubtópicos (recolhida por padrão) */}
                                     {isCatalogTopicExpanded && (
-                                      <div className="p-2.5 space-y-2.5 animate-in fade-in duration-150">
+                                      <div className="space-y-2.5 p-2.5 animate-in fade-in duration-150">
                                         {(topic.subtopics || []).map((subtopic) => {
                                           const hasSubsub = subtopic.subsubtopics && subtopic.subsubtopics.length > 0;
                                           const subtopicKey = `${activeSubject.id}::${topic.id}::${subtopic.id}`;
@@ -1923,11 +1933,11 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                             return (
                                               <div
                                                 key={subtopic.id}
-                                                className="rounded-lg border border-slate-200/80 bg-slate-50/40 p-2.5 space-y-2"
+                                                className="space-y-2 rounded-lg border border-[#4D3B2F] bg-[#32261E] p-2.5"
                                               >
                                                 {/* Nó Pai: Subtópico com botão expansível */}
                                                 <div className="flex items-center justify-between gap-2">
-                                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                                  <div className="flex min-w-0 flex-1 items-center gap-2">
                                                     <input
                                                       type="checkbox"
                                                       checked={isSubFullyChecked}
@@ -1935,42 +1945,42 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                         if (el) el.indeterminate = isSubIndeterminate;
                                                       }}
                                                       onChange={() => toggleCatalogSubtopic(activeSubject.id, subtopic)}
-                                                      className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer shrink-0"
+                                                      className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                                                     />
                                                     <button
                                                       type="button"
                                                       onClick={() => toggleCatalogSubtopicExpanded(subtopicKey)}
-                                                      className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group py-0.5"
+                                                      className="group flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left"
                                                     >
                                                       {isCatalogSubExpanded ? (
-                                                        <ChevronDown className="h-3.5 w-3.5 text-emerald-800 shrink-0 transition-transform" />
+                                                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-emerald-300 transition-transform" />
                                                       ) : (
-                                                        <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0 group-hover:text-emerald-800 transition-transform" />
+                                                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9A8472] transition-transform group-hover:text-emerald-300" />
                                                       )}
-                                                      <FolderTree className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-                                                      <span className="text-xs font-bold text-slate-800 truncate group-hover:text-emerald-900">
+                                                      <FolderTree className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                                      <span className="truncate text-xs font-bold text-[#F5F1E8] group-hover:text-emerald-200">
                                                         {subtopic.name}
                                                       </span>
                                                     </button>
                                                   </div>
 
-                                                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                                  <div className="ml-2 flex shrink-0 items-center gap-1.5">
                                                     <span
-                                                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                                                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                                                         subtopicSelectedQuestions > 0
-                                                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                                          : 'bg-white text-slate-500 border border-slate-200'
+                                                          ? 'border border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                                          : 'border border-[#4D3B2F] bg-[#241B15] text-[#D2C2AE]'
                                                       }`}
                                                     >
                                                       {subtopicTotalQuestions.toLocaleString('pt-BR')} q.
                                                     </span>
-                                                    <span className="text-[10px] text-slate-400 font-semibold">
+                                                    <span className="text-[10px] font-semibold text-[#9A8472]">
                                                       {checkedSubLeaves.length}/{subtopic.subsubtopics.length}
                                                     </span>
                                                     <button
                                                       type="button"
                                                       onClick={() => toggleCatalogSubtopicExpanded(subtopicKey)}
-                                                      className="p-1 rounded text-slate-400 hover:text-emerald-800 hover:bg-slate-200/60 transition cursor-pointer"
+                                                      className="cursor-pointer rounded p-1 text-[#9A8472] transition hover:bg-[#47362A] hover:text-emerald-300"
                                                     >
                                                       {isCatalogSubExpanded ? (
                                                         <ChevronDown className="h-3 w-3" />
@@ -1983,32 +1993,32 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                                                 {/* Galho da Árvore: Subsubtópicos identados (recolhidos por padrão) */}
                                                 {isCatalogSubExpanded && (
-                                                  <div className="ml-3 pl-3.5 border-l-2 border-emerald-200/80 pt-0.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 animate-in fade-in duration-150">
+                                                  <div className="ml-3 grid grid-cols-1 gap-1.5 border-l-2 border-emerald-400/30 pt-0.5 pl-3.5 animate-in fade-in duration-150 sm:grid-cols-2">
                                                     {subtopic.subsubtopics.map((sst) => {
                                                       const isSstChecked = selectedInSubject.includes(sst.id);
                                                       return (
                                                         <label
                                                           key={sst.id}
-                                                          className={`flex items-center justify-between gap-2 p-2 rounded-lg text-xs border cursor-pointer transition ${
+                                                          className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border p-2 text-xs transition ${
                                                             isSstChecked
-                                                              ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 font-semibold shadow-2xs'
-                                                              : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                                                              ? 'border-[#6BB57F] bg-[#2E5B37]/25 font-semibold text-[#F5F1E8]'
+                                                              : 'border-[#4D3B2F] bg-[#1C1510] text-[#D2C2AE] hover:bg-[#2B2019]'
                                                           }`}
                                                         >
-                                                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                                                          <div className="flex min-w-0 flex-1 items-center gap-2">
                                                             <input
                                                               type="checkbox"
                                                               checked={isSstChecked}
                                                               onChange={() => toggleCatalogLeaf(activeSubject.id, sst.id)}
-                                                              className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer shrink-0"
+                                                              className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
                                                             />
                                                             <span className="truncate" title={sst.name}>{sst.name}</span>
                                                           </div>
                                                           <span
-                                                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                                                            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                                                               isSstChecked
-                                                                ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
-                                                                : 'bg-slate-100 text-slate-500'
+                                                                ? 'border border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                                                : 'bg-[#32261E] text-[#9A8472]'
                                                             }`}
                                                           >
                                                             {sst.questionCount} q.
@@ -2027,37 +2037,37 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                           return (
                                             <label
                                               key={subtopic.id}
-                                              className={`flex items-center justify-between gap-2 p-2.5 rounded-lg text-xs border cursor-pointer transition ${
+                                              className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border p-2.5 text-xs transition ${
                                                 isChecked
-                                                  ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 font-semibold shadow-2xs'
-                                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                                  ? 'border-[#6BB57F] bg-[#2E5B37]/25 font-semibold text-[#F5F1E8]'
+                                                  : 'border-[#4D3B2F] bg-[#32261E] text-[#D2C2AE] hover:bg-[#3A2D23]'
                                               }`}
                                             >
-                                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                              <div className="flex min-w-0 flex-1 items-center gap-2.5">
                                                 <input
                                                   type="checkbox"
-                                                checked={isChecked}
-                                                onChange={() => toggleCatalogLeaf(activeSubject.id, subtopic.id)}
-                                                className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer shrink-0"
-                                              />
-                                              <span className="font-semibold text-slate-800 truncate" title={subtopic.name}>
-                                                {subtopic.name}
+                                                  checked={isChecked}
+                                                  onChange={() => toggleCatalogLeaf(activeSubject.id, subtopic.id)}
+                                                  className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-[#6A5243] bg-[#1C1510] text-[#2E5B37] focus:ring-[#6BB57F]"
+                                                />
+                                                <span className="truncate font-semibold text-[#F5F1E8]" title={subtopic.name}>
+                                                  {subtopic.name}
+                                                </span>
+                                              </div>
+                                              <span
+                                                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                                  isChecked
+                                                    ? 'border border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                                    : 'bg-[#241B15] text-[#9A8472]'
+                                                }`}
+                                              >
+                                                {subtopic.questionCount} q.
                                               </span>
-                                            </div>
-                                            <span
-                                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
-                                                isChecked
-                                                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
-                                                  : 'bg-slate-100 text-slate-500'
-                                              }`}
-                                            >
-                                              {subtopic.questionCount} q.
-                                            </span>
-                                          </label>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -2073,20 +2083,20 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                 {step === 4 ? (
                   <div className="max-w-4xl space-y-6">
                     <div>
-                      <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-1.5">
-                        <Sparkles className="w-3.5 h-3.5" />
+                      <div className="mb-1.5 inline-flex items-center space-x-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-300">
+                        <Sparkles className="h-3.5 w-3.5" />
                         <span>Fase 4 • Estrutura do Monitor em Botões Expansíveis</span>
                       </div>
-                      <h3 className="font-heading text-2xl font-bold text-[#132E20]">
+                      <h3 className="font-heading text-2xl font-bold text-[#F5F1E8]">
                         Estrutura de Matérias, Tópicos e Subtópicos
                       </h3>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">
+                      <p className="mt-1 text-sm leading-6 text-[#D2C2AE]">
                         Explore e personalize a árvore taxonômica usando os botões expansíveis. Você pode adicionar novas matérias, detalhar tópicos e subtópicos ou excluir itens diretamente abaixo.
                       </p>
                     </div>
 
                     {/* Barra de Adicionar Nova Matéria Manual */}
-                    <div className="flex gap-2">
+                    <div className="flex flex-col gap-2 sm:flex-row">
                       <input
                         value={subjectName}
                         onChange={(event) => setSubjectName(event.target.value)}
@@ -2097,12 +2107,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                           }
                         }}
                         placeholder="Adicionar outra matéria manual (Ex.: Revisão Final, Legislação, Redação)..."
-                        className="h-11 min-w-0 flex-1 rounded-xl border border-slate-300 px-3.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 shadow-2xs"
+                        className="h-11 min-w-0 flex-1 rounded-xl border border-[#4D3B2F] bg-[#1C1510] px-3.5 text-sm text-[#F5F1E8] placeholder:text-[#9A8472] outline-none focus:border-[#6BB57F] focus:ring-2 focus:ring-[#2E5B37]/40"
                       />
                       <button
                         type="button"
                         onClick={addSubject}
-                        className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#132E20] px-4 text-sm font-semibold text-white hover:bg-[#1E432D] shadow-2xs cursor-pointer"
+                        className="inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2E5B37] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#3A7045]"
                       >
                         <Plus className="h-4 w-4" aria-hidden="true" />
                         Adicionar Matéria
@@ -2112,7 +2122,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                     {/* Lista de Matérias com Botões Expansíveis e Gestão de Tópicos/Subtópicos */}
                     <div className="space-y-4">
                       {subjects.length === 0 ? (
-                        <div className="p-8 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                        <div className="rounded-2xl border border-dashed border-[#4D3B2F] bg-[#32261E]/60 p-8 text-center text-sm text-[#D2C2AE]">
                           Nenhuma matéria adicionada ainda. Adicione uma matéria acima ou retorne ao banco de questões para importar.
                         </div>
                       ) : null}
@@ -2125,40 +2135,40 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                         return (
                           <div
                             key={subject.id}
-                            className="rounded-2xl border border-slate-200 bg-white shadow-2xs overflow-hidden transition-all"
+                            className="overflow-hidden rounded-2xl border border-[#4D3B2F] bg-[#32261E] transition-all"
                           >
                             {/* Header da Matéria (Nível 1) */}
-                            <div className="flex items-center justify-between p-3.5 sm:p-4 bg-slate-50/70 border-b border-slate-200/80 gap-3">
+                            <div className="flex items-center justify-between gap-3 border-b border-[#3E2F25] bg-[#2B2019] p-3.5 sm:p-4">
                               <button
                                 type="button"
                                 onClick={() => toggleSubjectExpanded(subject.id)}
-                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                                className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                               >
                                 {isSubjExpanded ? (
-                                  <ChevronDown className="h-4 w-4 text-emerald-800 shrink-0 transition-transform" />
+                                  <ChevronDown className="h-4 w-4 shrink-0 text-emerald-300 transition-transform" />
                                 ) : (
-                                  <ChevronRight className="h-4 w-4 text-slate-400 shrink-0 group-hover:text-emerald-800 transition-transform" />
+                                  <ChevronRight className="h-4 w-4 shrink-0 text-[#9A8472] transition-transform group-hover:text-emerald-300" />
                                 )}
-                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-xs font-bold text-emerald-900">
+                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#2E5B37] text-xs font-bold text-white">
                                   {String(index + 1).padStart(2, '0')}
                                 </span>
-                                <BookOpen className="h-4 w-4 text-emerald-700 shrink-0" />
-                                <span className="font-heading text-sm font-bold text-[#132E20] truncate">
+                                <BookOpen className="h-4 w-4 shrink-0 text-emerald-400" />
+                                <span className="truncate font-heading text-sm font-bold text-[#F5F1E8]">
                                   {subject.name}
                                 </span>
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-700 shrink-0">
+                                <span className="shrink-0 rounded-full border border-[#4D3B2F] bg-[#1C1510] px-2 py-0.5 text-[11px] font-bold text-[#D2C2AE]">
                                   {totalTopics} {totalTopics === 1 ? 'tópico' : 'tópicos'}
                                 </span>
                               </button>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setAddingTopicSubjectId(addingTopicSubjectId === subject.id ? null : subject.id);
                                     setNewTopicInput('');
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 border border-emerald-200/80 transition cursor-pointer"
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
                                   title="Adicionar novo tópico nesta matéria"
                                 >
                                   <Plus className="h-3.5 w-3.5" />
@@ -2168,7 +2178,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                 <button
                                   type="button"
                                   onClick={() => removeSubject(subject.id)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                  className="cursor-pointer rounded-lg p-1.5 text-[#9A8472] transition hover:bg-rose-500/15 hover:text-rose-300"
                                   title={`Remover matéria ${subject.name}`}
                                 >
                                   <Trash2 className="h-4 w-4" />
@@ -2178,16 +2188,16 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                             {/* Conteúdo Expansível da Matéria */}
                             {isSubjExpanded && (
-                              <div className="p-4 space-y-3 bg-white animate-in fade-in duration-200">
+                              <div className="space-y-3 bg-[#241B15] p-4 animate-in fade-in duration-200">
                                 {/* Botões auxiliares de expansão */}
                                 {parsedTopics.length > 1 && (
-                                  <div className="flex items-center justify-between text-xs text-slate-500 pb-1 border-b border-slate-100">
+                                  <div className="flex items-center justify-between border-b border-[#3E2F25] pb-1.5 text-xs text-[#9A8472]">
                                     <span>Tópicos da matéria ({parsedTopics.length}):</span>
                                     <div className="flex gap-2">
                                       <button
                                         type="button"
                                         onClick={() => expandAllForSubject(subject)}
-                                        className="text-[11px] font-semibold text-emerald-800 hover:underline cursor-pointer"
+                                        className="cursor-pointer text-[11px] font-semibold text-emerald-300 hover:underline"
                                       >
                                         Expandir todos
                                       </button>
@@ -2195,7 +2205,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                       <button
                                         type="button"
                                         onClick={() => collapseAllForSubject(subject)}
-                                        className="text-[11px] font-semibold text-slate-500 hover:underline cursor-pointer"
+                                        className="cursor-pointer text-[11px] font-semibold text-[#D2C2AE] hover:underline"
                                       >
                                         Recolher todos
                                       </button>
@@ -2205,9 +2215,9 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                                 {/* Input inline para adicionar Tópico nesta Matéria */}
                                 {addingTopicSubjectId === subject.id && (
-                                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
-                                    <span className="text-xs font-bold text-emerald-900">Novo Tópico em {subject.name}:</span>
-                                    <div className="flex gap-2">
+                                  <div className="space-y-2 rounded-xl border border-emerald-400/30 bg-[#32261E] p-3">
+                                    <span className="text-xs font-bold text-emerald-200">Novo Tópico em {subject.name}:</span>
+                                    <div className="flex flex-wrap gap-2">
                                       <input
                                         type="text"
                                         autoFocus
@@ -2223,12 +2233,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                           }
                                         }}
                                         placeholder="Ex: Álgebra, Geometria, Termodinâmica..."
-                                        className="h-9 min-w-0 flex-1 rounded-lg border border-emerald-300 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-hidden"
+                                        className="h-9 min-w-0 flex-1 rounded-lg border border-[#4D3B2F] bg-[#1C1510] px-3 text-xs text-[#F5F1E8] placeholder:text-[#9A8472] focus:border-[#6BB57F] focus:outline-hidden"
                                       />
                                       <button
                                         type="button"
                                         onClick={() => handleAddTopicInline(subject.id)}
-                                        className="px-3 py-1 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition cursor-pointer"
+                                        className="cursor-pointer rounded-lg bg-[#2E5B37] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#3A7045]"
                                       >
                                         Adicionar
                                       </button>
@@ -2238,7 +2248,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                           setAddingTopicSubjectId(null);
                                           setNewTopicInput('');
                                         }}
-                                        className="px-3 py-1 rounded-lg bg-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-300 transition cursor-pointer"
+                                        className="cursor-pointer rounded-lg border border-[#4D3B2F] bg-[#241B15] px-3 py-1 text-xs font-semibold text-[#D2C2AE] transition hover:bg-[#47362A]"
                                       >
                                         Cancelar
                                       </button>
@@ -2247,7 +2257,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                 )}
 
                                 {parsedTopics.length === 0 ? (
-                                  <p className="text-xs text-slate-400 py-2">
+                                  <p className="py-2 text-xs text-[#9A8472]">
                                     Nenhum tópico adicionado nesta matéria ainda. Clique em &quot;+ Adicionar Tópico&quot; acima.
                                   </p>
                                 ) : null}
@@ -2262,39 +2272,39 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                     return (
                                       <div
                                         key={topic.id}
-                                        className="rounded-xl border border-slate-200/90 bg-slate-50/40 overflow-hidden"
+                                        className="overflow-hidden rounded-xl border border-[#4D3B2F] bg-[#32261E]"
                                       >
                                         {/* Header do Tópico (Nível 2) */}
-                                        <div className="flex items-center justify-between p-2.5 sm:px-3 sm:py-2 bg-slate-100/70 border-b border-slate-200/70 gap-2">
+                                        <div className="flex items-center justify-between gap-2 border-b border-[#3E2F25] bg-[#2B2019] p-2.5 sm:px-3 sm:py-2">
                                           <button
                                             type="button"
                                             onClick={() => toggleTopicExpanded(topicKey)}
-                                            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                                            className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                                           >
                                             {isTopExpanded ? (
-                                              <ChevronDown className="h-3.5 w-3.5 text-emerald-800 shrink-0" />
+                                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
                                             ) : (
-                                              <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0 group-hover:text-emerald-800" />
+                                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9A8472] group-hover:text-emerald-300" />
                                             )}
-                                            <FolderTree className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-                                            <span className="text-xs font-bold text-slate-900 truncate">
+                                            <FolderTree className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                            <span className="truncate text-xs font-bold text-[#F5F1E8]">
                                               {topic.name}
                                             </span>
                                             {totalSubtopics > 0 && (
-                                              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-white border border-slate-200 text-slate-600 shrink-0">
+                                              <span className="shrink-0 rounded-md border border-[#4D3B2F] bg-[#1C1510] px-1.5 py-0.2 text-[10px] font-bold text-[#D2C2AE]">
                                                 {totalSubtopics} {totalSubtopics === 1 ? 'subtópico' : 'subtópicos'}
                                               </span>
                                             )}
                                           </button>
 
-                                          <div className="flex items-center gap-1 shrink-0">
+                                          <div className="flex shrink-0 items-center gap-1">
                                             <button
                                               type="button"
                                               onClick={() => {
                                                 setAddingSubtopicKey(addingSubtopicKey === topicKey ? null : topicKey);
                                                 setNewSubtopicInput('');
                                               }}
-                                              className="px-2 py-0.5 rounded-md bg-white text-emerald-800 text-[11px] font-semibold border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 transition cursor-pointer"
+                                              className="cursor-pointer rounded-md border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
                                               title={`Adicionar subtópico em ${topic.name}`}
                                             >
                                               + Subtópico
@@ -2302,7 +2312,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                             <button
                                               type="button"
                                               onClick={() => handleRemoveNode(subject.id, 'topic', { topicName: topic.name })}
-                                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                              className="cursor-pointer rounded p-1 text-[#9A8472] transition hover:bg-rose-500/15 hover:text-rose-300"
                                               title={`Remover tópico ${topic.name}`}
                                             >
                                               <Trash2 className="h-3.5 w-3.5" />
@@ -2312,12 +2322,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                                         {/* Conteúdo Expansível do Tópico */}
                                         {isTopExpanded && (
-                                          <div className="p-2.5 sm:p-3 space-y-2 bg-white/70">
+                                          <div className="space-y-2 bg-[#1C1510]/60 p-2.5 sm:p-3">
                                             {/* Input inline para adicionar Subtópico */}
                                             {addingSubtopicKey === topicKey && (
-                                              <div className="p-2.5 bg-emerald-50/60 border border-emerald-200 rounded-lg space-y-1.5">
-                                                <span className="text-[11px] font-bold text-emerald-900">Novo Subtópico em {topic.name}:</span>
-                                                <div className="flex gap-2">
+                                              <div className="space-y-1.5 rounded-lg border border-emerald-400/30 bg-[#32261E] p-2.5">
+                                                <span className="text-[11px] font-bold text-emerald-200">Novo Subtópico em {topic.name}:</span>
+                                                <div className="flex flex-wrap gap-2">
                                                   <input
                                                     type="text"
                                                     autoFocus
@@ -2333,12 +2343,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                       }
                                                     }}
                                                     placeholder="Ex: Funções, Logaritmo, Matrizes..."
-                                                    className="h-8 min-w-0 flex-1 rounded border border-emerald-300 bg-white px-2.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-hidden"
+                                                    className="h-8 min-w-0 flex-1 rounded border border-[#4D3B2F] bg-[#1C1510] px-2.5 text-xs text-[#F5F1E8] placeholder:text-[#9A8472] focus:border-[#6BB57F] focus:outline-hidden"
                                                   />
                                                   <button
                                                     type="button"
                                                     onClick={() => handleAddSubtopicInline(subject.id, topic.name)}
-                                                    className="px-2.5 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition cursor-pointer"
+                                                    className="cursor-pointer rounded bg-[#2E5B37] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#3A7045]"
                                                   >
                                                     Adicionar
                                                   </button>
@@ -2348,7 +2358,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                       setAddingSubtopicKey(null);
                                                       setNewSubtopicInput('');
                                                     }}
-                                                    className="px-2.5 py-1 rounded bg-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-300 transition cursor-pointer"
+                                                    className="cursor-pointer rounded border border-[#4D3B2F] bg-[#241B15] px-2.5 py-1 text-xs font-semibold text-[#D2C2AE] transition hover:bg-[#47362A]"
                                                   >
                                                     Cancelar
                                                   </button>
@@ -2357,7 +2367,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                             )}
 
                                             {topic.subtopics.length === 0 ? (
-                                              <p className="text-[11px] text-slate-400 py-1 pl-1">
+                                              <p className="py-1 pl-1 text-[11px] text-[#9A8472]">
                                                 Nenhum subtópico adicionado. Clique em &quot;+ Subtópico&quot; para detalhar este tópico.
                                               </p>
                                             ) : null}
@@ -2373,36 +2383,36 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                   return (
                                                     <div
                                                       key={subtopic.id}
-                                                      className="rounded-lg border border-slate-200 bg-white overflow-hidden shadow-2xs"
+                                                      className="overflow-hidden rounded-lg border border-[#4D3B2F] bg-[#241B15]"
                                                     >
                                                       {/* Header do Subtópico com Subsubtópicos (Nível 3) */}
-                                                      <div className="flex items-center justify-between px-2.5 py-1.5 bg-slate-50 border-b border-slate-100 gap-2">
+                                                      <div className="flex items-center justify-between gap-2 border-b border-[#3E2F25] bg-[#32261E] px-2.5 py-1.5">
                                                         <button
                                                           type="button"
                                                           onClick={() => toggleSubtopicExpanded(subtopicKey)}
-                                                          className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group"
+                                                          className="group flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                                                         >
                                                           {isSubExpanded ? (
-                                                            <ChevronDown className="h-3 w-3 text-emerald-800 shrink-0" />
+                                                            <ChevronDown className="h-3 w-3 shrink-0 text-emerald-300" />
                                                           ) : (
-                                                            <ChevronRight className="h-3 w-3 text-slate-400 shrink-0 group-hover:text-emerald-800" />
+                                                            <ChevronRight className="h-3 w-3 shrink-0 text-[#9A8472] group-hover:text-emerald-300" />
                                                           )}
-                                                          <span className="text-xs font-semibold text-slate-800 truncate">
+                                                          <span className="truncate text-xs font-semibold text-[#F5F1E8]">
                                                             {subtopic.name}
                                                           </span>
-                                                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
+                                                          <span className="rounded bg-[#1C1510] px-1.5 py-0.2 text-[9px] font-bold text-[#D2C2AE]">
                                                             {subtopic.subsubtopics.length} itens
                                                           </span>
                                                         </button>
 
-                                                        <div className="flex items-center gap-1 shrink-0">
+                                                        <div className="flex shrink-0 items-center gap-1">
                                                           <button
                                                             type="button"
                                                             onClick={() => {
                                                               setAddingSubsubtopicKey(addingSubsubtopicKey === subtopicKey ? null : subtopicKey);
                                                               setNewSubsubtopicInput('');
                                                             }}
-                                                            className="px-1.5 py-0.5 rounded text-[10px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition cursor-pointer"
+                                                            className="cursor-pointer rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
                                                             title={`Adicionar subsubtópico em ${subtopic.name}`}
                                                           >
                                                             + Subsubtópico
@@ -2410,7 +2420,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                           <button
                                                             type="button"
                                                             onClick={() => handleRemoveNode(subject.id, 'subtopic', { topicName: topic.name, subtopicName: subtopic.name })}
-                                                            className="p-1 rounded text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                                                            className="cursor-pointer rounded p-1 text-[#9A8472] transition hover:text-rose-300"
                                                             title={`Remover subtópico ${subtopic.name}`}
                                                           >
                                                             <Trash2 className="h-3 w-3" />
@@ -2420,12 +2430,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
 
                                                       {/* Conteúdo Expansível de Subsubtópicos (Nível 4) */}
                                                       {isSubExpanded && (
-                                                        <div className="p-2 space-y-1 bg-slate-50/30">
+                                                        <div className="space-y-1 bg-[#1C1510]/50 p-2">
                                                           {/* Input inline para adicionar subsubtópico */}
                                                           {addingSubsubtopicKey === subtopicKey && (
-                                                            <div className="p-2 bg-emerald-50/70 border border-emerald-200 rounded-md space-y-1 mb-1.5">
-                                                              <span className="text-[10px] font-bold text-emerald-900">Novo nó em {subtopic.name}:</span>
-                                                              <div className="flex gap-1.5">
+                                                            <div className="mb-1.5 space-y-1 rounded-md border border-emerald-400/30 bg-[#32261E] p-2">
+                                                              <span className="text-[10px] font-bold text-emerald-200">Novo nó em {subtopic.name}:</span>
+                                                              <div className="flex flex-wrap gap-1.5">
                                                                 <input
                                                                   type="text"
                                                                   autoFocus
@@ -2441,12 +2451,12 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                                     }
                                                                   }}
                                                                   placeholder="Ex: Função Afim (1º grau)..."
-                                                                  className="h-7 min-w-0 flex-1 rounded border border-emerald-300 bg-white px-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-hidden"
+                                                                  className="h-7 min-w-0 flex-1 rounded border border-[#4D3B2F] bg-[#1C1510] px-2 text-xs text-[#F5F1E8] placeholder:text-[#9A8472] focus:border-[#6BB57F] focus:outline-hidden"
                                                                 />
                                                                 <button
                                                                   type="button"
                                                                   onClick={() => handleAddSubsubtopicInline(subject.id, topic.name, subtopic.name)}
-                                                                  className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 transition cursor-pointer"
+                                                                  className="cursor-pointer rounded bg-[#2E5B37] px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-[#3A7045]"
                                                                 >
                                                                   Salvar
                                                                 </button>
@@ -2456,7 +2466,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                                     setAddingSubsubtopicKey(null);
                                                                     setNewSubsubtopicInput('');
                                                                   }}
-                                                                  className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[11px] font-semibold hover:bg-slate-300 transition cursor-pointer"
+                                                                  className="cursor-pointer rounded border border-[#4D3B2F] bg-[#241B15] px-2 py-0.5 text-[11px] font-semibold text-[#D2C2AE] transition hover:bg-[#47362A]"
                                                                 >
                                                                   Cancelar
                                                                 </button>
@@ -2464,19 +2474,19 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                             </div>
                                                           )}
 
-                                                          <div className="space-y-0.5 pl-2 border-l border-slate-200">
+                                                          <div className="space-y-0.5 border-l border-[#4D3B2F] pl-2">
                                                             {subtopic.subsubtopics.map((sst) => (
                                                               <div
                                                                 key={sst.id}
-                                                                className="flex items-center justify-between py-1 px-2 rounded-md hover:bg-white text-xs text-slate-600 transition group/sst"
+                                                                className="group/sst flex items-center justify-between rounded-md px-2 py-1 text-xs text-[#D2C2AE] transition hover:bg-[#32261E]"
                                                               >
-                                                                <span className="truncate flex-1 pr-2" title={sst.name}>
+                                                                <span className="flex-1 truncate pr-2" title={sst.name}>
                                                                   {sst.name}
                                                                 </span>
                                                                 <button
                                                                   type="button"
                                                                   onClick={() => handleRemoveNode(subject.id, 'subsubtopic', { topicName: topic.name, subtopicName: subtopic.name, subsubtopicName: sst.name })}
-                                                                  className="opacity-0 group-hover/sst:opacity-100 text-slate-400 hover:text-rose-600 p-0.5 transition cursor-pointer"
+                                                                  className="cursor-pointer p-0.5 text-[#9A8472] opacity-0 transition hover:text-rose-300 group-hover/sst:opacity-100"
                                                                   title={`Remover ${sst.name}`}
                                                                 >
                                                                   <Trash2 className="h-3 w-3" />
@@ -2494,20 +2504,20 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                 return (
                                                   <div
                                                     key={subtopic.id}
-                                                    className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200/80 hover:border-slate-300 transition gap-2 group/st"
+                                                    className="group/st flex items-center justify-between gap-2 rounded-lg border border-[#4D3B2F] bg-[#241B15] p-2 transition hover:border-[#6A5243]"
                                                   >
-                                                    <span className="text-xs font-medium text-slate-800 truncate pl-1" title={subtopic.name}>
+                                                    <span className="truncate pl-1 text-xs font-medium text-[#E6D9C6]" title={subtopic.name}>
                                                       {subtopic.name}
                                                     </span>
 
-                                                    <div className="flex items-center gap-1 shrink-0">
+                                                    <div className="flex shrink-0 items-center gap-1">
                                                       <button
                                                         type="button"
                                                         onClick={() => {
                                                           setAddingSubsubtopicKey(addingSubsubtopicKey === subtopicKey ? null : subtopicKey);
                                                           setNewSubsubtopicInput('');
                                                         }}
-                                                        className="opacity-80 group-hover/st:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition cursor-pointer"
+                                                        className="cursor-pointer rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 opacity-85 transition hover:bg-emerald-500/25 group-hover/st:opacity-100"
                                                         title={`Detalhar ${subtopic.name} em subsubtópicos`}
                                                       >
                                                         + Detalhar
@@ -2515,7 +2525,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                                                       <button
                                                         type="button"
                                                         onClick={() => handleRemoveNode(subject.id, 'subtopic', { topicName: topic.name, subtopicName: subtopic.name })}
-                                                        className="opacity-60 group-hover/st:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                                                        className="cursor-pointer rounded p-0.5 text-[#9A8472] opacity-70 transition hover:text-rose-300 group-hover/st:opacity-100"
                                                         title={`Remover subtópico ${subtopic.name}`}
                                                       >
                                                         <Trash2 className="h-3 w-3" />
@@ -2544,14 +2554,14 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                 {step === 5 ? (
                   <div className="max-w-3xl space-y-6">
                     <div>
-                      <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      <div className="mb-1.5 inline-flex items-center space-x-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
                         <span>{isEditMonitorMode ? 'Edição da Estrutura • Revisão Final' : 'Fase 5 • Revisão Final & Criação'}</span>
                       </div>
-                      <h3 className="font-heading text-2xl font-bold text-[#132E20]">
+                      <h3 className="font-heading text-2xl font-bold text-[#F5F1E8]">
                         {isEditMonitorMode ? 'Revise as alterações na estrutura' : 'Revise seu Monitor de IA antes de criar'}
                       </h3>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">
+                      <p className="mt-1 text-sm leading-6 text-[#D2C2AE]">
                         {isEditMonitorMode
                           ? 'Confira as matérias e os tópicos. Ao salvar, as alterações serão aplicadas ao monitor atual.'
                           : 'Confira os dados principais e a composição de matérias e tópicos configurados. Após criar o rascunho, você poderá publicar e gerenciar materiais.'}
@@ -2559,26 +2569,26 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                     </div>
 
                     {/* Resumo do Monitor */}
-                    <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-2xs">
-                      <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                    <div className="space-y-4 rounded-2xl border border-[#4D3B2F] bg-[#32261E] p-5">
+                      <div className="flex items-start justify-between gap-4 border-b border-[#4D3B2F]/70 pb-4">
                         <div>
-                          <p className="text-xs font-bold uppercase tracking-wider text-emerald-800">Nome do Monitor</p>
-                          <h4 className="font-heading text-xl font-extrabold text-[#132E20] mt-0.5">
+                          <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">Nome do Monitor</p>
+                          <h4 className="mt-0.5 font-heading text-xl font-extrabold text-[#F5F1E8]">
                             {name.trim() || 'Sem nome'}
                           </h4>
                           {description.trim() && (
-                            <p className="text-xs text-slate-600 mt-1 max-w-xl">{description.trim()}</p>
+                            <p className="mt-1 max-w-xl text-xs text-[#D2C2AE]">{description.trim()}</p>
                           )}
                         </div>
-                        <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold shrink-0">
+                        <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-300">
                           Rascunho
                         </span>
                       </div>
 
                       {/* Perfis de Prova */}
                       <div>
-                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                          Perfis de Prova & Bancas Selecionados
+                        <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#9A8472]">
+                          Perfis de Prova &amp; Bancas Selecionados
                         </p>
                         <div className="flex flex-wrap gap-1.5">
                           {selectedExamProfiles.map((pId) => {
@@ -2586,7 +2596,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                             return (
                               <span
                                 key={pId}
-                                className="px-2.5 py-1 rounded-lg bg-[#132E20] text-white text-xs font-bold shadow-2xs"
+                                className="rounded-lg bg-[#2E5B37] px-2.5 py-1 text-xs font-bold text-white shadow-2xs"
                               >
                                 {prof?.name || pId.toUpperCase()}
                               </span>
@@ -2595,30 +2605,30 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3">
-                        <span className="text-xs font-bold text-emerald-950">Questões selecionadas no acervo</span>
-                        <span className="rounded-full bg-white px-2.5 py-1 text-xs font-extrabold text-emerald-900 ring-1 ring-emerald-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-3">
+                        <span className="text-xs font-bold text-emerald-200">Questões selecionadas no acervo</span>
+                        <span className="rounded-full border border-emerald-400/35 bg-[#1C1510] px-2.5 py-1 text-xs font-extrabold text-emerald-300">
                           {totalSelectedQuestionsCount.toLocaleString('pt-BR')} questões
                         </span>
                       </div>
 
                       {/* Resumo Estrutural */}
-                      <div className="pt-3 border-t border-slate-100">
-                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+                      <div className="border-t border-[#4D3B2F]/70 pt-3">
+                        <p className="mb-3 text-xs font-bold uppercase tracking-wider text-[#9A8472]">
                           Matérias e Detalhamentos ({subjects.length} matérias, {totalTopics} tópicos cadastrados)
                         </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           {subjects.map((s, idx) => (
-                            <div key={s.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1">
+                            <div key={s.id} className="space-y-1 rounded-xl border border-[#4D3B2F] bg-[#1C1510] p-3">
                               <div className="flex items-center justify-between">
-                                <span className="font-bold text-xs text-[#132E20]">
+                                <span className="text-xs font-bold text-[#F5F1E8]">
                                   {String(idx + 1).padStart(2, '0')}. {s.name}
                                 </span>
-                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-white text-slate-700 border border-slate-200">
+                                <span className="rounded border border-[#4D3B2F] bg-[#32261E] px-1.5 py-0.5 text-[10px] font-extrabold text-[#E6D9C6]">
                                   {s.topics.length} itens
                                 </span>
                               </div>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-[#9A8472]">
                                 Estrutura configurada e pronta para publicação.
                               </p>
                             </div>
@@ -2627,20 +2637,20 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center gap-3 text-xs text-emerald-950 font-medium">
-                      <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0" />
+                    <div className="flex items-center gap-3 rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-4 text-xs font-medium text-emerald-200">
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
                       <span>
                         {isEditMonitorMode
-                          ? <>Tudo pronto! Ao clicar em <strong>&quot;Salvar alterações&quot;</strong>, a estrutura deste monitor será atualizada.</>
-                          : <>Tudo pronto! Ao clicar em <strong>&quot;Criar Monitor de IA&quot;</strong> abaixo, seu monitor será salvo no painel do professor e você será direcionado para o workspace de gestão.</>}
+                          ? <>Tudo pronto! Ao clicar em <strong className="text-white">&quot;Salvar alterações&quot;</strong>, a estrutura deste monitor será atualizada.</>
+                          : <>Tudo pronto! Ao clicar em <strong className="text-white">&quot;Criar Monitor de IA&quot;</strong> abaixo, seu monitor será salvo no painel do professor e você será direcionado para o workspace de gestão.</>}
                       </span>
                     </div>
                   </div>
                 ) : null}
 
                 {error ? (
-                  <div className="mt-5 p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-rose-700 text-sm font-medium">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  <div className="mt-5 flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/60 p-3 text-sm font-medium text-rose-200">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-300" />
                     <span>{error}</span>
                   </div>
                 ) : null}
@@ -2649,39 +2659,39 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
           </section>
 
           {/* ASIDE: ESTRUTURA DO MONITOR EM ÁRVORE (Fases 1, 2 e 3) */}
-          <aside className={`min-h-0 border-t border-slate-200 bg-slate-50 p-5 lg:border-l lg:border-t-0 lg:overflow-y-auto ${step >= 4 ? 'hidden' : ''}`}>
-            <div className="mb-5 flex items-center gap-2 text-[#132E20]">
-              <FolderTree className="h-5 w-5 text-emerald-700" aria-hidden="true" />
+          <aside className={`min-h-0 border-t border-[#3E2F25] bg-[#1C1510] p-5 lg:overflow-y-auto lg:border-t-0 lg:border-l ${step >= 4 ? 'hidden' : ''}`}>
+            <div className="mb-5 flex items-center gap-2 text-[#F5F1E8]">
+              <FolderTree className="h-5 w-5 text-emerald-400" aria-hidden="true" />
               <h3 className="text-sm font-bold">Estrutura do monitor</h3>
             </div>
             {!isCreationStarted ? (
-              <div className="space-y-5 text-sm text-slate-600">
-                <div className="flex items-center gap-3 font-bold text-[#132E20]">
-                  <Layers3 className="h-5 w-5 text-emerald-700" aria-hidden="true" />
+              <div className="space-y-5 text-sm text-[#D2C2AE]">
+                <div className="flex items-center gap-3 font-bold text-[#F5F1E8]">
+                  <Layers3 className="h-5 w-5 text-emerald-400" aria-hidden="true" />
                   <span>Criação guiada em 5 fases</span>
                 </div>
-                <div className="border-l border-slate-300 pl-4 text-xs leading-6">
-                  <p className="font-semibold text-[#132E20]">1. Monitor de IA</p>
-                  <div className="ml-1 border-l border-slate-200 pl-4">
-                    <p className="text-emerald-800 font-semibold">2. Perfis & Bancas</p>
-                    <div className="ml-1 border-l border-slate-200 pl-4">
-                      <p className="text-emerald-800 font-semibold">3. Banco de Questões</p>
-                      <div className="ml-1 border-l border-slate-200 pl-4">
+                <div className="border-l border-[#4D3B2F] pl-4 text-xs leading-6">
+                  <p className="font-semibold text-[#F5F1E8]">1. Monitor de IA</p>
+                  <div className="ml-1 border-l border-[#3E2F25] pl-4">
+                    <p className="font-semibold text-emerald-300">2. Perfis &amp; Bancas</p>
+                    <div className="ml-1 border-l border-[#3E2F25] pl-4">
+                      <p className="font-semibold text-emerald-300">3. Banco de Questões</p>
+                      <div className="ml-1 border-l border-[#3E2F25] pl-4">
                         <p>4. Matérias</p>
-                        <div className="ml-1 border-l border-slate-200 pl-4">5. Detalhamentos</div>
+                        <div className="ml-1 border-l border-[#3E2F25] pl-4">5. Detalhamentos</div>
                       </div>
                     </div>
                   </div>
                 </div>
-                <div className="flex gap-2 border-t border-slate-200 pt-4 text-xs leading-5">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                <div className="flex gap-2 border-t border-[#3E2F25] pt-4 text-xs leading-5 text-[#D2C2AE]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <span>O rascunho só será salvo depois da sua revisão final.</span>
                 </div>
               </div>
             ) : name.trim() ? (
               <div className="text-sm">
-                <div className="flex items-center gap-2 font-bold text-[#132E20]">
-                  <GraduationCap className="h-5 w-5 text-emerald-700" aria-hidden="true" />
+                <div className="flex items-center gap-2 font-bold text-[#F5F1E8]">
+                  <GraduationCap className="h-5 w-5 text-emerald-400" aria-hidden="true" />
                   <span className="truncate">{name.trim()}</span>
                 </div>
                 {selectedExamProfiles.length > 0 && (
@@ -2689,54 +2699,54 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                     {selectedExamProfiles.map((p) => {
                       const profile = examProfilesList.find((ep) => ep.id === p);
                       return (
-                        <span key={p} className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 uppercase">
+                        <span key={p} className="rounded border border-emerald-400/30 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-emerald-200">
                           {profile?.name || p}
                         </span>
                       );
                     })}
                   </div>
                 )}
-                <div className="ml-2 mt-3.5 border-l border-slate-300 pl-3.5">
+                <div className="mt-3.5 ml-2 border-l border-[#4D3B2F] pl-3.5">
                   {monitorTreeStructure.length === 0 ? (
-                    <p className="text-xs text-slate-500">As matérias selecionadas aparecerão aqui.</p>
+                    <p className="text-xs text-[#9A8472]">As matérias selecionadas aparecerão aqui.</p>
                   ) : null}
                   <div className="space-y-3.5">
                     {monitorTreeStructure.map((subject) => (
                       <div key={subject.id} className="space-y-1.5">
                         {/* Nível 1: Matéria */}
-                        <div className="relative flex items-center gap-2 font-bold text-slate-800">
-                          <span className="absolute -left-3.5 top-1/2 h-px w-3 bg-slate-300" />
-                          <BookOpen className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                          <span className="truncate text-xs font-bold text-[#132E20]">{subject.name}</span>
+                        <div className="relative flex items-center gap-2 font-bold text-[#F5F1E8]">
+                          <span className="absolute top-1/2 -left-3.5 h-px w-3 bg-[#4D3B2F]" />
+                          <BookOpen className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                          <span className="truncate text-xs font-bold text-[#F5F1E8]">{subject.name}</span>
                         </div>
 
                         {/* Nível 2: Tópicos */}
                         {subject.topics.length > 0 ? (
-                          <div className="ml-2.5 space-y-2 border-l border-slate-200 pl-3">
+                          <div className="ml-2.5 space-y-2 border-l border-[#3E2F25] pl-3">
                             {subject.topics.map((topic) => (
                               <div key={topic.id} className="space-y-1">
-                                <div className="relative flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
-                                  <span className="absolute -left-3 top-2 h-px w-2.5 bg-slate-300" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 shrink-0" />
+                                <div className="relative flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
+                                  <span className="absolute top-2 -left-3 h-px w-2.5 bg-[#4D3B2F]" />
+                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
                                   <span className="truncate">{topic.name}</span>
                                 </div>
 
                                 {/* Nível 3: Subtópicos */}
                                 {topic.subtopics.length > 0 ? (
-                                  <div className="ml-2 space-y-1 border-l border-emerald-200/80 pl-2.5">
+                                  <div className="ml-2 space-y-1 border-l border-emerald-400/25 pl-2.5">
                                     {topic.subtopics.map((subtopic, subtopicIdx) => (
                                       <div key={`${subtopic.id}-${subtopicIdx}`} className="space-y-0.5">
-                                        <div className="relative flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
-                                          <span className="absolute -left-2.5 top-2 h-px w-2 bg-emerald-200" />
+                                        <div className="relative flex items-center gap-1.5 text-[11px] font-medium text-[#D2C2AE]">
+                                          <span className="absolute top-2 -left-2.5 h-px w-2 bg-emerald-400/30" />
                                           <span className="truncate">{subtopic.name}</span>
                                         </div>
 
                                         {/* Nível 4: Subsubtópicos (quando tiver!) */}
                                         {subtopic.subsubtopics && subtopic.subsubtopics.length > 0 ? (
-                                          <div className="ml-2 space-y-0.5 border-l border-slate-200 pl-2">
+                                          <div className="ml-2 space-y-0.5 border-l border-[#3E2F25] pl-2">
                                             {subtopic.subsubtopics.map((sst) => (
-                                              <div key={sst.id} className="relative text-[10px] text-slate-500 truncate flex items-center gap-1">
-                                                <span className="absolute -left-2 top-2 h-px w-1.5 bg-slate-300" />
+                                              <div key={sst.id} className="relative flex items-center gap-1 truncate text-[10px] text-[#9A8472]">
+                                                <span className="absolute top-2 -left-2 h-px w-1.5 bg-[#4D3B2F]" />
                                                 <span className="truncate pl-0.5">{sst.name}</span>
                                               </div>
                                             ))}
@@ -2756,17 +2766,17 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                 </div>
               </div>
             ) : (
-              <p className="text-sm leading-6 text-slate-500">Dê um nome ao monitor para visualizar a estrutura em árvore.</p>
+              <p className="text-sm leading-6 text-[#9A8472]">Dê um nome ao monitor para visualizar a estrutura em árvore.</p>
             )}
           </aside>
         </div>
 
         {/* Modal Footer Controls */}
-        <div className="flex items-center justify-between border-t border-slate-200 px-5 py-4 sm:px-7">
+        <div className="flex items-center justify-between border-t border-[#3E2F25] bg-[#1C1510] px-5 py-4 sm:px-7">
           <button
             type="button"
             onClick={() => (!isCreationStarted || step === 1 ? resetAndClose() : setStep((current) => current - 1))}
-            className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            className="min-h-11 cursor-pointer rounded-xl border border-[#4D3B2F] bg-[#32261E] px-4 py-2 text-sm font-semibold text-[#E6D9C6] transition hover:bg-[#47362A]"
           >
             {!isCreationStarted || step === 1 ? 'Cancelar' : 'Voltar'}
           </button>
@@ -2778,10 +2788,10 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
                 setIsCreationStarted(true);
                 setStep(1);
               }}
-              className={`rounded-xl px-5 py-2 text-sm font-semibold transition cursor-pointer ${
+              className={`min-h-11 cursor-pointer rounded-xl px-5 py-2 text-sm font-semibold transition ${
                 hasReviewedRecommendations
-                  ? 'bg-[#132E20] text-white hover:bg-[#1E432D] shadow-xs'
-                  : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                  ? 'bg-[#2E5B37] text-white shadow-xs hover:bg-[#3A7045]'
+                  : 'cursor-not-allowed border border-[#4D3B2F] bg-[#32261E] text-[#9A8472]'
               }`}
             >
               Começar estruturação
@@ -2791,7 +2801,7 @@ export const TeacherMonitorCreationModal: React.FC<TeacherMonitorCreationModalPr
               type="button"
               disabled={isSaving}
               onClick={continueStep}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#132E20] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1E432D] shadow-xs transition cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-[#2E5B37] px-5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-[#3A7045] disabled:opacity-50"
             >
               {isSaving ? (
                 <>
