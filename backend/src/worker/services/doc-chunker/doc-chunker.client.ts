@@ -44,18 +44,15 @@ export type DocChunkerClientOptions = {
   baseUrl: string;
   fetchImpl?: typeof fetch;
   requestTimeoutMs?: number;
-  requestIdFactory?: () => string;
+  requestIdFactory?: (input: DocChunkerInput) => string;
   maxResponseBytes?: number;
   logger?: (event: string, payload: Record<string, unknown>) => void;
 };
 
 export class DocChunkerClient {
   private readonly fetchImpl: typeof fetch;
-  private readonly requestIdFactory: () => string;
-
   constructor(private readonly options: DocChunkerClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.requestIdFactory = options.requestIdFactory ?? randomUUID;
   }
 
   async chunk(input: DocChunkerInput): Promise<DocChunkerResponse> {
@@ -64,7 +61,7 @@ export class DocChunkerClient {
       throw new DocChunkerClientError('DOC_CHUNKER_HASH_MISMATCH', 'O arquivo mudou antes do envio ao Doc-chunker.');
     }
 
-    const requestId = input.requestId ?? this.requestIdFactory();
+    const requestId = input.requestId ?? (this.options.requestIdFactory ?? randomUUID)(input);
     const startedAt = performance.now();
     this.log('doc_chunker_client.request_started', {
       request_id: requestId, document_id: input.documentId, doc_hash: actualHash,

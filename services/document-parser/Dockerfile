@@ -28,4 +28,4 @@ RUN python -c "import ctypes; [ctypes.CDLL(name) for name in ('libxcb.so.1', 'li
     && python scripts/preload_models.py
 
 ENTRYPOINT ["python", "scripts/run_http_server.py"]
-CMD ["--host", "0.0.0.0", "--port", "8080"]
+CMD ["--host", "0.0.0.0"]

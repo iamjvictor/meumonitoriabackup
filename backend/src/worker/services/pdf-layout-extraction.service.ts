@@ -13,44 +13,48 @@ export async function extractPdfPagesWithLayout(data: Uint8Array): Promise<Layou
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs') as PdfJsModule;
   const document = await pdfjs.getDocument({ data, disableWorker: true, useSystemFonts: true }).promise;
   const pages: LayoutPage[] = [];
-  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
-    const page = await document.getPage(pageNumber);
-    const content = await page.getTextContent();
-    const items: LayoutTextItem[] = content.items
-      .filter((item: any) => typeof item.str === 'string' && item.str.trim())
-      .map((item: any) => ({
-        text: item.str.trim(),
-        x: Number(item.transform?.[4] ?? 0),
-        y: Number(item.transform?.[5] ?? 0),
-        width: Number(item.width ?? 0),
-        height: Math.abs(Number(item.height ?? item.transform?.[3] ?? 0)),
-      }));
-    const pageWidth = page.getViewport({ scale: 1 }).width;
-    const imageOperators = new Set([
-      pdfjs.OPS?.paintImageMask,
-      pdfjs.OPS?.paintImageXObject,
-      pdfjs.OPS?.paintJpegXObject,
-    ].filter((value): value is number => typeof value === 'number'));
-    let imageCount = 0;
-    try {
-      const operatorList = await page.getOperatorList();
-      imageCount = operatorList.fnArray.filter((operator: number) => imageOperators.has(operator)).length;
-    } catch {
-      // Falha de inspeção visual não deve derrubar a extração textual. Nesse
-      // caso, a página fica sem evidência visual confirmada e a questão poderá
-      // ser encaminhada para revisão se depender de uma figura.
-      imageCount = 0;
+  try {
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+      const page = await document.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const items: LayoutTextItem[] = content.items
+        .filter((item: any) => typeof item.str === 'string' && item.str.trim())
+        .map((item: any) => ({
+          text: item.str.trim(),
+          x: Number(item.transform?.[4] ?? 0),
+          y: Number(item.transform?.[5] ?? 0),
+          width: Number(item.width ?? 0),
+          height: Math.abs(Number(item.height ?? item.transform?.[3] ?? 0)),
+        }));
+      const pageWidth = page.getViewport({ scale: 1 }).width;
+      const imageOperators = new Set([
+        pdfjs.OPS?.paintImageMask,
+        pdfjs.OPS?.paintImageXObject,
+        pdfjs.OPS?.paintJpegXObject,
+      ].filter((value): value is number => typeof value === 'number'));
+      let imageCount = 0;
+      try {
+        const operatorList = await page.getOperatorList();
+        imageCount = operatorList.fnArray.filter((operator: number) => imageOperators.has(operator)).length;
+      } catch {
+        // Falha de inspeção visual não deve derrubar a extração textual. Nesse
+        // caso, a página fica sem evidência visual confirmada e a questão poderá
+        // ser encaminhada para revisão se depender de uma figura.
+        imageCount = 0;
+      }
+      pages.push({
+        num: pageNumber,
+        items,
+        columns: detectColumnCount(items, pageWidth),
+        text: orderItems(items, pageWidth),
+        hasImages: imageCount > 0,
+        imageCount,
+      });
     }
-    pages.push({
-      num: pageNumber,
-      items,
-      columns: detectColumnCount(items, pageWidth),
-      text: orderItems(items, pageWidth),
-      hasImages: imageCount > 0,
-      imageCount,
-    });
+    return pages;
+  } finally {
+    await document.destroy().catch(() => undefined);
   }
-  return pages;
 }
 
 function detectColumnCount(items: LayoutTextItem[], pageWidth: number) {

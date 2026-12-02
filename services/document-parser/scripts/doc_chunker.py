@@ -53,6 +53,7 @@ class DocChunkerService:
         max_tokens: int = MAX_TOKENS,
         text_analyzer: Any | None = None,
         enable_ocr: bool | None = None,
+        ocr_intervals: Any | None = None,
     ) -> None:
         self.converter = converter
         self.tokenizer = tokenizer
@@ -61,8 +62,10 @@ class DocChunkerService:
         self.text_analyzer = text_analyzer
         self.enable_ocr = enable_ocr if enable_ocr is not None else os.getenv("DOCUMENT_PARSER_ENABLE_OCR", "false").lower() == "true"
 
-    def _initialize(self) -> None:
-        if self.converter is None:
+        self.ocr_intervals = ocr_intervals
+
+    def _initialize(self, *, prepare_converter: bool = True) -> None:
+        if prepare_converter and self.converter is None:
             from run_mineru import get_document_converter
             self.converter = get_document_converter(do_ocr=self.enable_ocr, force_backend_text=not self.enable_ocr)
         if self.tokenizer is None or self.chunker is None:
@@ -97,7 +100,6 @@ class DocChunkerService:
             raise DocChunkerError("INVALID_INPUT", "O arquivo enviado está vazio.", 400, "input")
         if not file_name.lower().endswith(".pdf"):
             raise DocChunkerError("INVALID_INPUT", "O arquivo enviado precisa ser PDF.", 400, "input")
-        self._initialize()
         _emit("doc_chunker.input_validation.completed", request_id=request_id, outcome="completed", duration_ms=round((time.monotonic() - overall_started) * 1000), payload_bytes=len(payload), doc_hash=actual_hash)
         if self.text_analyzer is None:
             from docling_http_service import analyze_pdf_text_layer
@@ -117,8 +119,16 @@ class DocChunkerService:
             conversion_started = time.monotonic()
             _emit("doc_chunker.conversion.started", request_id=request_id, outcome="started", parser_version=PARSER_VERSION)
             try:
-                document = self.converter.convert(pdf_path).document
+                if self.ocr_intervals is not None and classification in {"SCANNED", "MIXED"} and self.enable_ocr:
+                    document = self.ocr_intervals(pdf_path, analysis_result).document
+                    self._initialize(prepare_converter=False)
+                else:
+                    self._initialize()
+                    document = self.converter.convert(pdf_path).document
             except Exception as exc:
+                from ocr_intervals import IntervalError
+                if isinstance(exc, IntervalError):
+                    raise DocChunkerError(exc.code, "OCR não concluiu o intervalo do PDF.", 503, "convert") from exc
                 _emit("doc_chunker.conversion.failed", request_id=request_id, outcome="failed", error_code="DOCLING_CONVERSION_FAILED", error_class=type(exc).__name__, duration_ms=round((time.monotonic() - conversion_started) * 1000))
                 raise DocChunkerError("DOCLING_CONVERSION_FAILED", "Docling falhou ao converter o documento.", 503, "convert") from exc
             _emit("doc_chunker.conversion.completed", request_id=request_id, outcome="completed", duration_ms=round((time.monotonic() - conversion_started) * 1000), page_count=len(getattr(document, "pages", {}) or {}))

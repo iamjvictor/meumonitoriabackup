@@ -37,9 +37,12 @@ export async function compressPdfForStorage(input: {
   originalName: string;
   mimeType: string;
   diagnosticFileName?: string;
+  targetBytes?: number;
+  saveDiagnostic?: boolean;
 }): Promise<CompressedPdf> {
   const originalSizeBytes = input.buffer.length;
-  if (originalSizeBytes <= COMPRESSION_TARGET_BYTES) {
+  const targetBytes = input.targetBytes ?? COMPRESSION_TARGET_BYTES;
+  if (originalSizeBytes <= targetBytes) {
     return {
       buffer: input.buffer,
       originalSizeBytes,
@@ -81,11 +84,11 @@ export async function compressPdfForStorage(input: {
           `-dMonoImageResolution=${Math.max(profile.dpi, 300)}`,
           `-sOutputFile=${outputPath}`,
           inputPath,
-        ], { maxBuffer: 1024 * 1024 });
+        ], { maxBuffer: 1024 * 1024, timeout: 120_000 });
 
         const compressedBuffer = await readFile(outputPath);
-        if (compressedBuffer.length <= COMPRESSION_TARGET_BYTES && compressedBuffer.subarray(0, 5).toString() === '%PDF-') {
-          const localDiagnosticPath = await saveDiagnosticCopy(
+        if (compressedBuffer.length <= targetBytes && compressedBuffer.subarray(0, 5).toString() === '%PDF-') {
+          const localDiagnosticPath = input.saveDiagnostic === false ? null : await saveDiagnosticCopy(
             compressedBuffer,
             input.diagnosticFileName ?? `compressed-${Date.now()}.pdf`,
           );
@@ -107,7 +110,7 @@ export async function compressPdfForStorage(input: {
   }
 
   throw new Error(
-    `Nao foi possivel compactar ${input.originalName} para menos de ${COMPRESSION_TARGET_BYTES} bytes.`,
+    `Nao foi possivel compactar ${input.originalName} para menos de ${targetBytes} bytes.`,
   );
 }
 

@@ -20,9 +20,11 @@ class KnowledgeProfile:
     batch_pages: int = 10
     document_timeout_seconds: float = 540.0
     batch_timeout_seconds: float = 600.0
+    ocr_confidence_policy: str | None = None
+    ocr_review_threshold: float = 0.85
 
     def __post_init__(self) -> None:
-        for name in ("ocr_scale", "images_scale", "document_timeout_seconds", "batch_timeout_seconds"):
+        for name in ("ocr_scale", "images_scale", "document_timeout_seconds", "batch_timeout_seconds", "ocr_review_threshold"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{name} precisa ser número")
@@ -39,6 +41,10 @@ class KnowledgeProfile:
             raise ValueError("Escalas precisam ser maiores que zero e no máximo 8")
         if any(not math.isfinite(value) or value <= 0 or value > 7200 for value in (self.document_timeout_seconds, self.batch_timeout_seconds)) or self.batch_timeout_seconds <= self.document_timeout_seconds:
             raise ValueError("Timeout externo deve exceder document_timeout")
+        if self.ocr_confidence_policy not in (None, "required-v1"):
+            raise ValueError("ocr_confidence_policy deve ser required-v1 ou ausente")
+        if not math.isfinite(self.ocr_review_threshold) or not 0 <= self.ocr_review_threshold <= 1:
+            raise ValueError("ocr_review_threshold deve estar entre 0 e 1")
 
     @classmethod
     def from_env(cls) -> "KnowledgeProfile":
@@ -59,6 +65,8 @@ class KnowledgeProfile:
             batch_pages=int(os.getenv("KNOWLEDGE_BATCH_PAGES", "10")),
             document_timeout_seconds=float(os.getenv("KNOWLEDGE_DOC_TIMEOUT_SECONDS", "540")),
             batch_timeout_seconds=float(os.getenv("KNOWLEDGE_BATCH_TIMEOUT_SECONDS", "600")),
+            ocr_confidence_policy=os.getenv("KNOWLEDGE_OCR_CONFIDENCE_POLICY", "").strip() or None,
+            ocr_review_threshold=float(os.getenv("KNOWLEDGE_OCR_REVIEW_THRESHOLD", "0.85")),
         )
 
     def digest(self) -> str:
@@ -66,6 +74,11 @@ class KnowledgeProfile:
         # The external watchdog is an operational ceiling, not a conversion
         # setting; changing it must not invalidate an already verified batch.
         effective.pop("batch_timeout_seconds")
+        # Preserve the legacy digest while the opt-in policy is disabled. Once
+        # enabled, policy and threshold invalidate prior checkpoints.
+        if self.ocr_confidence_policy is None:
+            effective.pop("ocr_confidence_policy")
+            effective.pop("ocr_review_threshold")
         return hashlib.sha256(json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -81,6 +94,7 @@ def build_pipeline_options(profile: KnowledgeProfile):
         generate_picture_images=True,
         images_scale=profile.images_scale,
         document_timeout=profile.document_timeout_seconds,
+        generate_parsed_pages=profile.ocr_confidence_policy == "required-v1",
         accelerator_options=AcceleratorOptions(num_threads=profile.num_threads),
     )
     options.ocr_options.scale = profile.ocr_scale

@@ -7,6 +7,11 @@ import { KnowledgeGenerationRepository, type KnowledgeGenerationScope } from '..
 import { OpenRouterClient } from '../client/openrouter.client.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
 import { assembleKnowledgeChunks, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
+import { ContentRecoveryDiagnosticError, recoverMissingElementText } from './knowledge-content-recovery.service.js';
+import {
+  applyOcrConfidencePolicy, OcrConfidenceDiagnosticError, selectReviewRequiredChunks,
+  type OcrConfidenceDiagnostic, type OcrReviewFlag, type OcrReviewKey,
+} from './knowledge-ocr-confidence.service.js';
 
 const ARTIFACT_BUCKET = 'document-parser-artifacts';
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
@@ -48,6 +53,7 @@ type BatchManifest = {
   pageStart: number;
   pageEnd: number;
   status: string;
+  ocrConfidencePolicy?: string | null;
   pages: Array<{
     pageNumber: number;
     status: string;
@@ -91,7 +97,7 @@ type GenerationAsset = {
   height: number;
   checksum: string;
   storagePath: string;
-  bytes: Buffer;
+  bytes?: Buffer;
 };
 
 /** Reads durable checkpoints, builds generation-scoped chunks/assets, indexes them, then swaps the active pointer. */
@@ -158,6 +164,23 @@ export class KnowledgeGenerationMaterializerService {
       batches, documentId: input.documentId, runId: input.runId, pageCount: run.pageCount,
       contentHash: run.contentHash, configurationHash: run.configurationHash, parserVersion: run.parserVersion,
       teacherId: input.teacherId, monitorId: input.monitorId,
+      ...runOcrConfidenceSettings(run.profile),
+      onBatchAssets: async (assets) => {
+        for (const asset of assets) {
+          const path = `knowledge-generations/${input.teacherId}/${input.documentId}/${generation.id}/assets/${asset.id}.png`;
+          if (!asset.bytes) throw new Error('Asset do checkpoint ausente antes do staging.');
+          const upload = await storage.upload(path, asset.bytes, { contentType: asset.mimeType, upsert: false });
+          if (upload.error && (typeof upload.error !== 'object' || !('status' in upload.error) || upload.error.status !== 409)) {
+            throw new Error('Falha ao gravar asset da geração staging no Storage privado.');
+          }
+          const stored = await storage.download(path);
+          if (stored.error || !stored.data || sha256(Buffer.from(await stored.data.arrayBuffer())) !== asset.checksum) {
+            throw new Error('Asset da geração staging não pôde ser verificado no Storage privado.');
+          }
+          asset.storagePath = path;
+          asset.bytes = undefined;
+        }
+      },
       resolveSourceCheckpoint: async (sourceRunId, batchKey) => {
         const [sourceRun, sourceBatch] = await Promise.all([
           prisma.knowledgeProcessingRun.findFirst({ where: { id: sourceRunId } }),
@@ -185,13 +208,17 @@ export class KnowledgeGenerationMaterializerService {
 
     const chunks = assembleKnowledgeChunks(assembled.pages);
     if (chunks.length === 0 && assembled.assets.length === 0) throw new Error('O documento não possui texto indexável nem assets visuais comprovados.');
+    const reviewRequiredChunks = selectReviewRequiredChunks(chunks, assembled.ocrReviewFlags);
     await persistAndEmbedChunks({
       generationId: generation.id, documentId: input.documentId, teacherId: input.teacherId,
       monitorId: input.monitorId, subjectId: document.subjectId, topicIds: document.topicLinks.map(({ topicId }) => topicId),
-      docHash: run.contentHash, chunks,
+      docHash: run.contentHash, chunks, reviewRequiredChunks, ocrReviewFlags: assembled.ocrReviewFlags,
       embeddings: this.dependencies.embeddings ?? new OpenRouterClient(),
     });
     await assertLease();
+    if (chunks.length > 0 && reviewRequiredChunks.size === chunks.length && assembled.assets.length === 0) {
+      throw new Error('OCR_NO_USABLE_CONTENT: nenhum chunk pôde ser publicado com confiança verificável e não há asset visual aproveitável; a versão anterior permanece ativa.');
+    }
     await persistVisualAssets({
       generationId: generation.id, documentId: input.documentId, teacherId: input.teacherId,
       monitorId: input.monitorId, parseRunId, assets: assembled.assets, storage,
@@ -245,8 +272,18 @@ export class KnowledgeGenerationMaterializerService {
   }
 }
 
-export async function loadAndAssembleCheckpoints(input: {
-  batches: BatchRecord[];
+/** Extrai a política/threshold de confiança OCR do perfil persistido da execução (spec §5: backend confere com o perfil). */
+function runOcrConfidenceSettings(profile: unknown): { runOcrConfidencePolicy: string | null; runOcrReviewThreshold: number | null } {
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return { runOcrConfidencePolicy: null, runOcrReviewThreshold: null };
+  const record = profile as Record<string, unknown>;
+  const policy = typeof record.ocr_confidence_policy === 'string' ? record.ocr_confidence_policy : null;
+  const threshold = typeof record.ocr_review_threshold === 'number' && Number.isFinite(record.ocr_review_threshold)
+    ? record.ocr_review_threshold
+    : null;
+  return { runOcrConfidencePolicy: policy, runOcrReviewThreshold: policy ? threshold : null };
+}
+
+export async function loadAndAssembleCheckpoints(input: {  batches: BatchRecord[];
   documentId: string;
   runId: string;
   pageCount: number;
@@ -255,7 +292,11 @@ export async function loadAndAssembleCheckpoints(input: {
   parserVersion: string;
   teacherId?: string;
   monitorId?: string;
+  /** Política/threshold exigidos pelo perfil persistido da execução; quando informados, drift do manifest bloqueia. */
+  runOcrConfidencePolicy?: string | null;
+  runOcrReviewThreshold?: number | null;
   resolveSourceCheckpoint?: (sourceRunId: string, batchKey: string) => Promise<SourceCheckpoint | null>;
+  onBatchAssets?: (assets: GenerationAsset[]) => Promise<void>;
   storage: Storage;
 }) {
   if (!Number.isInteger(input.pageCount) || input.pageCount < 1) throw new Error('A execução tem contagem de páginas inválida.');
@@ -263,6 +304,9 @@ export async function loadAndAssembleCheckpoints(input: {
   const pages = new Map<number, { page: KnowledgeLayoutPage; batchKey: string }>();
   const assets: GenerationAsset[] = [];
   const verifiedBlankPages: number[] = [];
+  const recoveryDiagnostics: ReturnType<typeof recoverMissingElementText> = [];
+  const ocrDiagnostics: OcrConfidenceDiagnostic[] = [];
+  const ocrReviewFlags = new Map<OcrReviewKey, OcrReviewFlag>();
   let expectedPage = 1;
   let schemaVersion: string | null = null;
 
@@ -371,14 +415,38 @@ export async function loadAndAssembleCheckpoints(input: {
       pages.set(number, { page: pageLayout, batchKey: batch.batchKey });
     }
     assets.push(...batchAssets);
+
+    // Recovery runs only after page coverage/counts are validated against the original layout text.
+    const batchPages = manifest.pages.map((info) => pages.get(info.pageNumber)!.page);
+    if (batchPages.some((page) => page.elements.some((element) => ['TABLE', 'FORMULA'].includes(element.type.toUpperCase()) && !element.text?.trim()))) {
+      recoveryDiagnostics.push(...recoverMissingElementText(batchPages, parseDocumentJson(files.get('document.json')!)));
+    }
+
+    // Política de confiança OCR: aplicada depois da recuperação em memória, sem alterar contagens do manifest.
+    const convertedPageNumbers = manifest.pages.filter((info) => info.status === 'CONVERTED').map((info) => info.pageNumber);
+    const ocrPolicy = applyOcrConfidencePolicy({
+      policy: manifest.ocrConfidencePolicy ?? null,
+      sidecarBytes: files.get('ocr-confidence.json'),
+      pages: batchPages,
+      batchKey: batch.batchKey,
+      batchPageNumbers: convertedPageNumbers,
+      runOcrConfidencePolicy: input.runOcrConfidencePolicy,
+      runOcrReviewThreshold: input.runOcrReviewThreshold,
+    });
+    ocrDiagnostics.push(...ocrPolicy.diagnostics);
+    for (const [key, flag] of ocrPolicy.reviewFlags) ocrReviewFlags.set(key, flag);
+    if (input.onBatchAssets) await input.onBatchAssets(batchAssets);
   }
 
   if (expectedPage !== input.pageCount + 1 || pages.size !== input.pageCount) throw new Error('A cobertura final não inclui cada página exatamente uma vez.');
+  if (recoveryDiagnostics.length) throw new ContentRecoveryDiagnosticError(recoveryDiagnostics);
+  if (ocrDiagnostics.length) throw new OcrConfidenceDiagnosticError(ocrDiagnostics);
   return {
     schemaVersion: schemaVersion ?? 'knowledge-batch-v1',
     pages: [...pages.values()].sort((a, b) => a.page.pageNumber - b.page.pageNumber),
     assets,
     verifiedBlankPages: verifiedBlankPages.sort((a, b) => a - b),
+    ocrReviewFlags,
   };
 }
 
@@ -397,6 +465,10 @@ function parseArtifactFiles(bytes: Buffer): Map<string, Buffer> {
     files.set(entry.path, content);
   }
   return files;
+}
+
+function parseDocumentJson(bytes: Buffer): unknown {
+  try { return JSON.parse(bytes.toString('utf8')); } catch { return null; }
 }
 
 function parseBatchManifest(value: unknown): BatchManifest {
@@ -422,7 +494,7 @@ function validateManifestIdentity(manifest: BatchManifest, batch: BatchRecord, e
 
 function validateArtifactFilePaths(files: Map<string, Buffer>) {
   for (const path of files.keys()) {
-    if (!isSafeArtifactPath(path) || !['document.json', 'document.md', 'layout.json'].includes(path)
+    if (!isSafeArtifactPath(path) || !['document.json', 'document.md', 'layout.json', 'ocr-confidence.json'].includes(path)
       && !/^assets\/[a-f0-9]{32}\.png$/i.test(path)) {
       throw new Error('Checkpoint contém caminho de artefato não permitido.');
     }
@@ -465,9 +537,6 @@ function parseLayout(bytes: Buffer): KnowledgeLayoutPage[] {
         type: item.type, text: typeof item.text === 'string' ? item.text : null, bbox: item.bbox ?? null,
       };
     });
-    if (elements.some((element) => ['TABLE', 'FORMULA'].includes(element.type.toUpperCase()) && !element.text?.trim())) {
-      throw new Error('Tabela ou fórmula não possui texto normalizado; a publicação exige conteúdo recuperável.');
-    }
     if (new Set(elements.map((element) => element.externalIndex)).size !== elements.length) throw new Error('O layout contém ordem de leitura duplicada.');
     return { pageNumber: Number(raw.pageNumber), elements };
   });
@@ -522,6 +591,7 @@ async function ensureParseRun(input: {
 async function persistAndEmbedChunks(input: {
   generationId: string; documentId: string; teacherId: string; monitorId: string; subjectId: string;
   topicIds: string[]; docHash: string; chunks: ReturnType<typeof assembleKnowledgeChunks>;
+  reviewRequiredChunks: Set<number>; ocrReviewFlags: Map<OcrReviewKey, OcrReviewFlag>;
   embeddings: Pick<OpenRouterClient, 'createEmbeddings'>;
 }) {
   const rows = input.chunks.map((chunk) => ({
@@ -534,7 +604,8 @@ async function persistAndEmbedChunks(input: {
     pages: chunk.pages, headings: chunk.headings, chunkType: chunk.chunkType,
     engine: 'docling-knowledge-batch', tokenizerId: 'gpt-tokenizer', chunkerVersion: 'knowledge-layout-v1',
     provenance: chunk.provenance, docHash: input.docHash,
-    sourceKey: `kg:${input.generationId}:${chunk.chunkIndex}`, status: 'EMBEDDING_PENDING' as const,
+    sourceKey: `kg:${input.generationId}:${chunk.chunkIndex}`,
+    status: input.reviewRequiredChunks.has(chunk.chunkIndex) ? 'REVIEW_REQUIRED' as const : 'EMBEDDING_PENDING' as const,
   }));
   for (let start = 0; start < rows.length; start += 500) {
     const batch = rows.slice(start, start + 500);
@@ -556,7 +627,16 @@ async function persistAndEmbedChunks(input: {
     throw new Error('Chunks staging incompletos ou divergentes em relação à montagem validada.');
   }
 
-  const needsEmbedding = persisted.filter((row) => !row.embeddedAt || row.status !== 'READY' || row.embeddingModel !== env.OPENROUTER_EMBEDDING_MODEL);
+  // Chunks pendentes de revisão OCR nunca recebem embedding nem são publicados como prontos;
+  // o restante do documento segue normalmente pelo caminho READY.
+  await persistOcrReviewIssues({
+    generationId: input.generationId, documentId: input.documentId,
+    chunks: input.chunks, reviewRequiredChunks: input.reviewRequiredChunks,
+    ocrReviewFlags: input.ocrReviewFlags, persisted,
+  });
+
+  const needsEmbedding = persisted.filter((row) => !input.reviewRequiredChunks.has(row.chunkIndex))
+    .filter((row) => !row.embeddedAt || row.status !== 'READY' || row.embeddingModel !== env.OPENROUTER_EMBEDDING_MODEL);
   const client = input.embeddings;
   const batchSize = Math.max(1, Math.min(100, Number.isInteger(env.EMBEDDING_BATCH_SIZE) ? env.EMBEDDING_BATCH_SIZE : 32));
   for (let start = 0; start < needsEmbedding.length; start += batchSize) {
@@ -574,8 +654,60 @@ async function persistAndEmbedChunks(input: {
       WHERE id = ${row.id}::uuid AND generation_id = ${input.generationId}::uuid
     `), { maxWait: 10_000, timeout: 60_000 });
   }
-  const unfinished = await prisma.documentChunk.count({ where: { generationId: input.generationId, OR: [{ status: { not: 'READY' } }, { embeddedAt: null }] } });
-  if (unfinished) throw new Error('Há chunks sem embedding completo na geração staging.');
+  const unfinished = await prisma.documentChunk.count({
+    where: {
+      generationId: input.generationId,
+      status: { notIn: ['READY', 'REVIEW_REQUIRED'] },
+    },
+  });
+  const pendingWithEmbedding = await prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+    SELECT COUNT(*) AS count FROM document_chunks
+    WHERE generation_id = ${input.generationId}::uuid AND status = 'REVIEW_REQUIRED'::"ChunkStatus"
+      AND (embedding IS NOT NULL OR embedded_at IS NOT NULL)
+  `);
+  if (unfinished || Number(pendingWithEmbedding[0]?.count ?? 0) > 0) throw new Error('Há chunks sem estado coerente (embedding pendente ou revisão com embedding) na geração staging.');
+}
+
+/** One review issue per flagged element, deterministic IDs, provenance immutável; retakes never duplicate rows. */
+async function persistOcrReviewIssues(input: {
+  generationId: string; documentId: string;
+  chunks: ReturnType<typeof assembleKnowledgeChunks>; reviewRequiredChunks: Set<number>;
+  ocrReviewFlags: Map<OcrReviewKey, OcrReviewFlag>;
+  persisted: Array<{ id: string; chunkIndex: number }>;
+}) {
+  const chunkIds = new Map(input.persisted.map((row) => [row.chunkIndex, row.id]));
+  const issues: Array<{
+    id: string; documentId: string; generationId: string; chunkId: string;
+    pageNumber: number; externalIndex: number; elementType: string; issueCode: string; minConfidence: number;
+    reviewThreshold: number; textSha256: string | null; lineRefs: string[]; provenance: unknown;
+  }> = [];
+  for (const chunk of input.chunks) {
+    if (!input.reviewRequiredChunks.has(chunk.chunkIndex)) continue;
+    const chunkId = chunkIds.get(chunk.chunkIndex);
+    if (!chunkId) continue;
+    for (const source of chunk.provenance) {
+      const flag = input.ocrReviewFlags.get(`${source.batchKey}:${source.page}:${source.externalIndex}`);
+      if (!flag) continue;
+      const id = stableUuid(`${input.generationId}:ocr-review:${chunk.chunkIndex}:${flag.batchKey}:${flag.pageNumber}:${flag.externalIndex}`);
+      issues.push({
+        id, documentId: input.documentId, generationId: input.generationId, chunkId,
+        pageNumber: flag.pageNumber, externalIndex: flag.externalIndex, elementType: flag.elementType,
+        issueCode: flag.code, minConfidence: flag.minConfidence, reviewThreshold: flag.reviewThreshold,
+        textSha256: flag.textSha256, lineRefs: flag.lineRefs,
+        provenance: { batchKey: flag.batchKey, pageNumber: flag.pageNumber, externalIndex: flag.externalIndex, chunkIndex: chunk.chunkIndex },
+      });
+    }
+  }
+  for (let start = 0; start < issues.length; start += 500) {
+    await prisma.knowledgeContentReviewIssue.createMany({
+      data: issues.slice(start, start + 500).map((issue) => ({
+        ...issue, status: 'PENDING_REVIEW',
+        lineRefs: issue.lineRefs as unknown as Prisma.InputJsonValue,
+        provenance: issue.provenance as Prisma.InputJsonValue,
+      })),
+      skipDuplicates: true,
+    });
+  }
 }
 
 async function persistVisualAssets(input: {
@@ -594,8 +726,10 @@ async function persistVisualAssets(input: {
       throw new Error('ID determinístico de asset já existe com conteúdo ou identidade diferente.');
     }
     if (!row) {
-      const upload = await input.storage.upload(asset.storagePath, asset.bytes, { contentType: asset.mimeType, upsert: true });
-      if (upload.error) throw new Error('Falha ao gravar asset da geração staging no Storage privado.');
+      if (asset.bytes) {
+        const upload = await input.storage.upload(asset.storagePath, asset.bytes, { contentType: asset.mimeType, upsert: true });
+        if (upload.error) throw new Error('Falha ao gravar asset da geração staging no Storage privado.');
+      }
     }
     const downloaded = await input.storage.download(asset.storagePath);
     if (downloaded.error || !downloaded.data || sha256(Buffer.from(await downloaded.data.arrayBuffer())) !== asset.checksum) {

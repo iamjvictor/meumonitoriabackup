@@ -348,6 +348,34 @@ export class KnowledgeProcessingRepository {
     return result.count === 1;
   }
 
+  /** Atomically replace an exhausted interval while holding the run lease. */
+  async splitFailedBatch(lease: KnowledgeLease, batchId: string): Promise<boolean> {
+    return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM knowledge_processing_runs WHERE id = ${lease.runId}::uuid FOR UPDATE`);
+      const run = await tx.knowledgeProcessingRun.findFirst({
+        where: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner, leaseExpiresAt: { gt: new Date() } },
+      });
+      if (!run) return false;
+      const batch = await tx.knowledgeProcessingBatch.findFirst({ where: { id: batchId, runId: run.id, status: KnowledgeProcessingBatchStatus.FAILED } });
+      if (!batch || batch.pageStart >= batch.pageEnd || batch.attempts < env.KNOWLEDGE_BATCH_MAX_ATTEMPTS) return false;
+      const midpoint = Math.floor((batch.pageStart + batch.pageEnd) / 2);
+      const ranges: Array<[number, number]> = [[batch.pageStart, midpoint], [midpoint + 1, batch.pageEnd]];
+      const removed = await tx.knowledgeProcessingBatch.deleteMany({ where: { id: batch.id, runId: run.id, status: KnowledgeProcessingBatchStatus.FAILED, attempts: batch.attempts } });
+      if (removed.count !== 1) return false;
+      for (const [pageStart, pageEnd] of ranges) {
+        const batchKey = createHash('sha256').update([
+          run.teacherId, run.documentId, run.contentHash, run.parserVersion,
+          run.configurationHash, pageStart, pageEnd, run.schemaVersion,
+        ].join(':')).digest('hex');
+        await tx.knowledgeProcessingBatch.create({ data: {
+          runId: run.id, documentId: run.documentId, teacherId: run.teacherId,
+          monitorId: run.monitorId, pageStart, pageEnd, batchKey,
+        } });
+      }
+      return true;
+    });
+  }
+
   async finishRun(lease: KnowledgeLease, status: KnowledgeProcessingRunStatus, errorMessage?: string) {
     const result = await this.db.knowledgeProcessingRun.updateMany({
       where: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner },
@@ -375,6 +403,19 @@ export class KnowledgeProcessingRepository {
   }
 
   private async ensureBatches(runId: string, input: CreateKnowledgeRunInput, schemaVersion: string, db: Pick<typeof prisma, 'knowledgeProcessingBatch'> = this.db) {
+    const existing = await db.knowledgeProcessingBatch.findMany({ where: { runId }, orderBy: { pageStart: 'asc' } });
+    if (existing.length) {
+      let next = 1;
+      for (const batch of existing) {
+        if (batch.documentId !== input.documentId || batch.teacherId !== input.teacherId || batch.monitorId !== input.monitorId
+          || batch.pageStart !== next || batch.pageEnd < batch.pageStart || batch.pageEnd > input.pageCount) {
+          throw new Error('Os intervalos persistidos têm lacunas, sobreposição ou identidade inválida.');
+        }
+        next = batch.pageEnd + 1;
+      }
+      if (next !== input.pageCount + 1) throw new Error('Os intervalos persistidos não cobrem todas as páginas.');
+      return;
+    }
     for (let pageStart = 1; pageStart <= input.pageCount; pageStart += input.batchSize) {
       const pageEnd = Math.min(pageStart + input.batchSize - 1, input.pageCount);
       const batchKey = createHash('sha256').update([

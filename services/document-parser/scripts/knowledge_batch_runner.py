@@ -38,6 +38,31 @@ def _profile(raw: Any) -> KnowledgeProfile:
     return KnowledgeProfile(**raw)
 
 
+def _native_text_counts(input_path: Path, start: int, end: int) -> dict[int, int | None]:
+    """Count native characters per page without retaining or logging the text."""
+    counts: dict[int, int | None] = {number: None for number in range(start, end + 1)}
+    document = None
+    try:
+        from pypdfium2 import PdfDocument
+        document = PdfDocument(str(input_path))
+        for number in counts:
+            page = document[number - 1]
+            text_page = None
+            try:
+                text_page = page.get_textpage()
+                counts[number] = len((text_page.get_text_range() or '').strip())
+            finally:
+                if text_page is not None:
+                    text_page.close()
+                page.close()
+    except Exception:
+        pass  # Unknown evidence must never be presented as absence of native text.
+    finally:
+        if document is not None:
+            document.close()
+    return counts
+
+
 def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) -> int:
     from run_mineru import get_document_converter, normalize_content_list
 
@@ -67,6 +92,8 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     )
     visual_assets = [*figure_assets, *page_assets]
     by_page = {entry["pageNumber"]: entry["elements"] for entry in layout.get("pages", [])}
+    native_counts = _native_text_counts(input_path, start, end)
+    parsed_pages = {getattr(page, 'page_no', None): page for page in getattr(result, 'pages', []) or []}
     pages = []
     conversion_ok = status == "success" and not errors
     for number in range(start, end + 1):
@@ -76,14 +103,29 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         # A raster fallback preserves the source image but cannot prove that
         # Docling extracted content or that the page is truly blank.
         has_converted_items = bool(elements)
-        page_errors = [] if conversion_ok and has_converted_items else (errors or ["Página sem itens Docling; raster sozinho não comprova página vazia."])
+        parsed_page = getattr(parsed_pages.get(number), 'parsed_page', None)
+        cells = getattr(parsed_page, 'textline_cells', None) if parsed_page is not None else None
+        ocr_cells = sum(getattr(cell, 'from_ocr', False) is True for cell in cells) if cells is not None else None
+        native_count = native_counts[number]
+        # A scanned page with no recognized text is not proven blank, even if
+        # the converter returned an image or another non-text layout item.
+        missing_scan_text = native_count in (None, 0) and character_count == 0
+        page_ok = conversion_ok and has_converted_items and not missing_scan_text
+        page_errors = [] if page_ok else (errors or ["Página sem texto reconhecido ou itens Docling; conteúdo vazio não foi comprovado."])
         pages.append({
             "pageNumber": number,
-            "status": "CONVERTED" if conversion_ok and has_converted_items else "FAILED",
+            "status": "CONVERTED" if page_ok else "FAILED",
             "characterCount": character_count,
             "layoutItemCount": len(elements),
             "imageCount": image_count,
             "errors": page_errors,
+            "ocrEvidence": {
+                "requested": profile.do_ocr,
+                "reason": "configured" if profile.do_ocr else "disabled_by_profile",
+                "nativeCharacterCount": native_count,
+                "recognizedOcrLineCount": ocr_cells,
+                "effective": "OBSERVED" if ocr_cells else ("NOT_OBSERVED" if ocr_cells == 0 else "UNKNOWN"),
+            },
         })
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -92,6 +134,12 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     (output_dir / "document.md").write_text(markdown, encoding="utf-8")
     write_json(output_dir / "document.json", doc_json)
     write_json(output_dir / "layout.json", layout)
+    if profile.ocr_confidence_policy == "required-v1":
+        from ocr_confidence import build_ocr_confidence
+        sidecar = build_ocr_confidence(
+            result, document, review_threshold=profile.ocr_review_threshold, ocr_enabled=profile.do_ocr,
+        )
+        write_json(output_dir / "ocr-confidence.json", sidecar)
     for asset in visual_assets:
         asset_path = output_dir / "assets" / f"{asset.asset_key}.png"
         asset_path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,6 +147,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     request.update({
         "schemaVersion": SCHEMA_VERSION,
         "parserVersion": importlib.metadata.version("docling"),
+        "ocrConfidencePolicy": profile.ocr_confidence_policy,
         "pages": pages,
         "visualAssets": [asset.manifest_entry() for asset in visual_assets],
         "assetWarnings": [*figure_warnings, *page_warnings],
@@ -108,6 +157,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         "converterInitializationMs": converter_init_ms,
         "conversionMs": conversion_ms,
         "peakRssBytes": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1024 if sys.platform != "darwin" else 1)),
+        "peakRssScope": "conversion_child_process",
     })
     write_json(output_dir / "manifest.json", request)
     return 0

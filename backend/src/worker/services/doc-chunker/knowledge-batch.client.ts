@@ -29,6 +29,13 @@ export type KnowledgeBatchPage = {
   imageCount: number;
   errors: string[];
   blankEvidence?: string;
+  ocrEvidence?: {
+    requested: boolean;
+    reason: string;
+    nativeCharacterCount: number | null;
+    recognizedOcrLineCount: number | null;
+    effective: 'OBSERVED' | 'NOT_OBSERVED' | 'UNKNOWN';
+  };
 };
 
 export type KnowledgeBatchManifest = {
@@ -42,6 +49,9 @@ export type KnowledgeBatchManifest = {
   pageEnd: number;
   pages: KnowledgeBatchPage[];
   files: Array<{ path: string; sha256: string; contentBase64: string }>;
+  conversionMs?: number;
+  peakRssBytes?: number;
+  peakRssScope?: string;
 };
 
 export type KnowledgeBatchResponse = {
@@ -64,7 +74,7 @@ export type KnowledgeBatchClientOptions = {
   requestTimeoutMs: number;
   maxResponseBytes?: number;
   fetchImpl?: typeof fetch;
-  requestIdFactory?: () => string;
+  requestIdFactory?: (input: KnowledgeBatchRequest) => string;
   createDispatcher?: (options: typeof LONG_LIVED_PARSER_DISPATCHER_OPTIONS) => Agent;
 };
 
@@ -81,7 +91,7 @@ export class KnowledgeBatchClient {
     const actualHash = createHash('sha256').update(input.fileBytes).digest('hex');
     if (actualHash !== input.contentHash) throw new KnowledgeBatchClientError('CONTENT_HASH_MISMATCH', 'O PDF mudou antes da conversão em lote.');
 
-    const requestId = (this.options.requestIdFactory ?? randomUUID)();
+    const requestId = (this.options.requestIdFactory ?? randomUUID)(input);
     const form = new FormData();
     form.append('request', JSON.stringify({
       documentId: input.documentId, runId: input.runId, contentHash: input.contentHash,
@@ -105,7 +115,18 @@ export class KnowledgeBatchClient {
         dispatcher,
       };
       const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/$/, '')}/knowledge/batch/v1`, requestInit);
-      if (!response.ok) throw new KnowledgeBatchClientError('PARSER_HTTP_ERROR', 'O parser recusou a conversão em lote.', response.status);
+      if (!response.ok) {
+        let reason = 'PARSER_HTTP_ERROR';
+        try {
+          const body: unknown = JSON.parse((await readBounded(response, 8192)).toString('utf8'));
+          if (isRecord(body) && isRecord(body.error) && typeof body.error.code === 'string'
+            && ['CLOUD_RUN_EXECUTION_TIMEOUT', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE',
+              'CLOUD_RUN_EXECUTION_CANCELLED', 'CLOUD_RUN_EXECUTION_FAILED', 'JOB_TIMEOUT'].includes(body.error.code)) {
+            reason = body.error.code;
+          }
+        } catch { /* Unknown or oversized error bodies remain generic. */ }
+        throw new KnowledgeBatchClientError(reason, 'O parser recusou a conversão em lote.', response.status);
+      }
       if (response.headers.get('X-Request-Id') !== requestId) throw new KnowledgeBatchClientError('REQUEST_ID_MISMATCH', 'A resposta do parser não corresponde à solicitação.', response.status);
       const mediaType = response.headers.get('Content-Type')?.split(';')[0]?.trim();
       if (mediaType !== 'application/vnd.knowledge-batch.v1+json') throw new KnowledgeBatchClientError('INVALID_CONTENT_TYPE', 'O parser retornou um formato inesperado.', response.status);

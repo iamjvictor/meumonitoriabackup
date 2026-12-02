@@ -6,10 +6,13 @@ WORKDIR /app/backend
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=10000
+    PORT=10000 \
+    COURSE_VIDEOS_GCS_BUCKET=meumonitoria-hml-videoaulas \
+    COURSE_MATERIALS_GCS_BUCKET=meumonitoria-hml-materiais \
+    VIDEO_COURSES_PROCESSOR_MODE=LOCAL_FFMPEG
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends supervisor ca-certificates \
+    && apt-get install -y --no-install-recommends supervisor ca-certificates ghostscript ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/package.json backend/package-lock.json ./

@@ -80,6 +80,9 @@ test('KNOWLEDGE_BASE usa batches e só materializa após READY_TO_PUBLISH', asyn
     document_timeout_seconds: 540, batch_timeout_seconds: 600,
   });
   assert.equal(hashKnowledgeProfile(profile), '7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d');
+  const ocrConfidenceProfile = { ...profile, ocr_confidence_policy: 'required-v1' as const, ocr_review_threshold: 0.85 };
+  assert.notEqual(hashKnowledgeProfile(ocrConfidenceProfile), hashKnowledgeProfile(profile));
+  assert.notEqual(hashKnowledgeProfile({ ...ocrConfidenceProfile, ocr_review_threshold: 0.9 }), hashKnowledgeProfile(ocrConfidenceProfile));
 
   const worker = new DocumentWorkerService(
     {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,

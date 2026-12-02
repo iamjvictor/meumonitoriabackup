@@ -15,6 +15,7 @@ export interface StudentAppShellProps {
 }
 
 const desktopNavigation: Record<StudentNavigationKey, Parameters<typeof StudentSidebar>[0]['activeNav']> = {
+  courses: 'courses',
   home: 'overview',
   chat: 'chats',
   practice: 'practice',

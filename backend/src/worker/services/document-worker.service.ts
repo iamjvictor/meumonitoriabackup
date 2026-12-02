@@ -36,6 +36,8 @@ import { DocChunkerClient, DocChunkerClientError } from './doc-chunker/doc-chunk
 import { DocChunkerV2Client } from './doc-chunker/doc-chunker-v2.client.js';
 import { DocumentVisualAssetRepository } from '../../repositories/document-visual-asset.repository.js';
 import { PrismaDocumentParseRunStore } from '../../repositories/document-parser.repository.js';
+import { PrismaCloudRunJobLedger } from '../../repositories/cloud-run-job-ledger.repository.js';
+import { CloudRunJobFetchAdapter, stableCloudRunJobRequestId } from './document-parser/cloud-run-job-fetch.adapter.js';
 import { PrismaDocumentVisualLinkStore } from '../../repositories/document-visual-link.repository.js';
 import { DocumentVisualLinkingService } from './document-visual-linking.service.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
@@ -75,6 +77,10 @@ export function buildKnowledgeProfile(batchPages = env.KNOWLEDGE_BATCH_SIZE) {
     do_formula_enrichment: env.KNOWLEDGE_FORMULA_ENRICHMENT,
     do_table_structure: env.KNOWLEDGE_TABLE_STRUCTURE,
     ocr_scale: env.KNOWLEDGE_OCR_SCALE,
+    ...(env.KNOWLEDGE_OCR_CONFIDENCE_POLICY ? {
+      ocr_confidence_policy: env.KNOWLEDGE_OCR_CONFIDENCE_POLICY,
+      ocr_review_threshold: env.KNOWLEDGE_OCR_REVIEW_THRESHOLD,
+    } : {}),
     images_scale: env.KNOWLEDGE_IMAGES_SCALE,
     num_threads: env.KNOWLEDGE_NUM_THREADS,
     batch_pages: batchPages,
@@ -93,7 +99,7 @@ export function hashKnowledgeProfile(profile: ReturnType<typeof buildKnowledgePr
 
 function canonicalProfileJson(value: unknown, key?: string): string {
   if (value === null || typeof value !== 'object') {
-    if (typeof value === 'number' && Number.isInteger(value) && (key?.endsWith('_scale') || key?.endsWith('_seconds'))) return `${value}.0`;
+    if (typeof value === 'number' && Number.isInteger(value) && (key?.endsWith('_scale') || key?.endsWith('_seconds') || key === 'ocr_review_threshold')) return `${value}.0`;
     return JSON.stringify(value) ?? 'null';
   }
   if (Array.isArray(value)) return `[${value.map((entry) => canonicalProfileJson(entry)).join(',')}]`;
@@ -115,9 +121,35 @@ export async function getPdfPageCount(pdfBytes: Uint8Array): Promise<number> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs') as {
     getDocument(input: Record<string, unknown>): { promise: Promise<{ numPages: number; destroy(): Promise<void> }> };
   };
-  const pdf = await pdfjs.getDocument({ data: pdfBytes, disableWorker: true, useSystemFonts: true }).promise;
+  // Copia antes de entregar ao PDF.js: ele assume a propriedade do buffer
+  // (transfer/detach), o que esvaziaria o array usado depois pelo lote.
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(pdfBytes), disableWorker: true, useSystemFonts: true }).promise;
   try { return pdf.numPages; }
   finally { await pdf.destroy().catch(() => undefined); }
+}
+
+/** Inspect every page, without retaining or logging extracted text. */
+export async function hasPagesWithoutNativeText(pdfBytes: Uint8Array): Promise<boolean> {
+  // @ts-ignore -- runtime package is provided transitively by pdf-parse.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs') as {
+    getDocument(input: Record<string, unknown>): { promise: Promise<{
+      numPages: number;
+      getPage(number: number): Promise<{ getTextContent(): Promise<{ items: unknown[] }>; cleanup(): void }>;
+      destroy(): Promise<void>;
+    }> };
+  };
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(pdfBytes), disableWorker: true, useSystemFonts: true }).promise;
+  try {
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      try {
+        const content = await page.getTextContent();
+        if (!content.items.some((item) => item && typeof item === 'object' && 'str' in item
+          && typeof item.str === 'string' && item.str.trim().length > 0)) return true;
+      } finally { page.cleanup(); }
+    }
+    return false;
+  } finally { await pdf.destroy().catch(() => undefined); }
 }
 
 function sanitizeCountMap(value: unknown): Record<string, number> | undefined {
@@ -255,6 +287,8 @@ export class DocumentWorkerService {
   private readonly knowledgeGenerationMaterializer?: Pick<KnowledgeGenerationMaterializerService, 'materializeAndPublish'>;
   private readonly countPdfPages: (pdfBytes: Uint8Array) => Promise<number>;
   private readonly knowledgeBatchProcessingEnabled: boolean;
+  private readonly cloudRunJobFetch?: CloudRunJobFetchAdapter;
+  private readonly parserFetch?: typeof fetch;
 
   constructor(
     private readonly chunkService = new ChunkService(),
@@ -265,31 +299,51 @@ export class DocumentWorkerService {
     private readonly topicProfileGenerationService = new TopicProfileGenerationService(),
     dependencies: DocumentWorkerServiceDependencies = {},
   ) {
+    if (env.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job') {
+      this.cloudRunJobFetch = new CloudRunJobFetchAdapter({
+        project: env.CLOUD_RUN_JOB_PROJECT ?? env.GOOGLE_CLOUD_PROJECT!, region: env.CLOUD_RUN_JOB_REGION!, job: env.CLOUD_RUN_JOB_NAME!,
+        inputBucket: env.CLOUD_RUN_JOB_INPUT_BUCKET!, outputBucket: env.CLOUD_RUN_JOB_OUTPUT_BUCKET!,
+        imageDigest: env.CLOUD_RUN_JOB_IMAGE_DIGEST!, enableOcr: env.CLOUD_RUN_JOB_ENABLE_OCR,
+        pollIntervalMs: env.CLOUD_RUN_JOB_POLL_INTERVAL_MS,
+        keyPrefix: env.CLOUD_RUN_JOB_KEY_PREFIX,
+        timeoutMs: Math.max(env.DOCUMENT_PARSER_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_TIMEOUT_MS + 30_000),
+        ledger: new PrismaCloudRunJobLedger(),
+        logger: (event, fields) => console.log(event, fields),
+      });
+    }
+    this.parserFetch = this.cloudRunJobFetch?.fetch;
+    const parserFetch = this.parserFetch;
+    const parserBaseUrl = this.cloudRunJobFetch ? 'http://cloud-run-job.internal' : env.DOCUMENT_PARSER_BASE_URL;
+    const chunkerBaseUrl = this.cloudRunJobFetch ? parserBaseUrl : env.DOCUMENT_CHUNKER_BASE_URL ?? env.DOCUMENT_PARSER_BASE_URL;
     if (env.DOCUMENT_INGESTION_V3_ENABLED && !env.DOCUMENT_PARSER_BASE_URL && !dependencies.documentIngestionV3Service) {
-      console.log('Shadow parser V3 desativado: DOCUMENT_PARSER_BASE_URL nao foi configurado', {
+      if (!this.cloudRunJobFetch) console.log('Shadow parser V3 desativado: DOCUMENT_PARSER_BASE_URL nao foi configurado', {
         event: 'monitor.document_ingestion_v3_missing_base_url',
       });
     }
     this.documentIngestionV3Service = dependencies.documentIngestionV3Service
-      ?? (env.DOCUMENT_INGESTION_V3_ENABLED && env.DOCUMENT_PARSER_BASE_URL
-        ? createDocumentIngestionV3Service({ parserBaseUrl: env.DOCUMENT_PARSER_BASE_URL })
+      ?? (env.DOCUMENT_INGESTION_V3_ENABLED && (parserBaseUrl || this.cloudRunJobFetch)
+        ? createDocumentIngestionV3Service({ parserBaseUrl, fetchImpl: parserFetch })
         : null);
     this.flashcardGenerationService = dependencies.flashcardGenerationService ?? new FlashcardGenerationService();
     this.flashcardConcurrency = dependencies.flashcardConcurrency ?? aiModels.flashcardGenerationConcurrency;
     this.docChunkerClient = dependencies.docChunkerClient
-      ?? ((env.DOCUMENT_CHUNKER_BASE_URL ?? env.DOCUMENT_PARSER_BASE_URL)
+      ?? (chunkerBaseUrl
         ? new DocChunkerClient({
-          baseUrl: env.DOCUMENT_CHUNKER_BASE_URL ?? env.DOCUMENT_PARSER_BASE_URL!,
+          baseUrl: chunkerBaseUrl,
           requestTimeoutMs: env.DOCUMENT_CHUNKER_REQUEST_TIMEOUT_MS,
           maxResponseBytes: env.DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES,
+          fetchImpl: this.parserFetch,
+          requestIdFactory: this.cloudRunJobFetch ? (input) => stableCloudRunJobRequestId('chunk-v1', input.documentId, input.expectedSha256) : undefined,
           logger: (event, payload) => console.log(event, payload),
         }) : null);
     this.docChunkerV2Client = dependencies.docChunkerV2Client
-      ?? ((env.DOCUMENT_CHUNKER_BASE_URL ?? env.DOCUMENT_PARSER_BASE_URL)
+      ?? (chunkerBaseUrl
         ? new DocChunkerV2Client({
-          baseUrl: env.DOCUMENT_CHUNKER_BASE_URL ?? env.DOCUMENT_PARSER_BASE_URL!,
+          baseUrl: chunkerBaseUrl,
           requestTimeoutMs: null,
           maxResponseBytes: env.DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES,
+          fetchImpl: parserFetch,
+          requestIdFactory: this.cloudRunJobFetch ? (input) => stableCloudRunJobRequestId('chunk-v2', input.documentId, input.expectedSha256) : undefined,
           logger: (event, payload) => console.log(event, payload),
         }) : null);
     this.documentVisualAssetRepository = dependencies.documentVisualAssetRepository
@@ -369,14 +423,22 @@ export class DocumentWorkerService {
       const pdfBytes = new Uint8Array(await data.arrayBuffer());
       const contentHash = createHash('sha256').update(pdfBytes).digest('hex');
 
-      if (shouldUseKnowledgeBatchProcessing(document.tag, this.knowledgeBatchProcessingEnabled)) {
-        const pageCount = await this.measureStage(
+      const batchEligible = shouldUseKnowledgeBatchProcessing(document.tag, this.knowledgeBatchProcessingEnabled);
+      const measuredPageCount = batchEligible
+        ? await this.measureStage(
           document.id,
           'COUNT_PDF_PAGES',
           () => this.countPdfPages(pdfBytes),
           context,
           { contentHash },
-        );
+        ) : null;
+      if (batchEligible && (!Number.isInteger(measuredPageCount) || (measuredPageCount ?? 0) < 1)) {
+        throw new Error('O PDF não possui páginas válidas para processamento em lotes.');
+      }
+      const needsBatch = measuredPageCount !== null && (measuredPageCount >= env.KNOWLEDGE_BATCH_MIN_PAGES
+        || await hasPagesWithoutNativeText(pdfBytes));
+      if (measuredPageCount !== null && needsBatch) {
+        const pageCount = measuredPageCount;
         if (!Number.isInteger(pageCount) || pageCount < 1) throw new Error('O PDF não possui páginas válidas para processamento em lotes.');
         const tenant = await prisma.monitorDocument.findFirst({
           where: { id: document.id, monitorId: document.monitorId },
@@ -385,7 +447,10 @@ export class DocumentWorkerService {
         if (!tenant) throw new Error('Documento não pertence ao monitor esperado para o processamento da base.');
         const profile = buildKnowledgeProfile(env.KNOWLEDGE_BATCH_SIZE);
         const configurationHash = hashKnowledgeProfile(profile);
-        const batchProcessor = this.knowledgeBatchProcessingService ?? createKnowledgeBatchProcessingService();
+        const batchProcessor = this.knowledgeBatchProcessingService ?? createKnowledgeBatchProcessingService({
+          fetchImpl: this.parserFetch,
+          requestIdFactory: this.cloudRunJobFetch ? (input) => stableCloudRunJobRequestId('batch', input.documentId, input.runId, input.pageStart.toString(), input.pageEnd.toString(), input.configurationHash) : undefined,
+        });
         const materializer = this.knowledgeGenerationMaterializer ?? new KnowledgeGenerationMaterializerService();
 
         const outcome = await track('CREATE_RETRIEVAL_CHUNKS', async (): Promise<KnowledgeWorkerOutcome> => {
@@ -504,19 +569,28 @@ export class DocumentWorkerService {
             if (reusable.reusable && (!visualAssetsRequired
                 || visualRun?.status === 'COMPLETED' || visualRun?.status === 'COMPLETED_WITH_WARNINGS')) {
               if (document.tag === 'QUESTIONS') {
-                const coverageResult = resolveReusableQuestionCoverage(visualRun?.metrics, reusable.chunks.map((chunk) => ({
-                  pages: Array.isArray(chunk.pages) ? chunk.pages.filter((page): page is number => typeof page === 'number') : [], text: chunk.content,
-                })));
-                processingWarnings.push(...coverageResult.warnings);
-                console.warn('Reuso Docling QUESTIONS: páginas representadas, cobertura integral de caracteres não verificável sem fonte independente.', {
-                  event: 'monitor.questions_text_coverage_unverified', documentId: document.id,
-                  coverageMode: coverageResult.coverage ? 'PAGE_PRESENCE_ONLY' : 'REFERENCE_UNAVAILABLE',
-                  coveredPages: coverageResult.coverage?.coveredPages ?? null,
-                  pageCount: coverageResult.coverage?.pageCount ?? null,
-                  pagesWithoutText: coverageResult.coverage?.pagesWithoutText ?? null,
-                  pagesWithoutTextWithVisualAssets: coverageResult.coverage?.pagesWithoutTextWithVisualAssets ?? null,
-                  pagesWithoutTextUnclassified: coverageResult.coverage?.pagesWithoutTextUnclassified ?? null,
-                });
+                const chunks = reusable.chunks.map((chunk) => ({
+                  pages: Array.isArray(chunk.pages) ? chunk.pages.filter((page): page is number => typeof page === 'number') : [],
+                  text: chunk.content,
+                }));
+                const { coverage, warnings } = resolveReusableQuestionCoverage(visualRun?.metrics, chunks);
+                const verified = coverage && visualRun?.status === 'COMPLETED'
+                  && await verifyQuestionCoverageFromPdf(pdfBytes, coverage.pageCount, chunks);
+                processingWarnings.push(...warnings.filter((warning) => !verified || warning !== 'QUESTIONS_TEXT_COVERAGE_UNVERIFIED'));
+                if (verified) {
+                  console.log('Cobertura do texto nativo de QUESTIONS confirmada no PDF.', {
+                    event: 'monitor.questions_native_text_coverage_verified', documentId: document.id, pageCount: coverage.pageCount, reused: true,
+                  });
+                } else {
+                  console.warn('Reuso Docling QUESTIONS sem cobertura de texto confirmada.', {
+                    event: 'monitor.questions_text_coverage_unverified', documentId: document.id,
+                    coverageMode: coverage ? 'PAGE_PRESENCE_ONLY' : 'REFERENCE_UNAVAILABLE',
+                    coveredPages: coverage?.coveredPages ?? null, pageCount: coverage?.pageCount ?? null,
+                    pagesWithoutText: coverage?.pagesWithoutText ?? null,
+                    pagesWithoutTextWithVisualAssets: coverage?.pagesWithoutTextWithVisualAssets ?? null,
+                    pagesWithoutTextUnclassified: coverage?.pagesWithoutTextUnclassified ?? null,
+                  });
+                }
               }
               if (visualAssetsRequired && visualRun) {
                 visualParseRunId = visualRun.parseRunId;
@@ -572,7 +646,9 @@ export class DocumentWorkerService {
             }
             if (document.tag === 'QUESTIONS') {
               const coverage = assertQuestionParserPageCoverage(parsed.page_count, parsed.chunks, { visualAssetPages: parserVisualAssetPages });
-              processingWarnings.push('QUESTIONS_TEXT_COVERAGE_UNVERIFIED');
+              const verified = coverage.pagesWithoutText.length === 0
+                && await verifyQuestionCoverageFromPdf(pdfBytes, coverage.pageCount, parsed.chunks);
+              if (!verified) processingWarnings.push('QUESTIONS_TEXT_COVERAGE_UNVERIFIED');
               if (coverage.pagesWithoutText.length) processingWarnings.push('QUESTIONS_PAGES_WITHOUT_TEXT');
               if (coverage.pagesWithoutTextUnclassified.length) processingWarnings.push('QUESTIONS_PAGE_TEXT_UNCLASSIFIED');
               const emptyTextChunkCount = parsed.chunks.filter((chunk) => !(chunk.raw_text ?? chunk.text).trim()).length;
@@ -583,14 +659,20 @@ export class DocumentWorkerService {
               if (parserWarningCount > 0) {
                 processingWarnings.push('QUESTIONS_PARSER_WARNINGS');
               }
-              console.warn('Docling QUESTIONS: páginas representadas, cobertura integral de caracteres não verificável sem fonte independente.', {
-                event: 'monitor.questions_text_coverage_unverified', documentId: document.id,
-                coverageMode: 'PAGE_PRESENCE_ONLY', coveredPages: coverage.coveredPages, pageCount: coverage.pageCount,
-                pagesWithoutText: coverage.pagesWithoutText,
-                pagesWithoutTextWithVisualAssets: coverage.pagesWithoutTextWithVisualAssets,
-                pagesWithoutTextUnclassified: coverage.pagesWithoutTextUnclassified,
-                emptyTextChunkCount,
-              });
+              if (verified) {
+                console.log('Cobertura do texto nativo de QUESTIONS confirmada no PDF.', {
+                  event: 'monitor.questions_native_text_coverage_verified', documentId: document.id, pageCount: coverage.pageCount, reused: false,
+                });
+              } else {
+                console.warn('Docling QUESTIONS sem cobertura de texto confirmada.', {
+                  event: 'monitor.questions_text_coverage_unverified', documentId: document.id,
+                  coverageMode: 'PAGE_PRESENCE_ONLY', coveredPages: coverage.coveredPages, pageCount: coverage.pageCount,
+                  pagesWithoutText: coverage.pagesWithoutText,
+                  pagesWithoutTextWithVisualAssets: coverage.pagesWithoutTextWithVisualAssets,
+                  pagesWithoutTextUnclassified: coverage.pagesWithoutTextUnclassified,
+                  emptyTextChunkCount,
+                });
+              }
             }
             logDocumentChunkContent({
               enabled: env.DOCUMENT_EXTRACTION_CONTENT_LOG_ENABLED,
@@ -1392,9 +1474,49 @@ export function shouldUseDocChunker(tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASH
   return tag === 'QUESTIONS' || (tag === 'KNOWLEDGE_BASE' && source !== 'pdfjs');
 }
 
+type QuestionCoverageChunk = { pages: number[]; text?: string; raw_text?: string };
+
+export function verifyQuestionNativeCoverage(
+  reference: Array<{ num: number; text: string; hasImages: boolean }>,
+  pageCount: number,
+  chunks: QuestionCoverageChunk[],
+): boolean {
+  if (pageCount < 1 || reference.length !== pageCount) return false;
+  // Native coverage compares characters in reading order. NFKC normalizes
+  // typographic variants while punctuation and repeated text stay significant.
+  const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '');
+  const byPage = new Map<number, string[]>();
+  for (const chunk of chunks) {
+    const text = normalize(chunk.raw_text ?? chunk.text ?? '');
+    if (!text) continue;
+    const [page] = chunk.pages;
+    if (chunk.pages.length !== 1 || page === undefined || !Number.isInteger(page) || page < 1 || page > pageCount) return false;
+    const parts = byPage.get(page) ?? [];
+    parts.push(text);
+    byPage.set(page, parts);
+  }
+  return reference.every((page, index) => {
+    const expected = normalize(page.text);
+    return page.num === index + 1 && !page.hasImages && expected.length > 0
+      && byPage.get(page.num)?.join('') === expected;
+  });
+}
+
+async function verifyQuestionCoverageFromPdf(
+  pdfBytes: Uint8Array, pageCount: number, chunks: QuestionCoverageChunk[],
+): Promise<boolean> {
+  try {
+    const reference = await extractPdfPagesWithLayout(new Uint8Array(pdfBytes));
+    return verifyQuestionNativeCoverage(reference, pageCount, chunks);
+  } catch {
+    // If a native reference cannot be read, keep the existing warning.
+    return false;
+  }
+}
+
 export function assertQuestionParserPageCoverage(
   pageCount: number,
-  chunks: Array<{ pages: number[]; text?: string; raw_text?: string }>,
+  chunks: QuestionCoverageChunk[],
   options: { visualAssetPages?: number[] } = {},
 ) {
   if (!Number.isInteger(pageCount) || pageCount < 1) throw new Error('QUESTIONS_DOC_CHUNKER_COVERAGE_INCOMPLETE: parser não informou uma contagem válida de páginas.');
@@ -1419,7 +1541,7 @@ export function assertQuestionParserPageCoverage(
 
 export function resolveReusableQuestionCoverage(
   parseRunMetrics: unknown,
-  chunks: Array<{ pages: number[]; text?: string; raw_text?: string }>,
+  chunks: QuestionCoverageChunk[],
 ) {
   const metrics = parseRunMetrics && typeof parseRunMetrics === 'object' && !Array.isArray(parseRunMetrics)
     ? parseRunMetrics as Record<string, unknown> : {};

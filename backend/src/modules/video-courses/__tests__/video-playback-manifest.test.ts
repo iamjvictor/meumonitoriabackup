@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { rewriteHlsManifest } from '../video-courses.routes.js';
+
+test('rewrites relative HLS segments and key URIs through the authenticated playback proxy', () => {
+  const rewritten = rewriteHlsManifest('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="keys/key.bin"\nsegments/0001.ts\n', '/api/courses/c1/lessons/l1/playback');
+  assert.match(rewritten, /URI="\/api\/courses\/c1\/lessons\/l1\/playback\/keys\/key.bin"/);
+  assert.match(rewritten, /\/api\/courses\/c1\/lessons\/l1\/playback\/segments\/0001.ts/);
+});
+
+test('rejects absolute and parent traversal references in an HLS manifest', () => {
+  assert.throws(() => rewriteHlsManifest('#EXTM3U\n../private/segment.ts\n', '/playback'), /VIDEO_ASSET_NOT_FOUND|VIDEO_MANIFEST_INVALID/);
+  assert.throws(() => rewriteHlsManifest('#EXTM3U\nhttps://untrusted.example/segment.ts\n', '/playback'), /VIDEO_MANIFEST_INVALID/);
+});
+
+
+test('child playlist resolves references relative to its own directory', () => {
+  const result = rewriteHlsManifest('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="keys/key.bin"\nsegment.ts\n', '/playback', 'high/index.m3u8');
+  assert.match(result, /URI="\/playback\/high\/keys\/key.bin"/);
+  assert.match(result, /\/playback\/high\/segment.ts/);
+});
+
+test('rejects child playlist references that escape or point outside the video', () => {
+  for (const reference of ['../other.ts', '/other.ts', 'https://example.test/v.ts', 'segment.ts?token=x', 'segment.ts#x']) {
+    assert.throws(() => rewriteHlsManifest(`#EXTM3U\n${reference}\n`, '/playback', 'high/index.m3u8'));
+  }
+  assert.throws(() => rewriteHlsManifest('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=https://example.test/key\n', '/playback'));
+});
+
+test('rejects oversized manifests before concatenating them', async () => {
+  const { Readable } = await import('node:stream');
+  const { readHlsManifest } = await import('../services/hls-playback.js');
+  await assert.rejects(readHlsManifest(Readable.from([Buffer.alloc(1024 * 1024), Buffer.from('x')])));
+});

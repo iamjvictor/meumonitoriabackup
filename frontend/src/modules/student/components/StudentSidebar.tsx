@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 interface StudentSidebarProps {
-  activeNav: 'overview' | 'agents' | 'practice' | 'chats' | 'performance' | 'ranking';
+  activeNav: 'courses' | 'overview' | 'agents' | 'practice' | 'chats' | 'performance' | 'ranking';
 }
 
 export function StudentSidebar({ activeNav }: StudentSidebarProps) {
@@ -94,6 +94,7 @@ export function StudentSidebar({ activeNav }: StudentSidebarProps) {
           href="/areadoaluno/agentes"
           isCollapsed={isCollapsed}
         />
+        <NavItem active={activeNav === 'courses'} icon={LayoutGrid} label="Meus cursos" href="/areadoaluno/cursos" isCollapsed={isCollapsed} />
         <NavItem
           active={activeNav === 'practice'}
           icon={Brain}

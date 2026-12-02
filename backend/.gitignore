@@ -30,6 +30,7 @@ certs/
 tmp/
 uploads/
 storage/
+!src/modules/video-courses/storage/
 dump.rdb
 *.rdb
 

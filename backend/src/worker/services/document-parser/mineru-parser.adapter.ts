@@ -82,6 +82,11 @@ export class MineruParserAdapter implements DocumentParserAdapter {
       );
     const response = await this.request(this.submitPath, {
       method: 'POST',
+      headers: {
+        'X-Document-Id': input.documentId,
+        'X-Request-Id': stableParserRequestId('parse', input.documentId, input.contentHash, input.configurationHash),
+        'X-Expected-SHA256': input.contentHash,
+      },
       body: form,
     });
 
@@ -155,7 +160,7 @@ export class MineruParserAdapter implements DocumentParserAdapter {
 
     this.logger('docling_client.request_started', {
       method,
-      url,
+      url: sanitizeLogUrl(url),
       timeoutMs: this.requestTimeoutMs,
     });
 
@@ -175,12 +180,12 @@ export class MineruParserAdapter implements DocumentParserAdapter {
         const { error, upstream } = await buildHttpError(response);
         this.logger('docling_client.request_failed', {
           method,
-          url,
+          url: sanitizeLogUrl(url),
           durationMs: Date.now() - startedAt,
           failureKind: 'http',
           statusCode: response.status,
           errorCode: error.code,
-          errorMessage: error.message,
+          errorMessage: sanitizeLogMessage(error.message),
           upstreamCode: upstream?.errorCode,
           upstreamMessage: upstream?.errorMessage,
         });
@@ -188,7 +193,7 @@ export class MineruParserAdapter implements DocumentParserAdapter {
       }
       this.logger('docling_client.request_finished', {
         method,
-        url,
+        url: sanitizeLogUrl(url),
         durationMs: Date.now() - startedAt,
         statusCode: response.status,
       });
@@ -199,11 +204,11 @@ export class MineruParserAdapter implements DocumentParserAdapter {
         const timeoutError = new DocumentParserAdapterError('Timeout ao comunicar com o parser.', 'PARSER_TIMEOUT');
         this.logger('docling_client.request_failed', {
           method,
-          url,
+          url: sanitizeLogUrl(url),
           durationMs: Date.now() - startedAt,
           failureKind: 'timeout',
           errorCode: timeoutError.code,
-          errorMessage: timeoutError.message,
+          errorMessage: sanitizeLogMessage(timeoutError.message),
         });
         throw timeoutError;
       }
@@ -213,17 +218,33 @@ export class MineruParserAdapter implements DocumentParserAdapter {
       );
       this.logger('docling_client.request_failed', {
         method,
-        url,
+        url: sanitizeLogUrl(url),
         durationMs: Date.now() - startedAt,
         failureKind: 'network',
         errorCode: networkError.code,
-        errorMessage: networkError.message,
+        errorMessage: sanitizeLogMessage(networkError.message),
       });
       throw networkError;
     } finally {
       clearTimeout(timeout);
     }
   }
+}
+
+function stableParserRequestId(...parts: string[]) {
+  const hex = createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32).split('');
+  hex[12] = '5';
+  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  const value = hex.join('');
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
+function sanitizeLogUrl(value: string) {
+  try { const url = new URL(value); return `${url.origin}${url.pathname}`; }
+  catch { return '[invalid-url]'; }
+}
+function sanitizeLogMessage(value: string) {
+  return value.replace(/https?:\/\/[^\s"']+/g, (url) => sanitizeLogUrl(url)).slice(0, 500);
 }
 
 const defaultBoundaryLogger: BoundaryLogger = (event, payload) => {

@@ -155,6 +155,7 @@ export class DocumentIngestionV3Service {
 
 export function createDocumentIngestionV3Service(options: {
   parserBaseUrl?: string;
+  fetchImpl?: typeof fetch;
   featureEnabled?: boolean;
   parseTimeoutMs?: number;
   maxAttempts?: number;
@@ -167,6 +168,7 @@ export function createDocumentIngestionV3Service(options: {
   const parser = new MineruParserAdapter({
     baseUrl: parserBaseUrl ?? 'http://127.0.0.1:3001',
     requestTimeoutMs: options.parseTimeoutMs ?? env.DOCUMENT_PARSER_REQUEST_TIMEOUT_MS,
+    fetchImpl: options.fetchImpl,
   });
 
   return new DocumentIngestionV3Service({

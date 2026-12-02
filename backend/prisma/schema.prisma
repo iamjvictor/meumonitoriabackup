@@ -6,6 +6,21 @@ datasource db {
   provider = "postgresql"
 }
 
+model AdminTeacherProfileDraft {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @db.VarChar(180)
+  slug          String   @unique @db.VarChar(100)
+  bio           String?  @db.VarChar(1000)
+  phone         String?  @db.VarChar(32)
+  sourceUrl     String?  @map("source_url") @db.VarChar(2048)
+  logoSourceUrl String?  @map("logo_source_url") @db.VarChar(2048)
+  createdBy     String   @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("admin_teacher_profile_drafts")
+}
+
 model Teacher {
   id                               String                              @id @default(uuid()) @db.Uuid
   userId                           String                              @unique @map("user_id") @db.Uuid
@@ -48,6 +63,7 @@ model Teacher {
   questionAiGenerations            QuestionAiGeneration[]
   retrievalEvalCases               RetrievalEvalCase[]
   sponsoredSeatBatches             SponsoredSeatBatch[]
+  videoCourses                     VideoCourse[]
 
   @@index([userId])
   @@index([status])
@@ -87,6 +103,7 @@ model Monitor {
 
   teacher                        Teacher                         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   subjects                       MonitorSubject[]
+  studentMaterials               StudentMaterial[]
   documents                      MonitorDocument[]
   chunks                         DocumentChunk[]
   questions                      Question[]
@@ -106,6 +123,9 @@ model Monitor {
   paymentAuditEntries            PaymentAuditEntry[]
   chatImageAttachments           ChatImageAttachment[]
   sponsoredSeatBatches           SponsoredSeatBatch[]
+  classes                        MonitorClass[]
+  classMembers                   MonitorClassMember[]
+  videoCourses                   VideoCourse[]
 
   @@index([teacherId, status])
   @@map("monitors")
@@ -255,6 +275,20 @@ model QuestionBankMaterializationRun {
   @@map("question_bank_materialization_runs")
 }
 
+model StudentMaterial {
+  id          String   @id @default(uuid()) @db.Uuid
+  monitorId   String   @map("monitor_id") @db.Uuid
+  title       String
+  fileName    String   @map("file_name")
+  storagePath String   @unique @map("storage_path")
+  sizeBytes   Int      @map("size_bytes")
+  createdAt   DateTime @default(now()) @map("created_at")
+  monitor     Monitor  @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+
+  @@index([monitorId, createdAt])
+  @@map("student_materials")
+}
+
 model MonitorDocument {
   id                String         @id @default(uuid()) @db.Uuid
   teacherId         String         @map("teacher_id") @db.Uuid
@@ -322,10 +356,40 @@ model KnowledgeDocumentGeneration {
   activeFor    MonitorDocument?      @relation("ActiveKnowledgeGeneration")
   chunks       DocumentChunk[]
   visualAssets DocumentVisualAsset[]
+  ocrReviewIssues KnowledgeContentReviewIssue[]
 
   @@unique([id, documentId])
   @@index([documentId, status, createdAt])
   @@map("knowledge_document_generations")
+}
+
+/// Revisão textual de conteúdo OCR incerto: um issue por elemento afetado, decisão explícita do docente.
+model KnowledgeContentReviewIssue {
+  id              String    @id @db.Uuid
+  documentId      String    @map("document_id") @db.Uuid
+  generationId    String    @map("generation_id") @db.Uuid
+  chunkId         String    @map("chunk_id") @db.Uuid
+  pageNumber      Int       @map("page_number")
+  externalIndex   Int       @map("external_index")
+  elementType     String    @map("element_type")
+  issueCode       String    @map("issue_code")
+  status          String    @default("PENDING_REVIEW")
+  minConfidence   Float     @map("min_confidence")
+  reviewThreshold Float     @map("review_threshold")
+  textSha256      String?   @map("text_sha256") @db.VarChar(64)
+  lineRefs        Json?
+  provenance      Json
+  decidedAt       DateTime? @map("decided_at")
+  decidedBy       String?   @map("decided_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  generation KnowledgeDocumentGeneration @relation(fields: [generationId, documentId], references: [id, documentId], onDelete: Cascade)
+  chunk      DocumentChunk               @relation(fields: [chunkId], references: [id], onDelete: Cascade)
+
+  @@index([generationId, status])
+  @@index([chunkId])
+  @@map("knowledge_content_review_issues")
 }
 
 model KnowledgeProcessingRun {
@@ -817,6 +881,7 @@ model DocumentChunk {
   visualAssets      DocumentChunkVisualAsset[]
   questionSpanLinks QuestionSpanChunk[]
   flashcardSources  FlashcardSource[]
+  ocrReviewIssues   KnowledgeContentReviewIssue[]
 
   @@unique([documentId, generationId, chunkIndex])
   @@unique([blockId, generationId, chunkIndexInBlock])
@@ -975,7 +1040,7 @@ model QuestionBankItem {
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 
-  questions Question[]
+  questions       Question[]
   iffCompetencies IffQuestionCompetency[]
 
   @@unique([provider, providerQuestionId])
@@ -986,12 +1051,12 @@ model QuestionBankItem {
 }
 
 model IffCompetency {
-  id          String @id @default(uuid()) @db.Uuid
+  id          String                  @id @default(uuid()) @db.Uuid
   matrix      String
   subject     String
   topic       String
   code        String
-  description String @db.Text
+  description String                  @db.Text
   questions   IffQuestionCompetency[]
 
   @@unique([matrix, subject, code])
@@ -1000,10 +1065,10 @@ model IffCompetency {
 }
 
 model IffQuestionCompetency {
-  questionId   String @map("question_id") @db.Uuid
-  competencyId String @map("competency_id") @db.Uuid
+  questionId   String           @map("question_id") @db.Uuid
+  competencyId String           @map("competency_id") @db.Uuid
   question     QuestionBankItem @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  competency   IffCompetency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  competency   IffCompetency    @relation(fields: [competencyId], references: [id], onDelete: Cascade)
 
   @@id([questionId, competencyId])
   @@index([competencyId])
@@ -1441,6 +1506,7 @@ enum ChunkStatus {
   EMBEDDING_PROCESSING
   READY
   FAILED
+  REVIEW_REQUIRED
 }
 
 enum QuestionStatus {
@@ -1661,7 +1727,9 @@ model Student {
   contentReports             StudentContentReport[]
   chatImageAttachments       ChatImageAttachment[]
   sponsoredSeats             SponsoredSeat[]
+  classMemberships           MonitorClassMember[]
   weeklySimulations          WeeklySimulation[]
+  videoCourseEnrollments     VideoCourseEnrollment[]
 
   @@index([userId])
   @@index([email])
@@ -2056,10 +2124,194 @@ model PaymentOrder {
   @@map("payment_orders")
 }
 
+model MonitorClass {
+  id         String    @id @default(uuid()) @db.Uuid
+  monitorId  String    @map("monitor_id") @db.Uuid
+  name       String
+  archivedAt DateTime? @map("archived_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  monitor Monitor              @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  members MonitorClassMember[]
+  batches SponsoredSeatBatch[]
+
+  @@unique([monitorId, id])
+  @@unique([monitorId, name])
+  @@index([monitorId, archivedAt])
+  @@map("monitor_classes")
+}
+
+model MonitorClassMember {
+  id              String   @id @default(uuid()) @db.Uuid
+  monitorId       String   @map("monitor_id") @db.Uuid
+  classId         String   @map("class_id") @db.Uuid
+  emailNormalized String   @map("email_normalized")
+  studentId       String?  @map("student_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  monitor Monitor      @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  class   MonitorClass @relation(fields: [monitorId, classId], references: [monitorId, id], onDelete: Cascade)
+  student Student?     @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@unique([monitorId, emailNormalized])
+  @@index([classId])
+  @@index([studentId])
+  @@map("monitor_class_members")
+}
+
+model VideoCourse {
+  id          String   @id @default(uuid()) @db.Uuid
+  teacherId   String   @map("teacher_id") @db.Uuid
+  monitorId   String?  @map("monitor_id") @db.Uuid
+  title       String   @default("Novo curso")
+  description String?  @db.Text
+  coverKey    String?  @map("cover_key")
+  priceCents  Int      @default(0) @map("price_cents")
+  status      String   @default("DRAFT")
+  hiddenAt    DateTime? @map("hidden_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  teacher     Teacher                @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  monitor     Monitor?               @relation(fields: [monitorId], references: [id], onDelete: Restrict)
+  modules     VideoCourseModule[]
+  enrollments VideoCourseEnrollment[]
+  materials   VideoCourseMaterial[]
+
+  @@index([teacherId, status, updatedAt])
+  @@index([monitorId])
+  @@map("video_courses")
+}
+
+model VideoCourseEnrollment {
+  id        String    @id @default(uuid()) @db.Uuid
+  studentId String    @map("student_id") @db.Uuid
+  courseId  String    @map("course_id") @db.Uuid
+  status    String    @default("ACTIVE")
+  startsAt  DateTime  @default(now()) @map("starts_at")
+  endsAt    DateTime? @map("ends_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  student Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course  VideoCourse @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, courseId])
+  @@index([studentId, status])
+  @@index([courseId, status])
+  @@map("video_course_enrollments")
+}
+
+model VideoCourseMaterial {
+  id        String   @id @default(uuid()) @db.Uuid
+  courseId  String   @map("course_id") @db.Uuid
+  title     String
+  fileName  String   @map("file_name")
+  mimeType  String   @map("mime_type")
+  kind      String
+  storageKey String  @unique @map("storage_key")
+  sizeBytes Int     @map("size_bytes")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  course VideoCourse @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@index([courseId, createdAt])
+  @@map("video_course_materials")
+}
+
+model VideoCourseModule {
+  id        String   @id @default(uuid()) @db.Uuid
+  courseId  String   @map("course_id") @db.Uuid
+  parentId  String?  @map("parent_id") @db.Uuid
+  title     String
+  position  Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  course  VideoCourse         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessons VideoCourseLesson[]
+  parent VideoCourseModule? @relation("CourseModuleTree", fields: [parentId], references: [id], onDelete: NoAction)
+  children VideoCourseModule[] @relation("CourseModuleTree")
+
+  @@unique([courseId, position])
+  @@index([parentId])
+  @@index([courseId])
+  @@map("video_course_modules")
+}
+
+model VideoCourseLesson {
+  id              String   @id @default(uuid()) @db.Uuid
+  moduleId        String   @map("module_id") @db.Uuid
+  title           String
+  description     String?  @db.Text
+  durationSeconds Int?     @map("duration_seconds")
+  position        Int      @default(0)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  module VideoCourseModule  @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  videos VideoCourseVideo[]
+
+  @@unique([moduleId, position])
+  @@index([moduleId])
+  @@map("video_course_lessons")
+}
+
+model VideoCourseVideo {
+  id               String   @id @default(uuid()) @db.Uuid
+  lessonId         String   @map("lesson_id") @db.Uuid
+  version          Int      @default(1)
+  storageKey       String   @unique @map("storage_key")
+  uploadStatus     String   @default("PENDING") @map("upload_status")
+  processingStatus String   @default("NOT_QUEUED") @map("processing_status")
+  contentType      String   @map("content_type")
+  fileName         String   @map("file_name")
+  sizeBytes        BigInt?  @map("size_bytes")
+  outputKey        String?  @unique @map("output_key")
+  etag             String?
+  uploadExpiresAt  DateTime @map("upload_expires_at")
+  errorCode        String?  @map("error_code")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  lesson VideoCourseLesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  jobs   VideoCourseProcessingJob[]
+
+  @@unique([lessonId, version])
+  @@index([lessonId, createdAt])
+  @@index([uploadStatus, processingStatus])
+  @@map("video_course_videos")
+}
+
+model VideoCourseProcessingJob {
+  id             String    @id @default(uuid()) @db.Uuid
+  videoId        String    @map("video_id") @db.Uuid
+  idempotencyKey String    @unique @default(uuid()) @map("idempotency_key")
+  status         String    @default("PENDING")
+  attempts       Int       @default(0)
+  providerJobId  String?   @unique @map("provider_job_id")
+  availableAt    DateTime  @default(now()) @map("available_at")
+  lockedAt       DateTime? @map("locked_at")
+  errorCode      String?   @map("error_code")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  completedAt    DateTime? @map("completed_at")
+
+  video VideoCourseVideo @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@unique([videoId])
+  @@index([status, availableAt])
+  @@map("video_course_processing_jobs")
+}
+
 model SponsoredSeatBatch {
   id                     String    @id @default(uuid()) @db.Uuid
   teacherId              String    @map("teacher_id") @db.Uuid
   monitorId              String    @map("monitor_id") @db.Uuid
+  classId                String?   @map("class_id") @db.Uuid
   environment            String    @default("SANDBOX")
   billingInterval        String    @map("billing_interval")
   billingType            String    @default("CREDIT_CARD") @map("billing_type")
@@ -2088,6 +2340,7 @@ model SponsoredSeatBatch {
 
   teacher  Teacher                @relation(fields: [teacherId], references: [id], onDelete: Restrict)
   monitor  Monitor                @relation(fields: [monitorId], references: [id], onDelete: Restrict)
+  class    MonitorClass?          @relation(fields: [monitorId, classId], references: [monitorId, id], onDelete: NoAction)
   seats    SponsoredSeat[]
   payments SponsoredSeatPayment[]
 
@@ -2095,6 +2348,7 @@ model SponsoredSeatBatch {
   @@unique([environment, providerCheckoutId])
   @@unique([environment, providerSubscriptionId])
   @@unique([teacherId, idempotencyKey])
+  @@index([classId])
   @@index([teacherId, status, createdAt])
   @@index([monitorId, status])
   @@map("sponsored_seat_batches")

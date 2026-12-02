@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { BarChart3, Bot, LayoutGrid, MessageCircle, Trophy } from 'lucide-react';
 
-export type StudentNavigationKey = 'home' | 'chat' | 'practice' | 'ranking' | 'performance' | 'profile';
+export type StudentNavigationKey = 'courses' | 'home' | 'chat' | 'practice' | 'ranking' | 'performance' | 'profile';
 
 export interface StudentNavigationDestination {
   key: StudentNavigationKey;
@@ -20,6 +20,7 @@ export const studentMobileDestinations: readonly StudentNavigationDestination[] 
 ] as const;
 
 export function resolveStudentNavigationKey(pathname: string): StudentNavigationKey {
+  if (pathname.startsWith('/areadoaluno/cursos')) return 'courses';
   if (pathname === '/areadoaluno' || pathname === '/areadoaluno/') return 'home';
   if (pathname.startsWith('/areadoaluno/pratica')) return 'practice';
   if (pathname.startsWith('/areadoaluno/ranking')) return 'ranking';

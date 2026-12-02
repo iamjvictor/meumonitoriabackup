@@ -50,18 +50,15 @@ export type DocChunkerV2ClientOptions = {
   fetchImpl?: typeof fetch;
   /** Defaults to 600s for backwards compatibility; null disables the client-side deadline. */
   requestTimeoutMs?: number | null;
-  requestIdFactory?: () => string;
+  requestIdFactory?: (input: { documentId: string; expectedSha256: string }) => string;
   maxResponseBytes?: number;
   logger?: (event: string, fields: Record<string, unknown>) => void;
 };
 
 export class DocChunkerV2Client {
   private readonly fetchImpl: typeof fetch;
-  private readonly requestIdFactory: () => string;
-
   constructor(private readonly options: DocChunkerV2ClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.requestIdFactory = options.requestIdFactory ?? randomUUID;
   }
 
   async chunkWithAssets(input: {
@@ -72,7 +69,7 @@ export class DocChunkerV2Client {
     if (actualHash !== input.expectedSha256) {
       throw new DocChunkerV2ClientError('DOC_CHUNKER_HASH_MISMATCH', 'O arquivo mudou antes do envio ao Doc-chunker.');
     }
-    const requestId = input.requestId ?? this.requestIdFactory();
+    const requestId = input.requestId ?? (this.options.requestIdFactory ?? randomUUID)(input);
     const form = new FormData();
     form.append('file', new Blob([Buffer.from(input.fileBytes)], { type: input.mimeType }), input.fileName);
     const controller = new AbortController();

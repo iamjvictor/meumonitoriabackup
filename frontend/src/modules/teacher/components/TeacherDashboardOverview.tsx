@@ -532,6 +532,7 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
           <BrainCircuit className="h-3.5 w-3.5" aria-hidden="true" />
           Painel de Inteligência
         </button>
+        <Link href="/professor/cursos" className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-bold text-slate-600 transition-all hover:bg-slate-100">Cursos</Link>
         <Link href="/professor/turmas" className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-bold text-slate-600 transition-all hover:bg-slate-100">
           <Users className="h-3.5 w-3.5" />
           Turmas patrocinadas

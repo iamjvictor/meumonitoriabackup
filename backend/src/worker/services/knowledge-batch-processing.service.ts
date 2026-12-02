@@ -155,8 +155,16 @@ export class KnowledgeBatchProcessingService {
           });
           if (result.manifest.parserVersion !== input.parserVersion) throw new Error('A versão do parser difere da identidade imutável da execução.');
           const artifactPath = buildArtifactPath(input.teacherId, input.documentId, run.id, batch.batchKey);
-          const upload = await storage.upload(artifactPath, result.artifact, { contentType: 'application/json', upsert: true });
-          if (upload.error) throw new Error('Falha ao enviar checkpoint para Storage privado.');
+          // A stale attempt must never replace the artifact committed by another lease.
+          // An existing object is reusable only when its complete checksum matches.
+          const upload = await storage.upload(artifactPath, result.artifact, { contentType: 'application/json', upsert: false });
+          if (upload.error) {
+            if (typeof upload.error !== 'object' || !('status' in upload.error) || upload.error.status !== 409) {
+              throw new Error('Falha ao enviar checkpoint imutável para Storage privado.');
+            }
+            try { await verifyStoredArtifact(storage, artifactPath, result.artifactChecksum); }
+            catch { throw new Error('Falha ao enviar checkpoint imutável para Storage privado.'); }
+          }
           await verifyStoredArtifact(storage, artifactPath, result.artifactChecksum);
           heartbeatValid = await stopHeartbeat();
           if (!heartbeatValid) throw new Error('Lease expirou antes da confirmação do checkpoint.');
@@ -170,6 +178,12 @@ export class KnowledgeBatchProcessingService {
           this.log('knowledge.batch.completed', {
             run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
             stage: 'checkpoint', duration_ms: result.durationMs, heartbeat_at: now().toISOString(),
+            conversion_ms: result.manifest.conversionMs ?? null,
+            peak_rss_bytes: result.manifest.peakRssBytes ?? null,
+            peak_rss_scope: result.manifest.peakRssScope ?? null,
+            ocr_requested_pages: result.manifest.pages?.filter((page) => page.ocrEvidence?.requested).length ?? null,
+            ocr_observed_pages: result.manifest.pages?.filter((page) => page.ocrEvidence?.effective === 'OBSERVED').length ?? null,
+            ocr_evidence_unknown_pages: result.manifest.pages?.filter((page) => !page.ocrEvidence || page.ocrEvidence.effective === 'UNKNOWN').length ?? null,
           });
         } catch (error) {
           heartbeatValid = await stopHeartbeat();
@@ -186,6 +200,18 @@ export class KnowledgeBatchProcessingService {
             return await this.progress(repository, run.id, input.pageCount, 'PAUSED_TIMEOUT', true);
           }
           const exhausted = batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS;
+          // The response size limit is directly observed; a generic job exit or
+          // exit code 137 alone is not evidence of memory exhaustion.
+          if (exhausted && errorCode(error) === 'RESPONSE_TOO_LARGE' && batch.pageStart < batch.pageEnd) {
+            const split = await repository.splitFailedBatch(lease, batch.id);
+            if (split) {
+              this.log('knowledge.batch.split', { run_id: run.id, batch_id: batch.id,
+                page_start: batch.pageStart, page_end: batch.pageEnd,
+                error_code: 'RESPONSE_TOO_LARGE', attempts: batch.attempts });
+              await repository.releaseRunLease(lease);
+              return await this.progress(repository, run.id, input.pageCount, 'QUEUED', true);
+            }
+          }
           const status = exhausted ? 'FAILED' : 'QUEUED';
           if (exhausted) await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, 'Uma ou mais páginas falharam após o limite de tentativas.');
           else await repository.releaseRunLease(lease);
@@ -233,8 +259,11 @@ export class KnowledgeBatchProcessingService {
   }
 }
 
-export function createKnowledgeBatchProcessingService() {
-  if (env.KNOWLEDGE_BATCH_PROCESSING_ENABLED && !env.KNOWLEDGE_BATCH_SERVICE_TOKEN?.trim()) {
+export function createKnowledgeBatchProcessingService(options: {
+  fetchImpl?: typeof fetch;
+  requestIdFactory?: (input: Parameters<KnowledgeBatchClient['convert']>[0]) => string;
+} = {}) {
+  if (env.KNOWLEDGE_BATCH_PROCESSING_ENABLED && env.DOCUMENT_PARSER_TRANSPORT !== 'cloud_run_job' && !env.KNOWLEDGE_BATCH_SERVICE_TOKEN?.trim()) {
     throw new Error('KNOWLEDGE_BATCH_SERVICE_TOKEN é obrigatório com processamento em lotes habilitado.');
   }
   return new KnowledgeBatchProcessingService({
@@ -242,6 +271,8 @@ export function createKnowledgeBatchProcessingService() {
       baseUrl: env.DOCUMENT_CHUNKER_BASE_URL ?? 'http://127.0.0.1:8080',
       serviceToken: env.KNOWLEDGE_BATCH_SERVICE_TOKEN ?? '',
       requestTimeoutMs: Math.max(env.KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_TIMEOUT_MS + 30_000),
+      fetchImpl: options.fetchImpl,
+      requestIdFactory: options.requestIdFactory,
     }),
   });
 }

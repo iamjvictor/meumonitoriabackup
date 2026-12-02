@@ -131,7 +131,28 @@ export class KnowledgeGenerationRepository {
             SELECT 1 FROM document_chunks dc
             WHERE dc.document_id = ${input.documentId}::uuid
               AND dc.generation_id = ${input.generationId}::uuid
-              AND (dc.status <> 'READY'::"ChunkStatus" OR dc.embedding IS NULL)
+              AND dc.status NOT IN ('READY'::"ChunkStatus", 'REVIEW_REQUIRED'::"ChunkStatus")
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM document_chunks dc
+            WHERE dc.document_id = ${input.documentId}::uuid
+              AND dc.generation_id = ${input.generationId}::uuid
+              AND dc.status = 'READY'::"ChunkStatus"
+              AND (dc.embedding IS NULL OR dc.embedded_at IS NULL)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM document_chunks dc
+            WHERE dc.document_id = ${input.documentId}::uuid
+              AND dc.generation_id = ${input.generationId}::uuid
+              AND dc.status = 'REVIEW_REQUIRED'::"ChunkStatus"
+              AND (
+                dc.embedding IS NOT NULL
+                OR dc.embedded_at IS NOT NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM knowledge_content_review_issues kri
+                  WHERE kri.chunk_id = dc.id AND kri.status = 'PENDING_REVIEW'
+                )
+              )
           )
           AND NOT EXISTS (
             SELECT 1 FROM document_visual_assets dva
@@ -145,6 +166,7 @@ export class KnowledgeGenerationRepository {
               SELECT 1 FROM document_chunks dc
               WHERE dc.document_id = ${input.documentId}::uuid
                 AND dc.generation_id = ${input.generationId}::uuid
+                AND dc.status = 'READY'::"ChunkStatus"
                 AND dc.embedding_model IS DISTINCT FROM ${input.embeddingModel}
             )
             AND NOT EXISTS (

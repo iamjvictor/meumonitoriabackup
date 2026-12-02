@@ -176,11 +176,25 @@ class RealDoclingParser:
         text_analyzer: Callable[[Path], TextLayerAnalysis] | None = None,
         enable_ocr: bool | None = None,
         boundary_logger: BoundaryLogger | None = None,
+        ocr_intervals: Callable[..., Any] | None = None,
+        ocr_confidence_policy: str | None = None,
+        ocr_review_threshold: float | None = None,
     ) -> None:
         self._converter_factory = converter_factory or get_document_converter
         self._text_analyzer = text_analyzer or analyze_pdf_text_layer
         self._enable_ocr = enable_ocr if enable_ocr is not None else os.getenv("DOCUMENT_PARSER_ENABLE_OCR", "false").lower() == "true"
         self._boundary_logger = boundary_logger or _default_boundary_logger
+        self._ocr_intervals = ocr_intervals
+        self._use_local_ocr_intervals = converter_factory is None
+        policy = ocr_confidence_policy if ocr_confidence_policy is not None else (os.getenv("DOCUMENT_PARSER_OCR_CONFIDENCE_POLICY", "").strip() or None)
+        if policy not in (None, "required-v1"):
+            raise ValueError("DOCUMENT_PARSER_OCR_CONFIDENCE_POLICY deve ser required-v1 ou ausente")
+        self._review_threshold = None
+        if policy == "required-v1":
+            threshold = ocr_review_threshold if ocr_review_threshold is not None else float(os.getenv("DOCUMENT_PARSER_OCR_REVIEW_THRESHOLD", "0.85"))
+            if not 0 <= threshold <= 1:
+                raise ValueError("DOCUMENT_PARSER_OCR_REVIEW_THRESHOLD deve estar entre 0 e 1")
+            self._review_threshold = threshold
 
     def _log(self, event: str, payload: JsonValue) -> None:
         self._boundary_logger(event, payload)
@@ -205,14 +219,77 @@ class RealDoclingParser:
                 "docling_parser.text_layer_analyzed",
                 text_analysis.to_log_payload(),
             )
-            converter = self._converter_factory(
-                do_ocr=text_analysis.ocr_enabled,
-                force_backend_text=text_analysis.force_backend_text,
-            )
-            self._log("docling_parser.converter_ready", {
-                "input_sha256": input_sha256,
-            })
-            document = converter.convert(input_path).document
+            # Native fast path for TEXT documents: the characters are already in
+            # the file, so the heavy layout pipeline — including converter
+            # initialization — is skipped entirely. Reading order comes from
+            # positioned boxes (two-column aware), formula glyphs in Symbol are
+            # mapped from published tables and figures are kept as PICTURE
+            # elements. A page without readable native text makes the document
+            # ineligible and falls back to the Docling/OCR pipeline.
+            if (
+                text_analysis.classification == "TEXT"
+                and not text_analysis.ocr_enabled
+                and self._review_threshold is None
+                and text_analysis.page_count > 0
+            ):
+                from native_text_layout import build_native_layout
+                native_started = time.monotonic()
+                try:
+                    native = build_native_layout(input_path, 1, text_analysis.page_count)
+                except ValueError:
+                    self._log("docling_parser.native_fast_path_rejected", {
+                        "input_sha256": input_sha256,
+                        "page_count": text_analysis.page_count,
+                    })
+                else:
+                    self._log("docling_parser.native_fast_path", {
+                        "input_sha256": input_sha256,
+                        "page_count": text_analysis.page_count,
+                        "native_ms": round((time.monotonic() - native_started) * 1000),
+                        "markdown_chars": len(native["markdown"]),
+                        "mapped_glyphs": native["mapped_glyphs"],
+                        "unmapped_glyphs": native["unmapped_glyphs"],
+                        "picture_elements": native["picture_count"],
+                        "nfkc_raw_chars": native["nfkc_raw_chars"],
+                        "nfkc_normalized_chars": native["nfkc_normalized_chars"],
+                    })
+                    return {
+                        "markdown": native["markdown"],
+                        "document": native["document"],
+                        "layout": native["layout"],
+                        "textAnalysis": text_analysis.to_response_payload(),
+                        "extractionMethod": "native-text",
+                        "stageTimingsMs": {"convert": round((time.monotonic() - native_started) * 1000)},
+                    }
+            confidence = None
+            if text_analysis.ocr_enabled and text_analysis.page_count > 0 and self._ocr_intervals is not None:
+                intervals = self._ocr_intervals(input_path, text_analysis, review_threshold=self._review_threshold)
+                document, confidence = intervals.document, intervals.confidence
+            elif text_analysis.ocr_enabled and text_analysis.page_count > 0 and self._use_local_ocr_intervals:
+                from ocr_intervals import FileCheckpoints, OCRIntervals, interval_size
+                intervals = OCRIntervals(
+                    checkpoints=FileCheckpoints(Path(temp_dir)), scope="http-request",
+                    batch_pages=interval_size(), stage=self._log,
+                ).convert(
+                    input_path, page_count=text_analysis.page_count,
+                    force_backend_text=text_analysis.force_backend_text, review_threshold=self._review_threshold,
+                )
+                document, confidence = intervals.document, intervals.confidence
+            else:
+                converter = self._converter_factory(
+                    do_ocr=text_analysis.ocr_enabled,
+                    force_backend_text=text_analysis.force_backend_text,
+                    **({"ocr_confidence_policy": "required-v1"} if self._review_threshold is not None else {}),
+                )
+                self._log("docling_parser.converter_ready", {"input_sha256": input_sha256})
+                conversion = converter.convert(input_path)
+                document = conversion.document
+                if self._review_threshold is not None:
+                    from ocr_confidence import build_ocr_confidence
+                    confidence = build_ocr_confidence(
+                        conversion, document, review_threshold=self._review_threshold,
+                        ocr_enabled=text_analysis.ocr_enabled,
+                    )
             self._log("docling_parser.conversion_finished", {
                 "input_sha256": input_sha256,
             })
@@ -229,6 +306,7 @@ class RealDoclingParser:
                 "document": document_json,
                 "layout": layout,
                 "textAnalysis": text_analysis.to_response_payload(),
+                **({"ocrConfidence": confidence} if confidence is not None else {}),
             }
 
 
@@ -1042,7 +1120,7 @@ def _write_chunk(writer: Any, payload: bytes) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="0.0.0.0", help="Interface para escutar")
-    parser.add_argument("--port", type=int, default=8080, help="Porta HTTP")
+    parser.add_argument("--port", type=int, default=os.getenv("PORT", "8080"), help="Porta HTTP (padrão: PORT ou 8080)")
     return parser.parse_args()
 
 

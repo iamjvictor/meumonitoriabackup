@@ -1,3 +1,5 @@
+import { videoCoursesRoutes } from './modules/video-courses/video-courses.routes.js';
+import { studentVideoCoursesRoutes } from './modules/video-courses/student-video-courses.routes.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -129,6 +131,8 @@ const studentFlashcardsModule = createStudentFlashcardsModule({ access: studentA
 await app.register(async (flashcardsApp) => studentFlashcardsRoutes(flashcardsApp, studentFlashcardsModule.controller), { prefix: '/api/v1' });
 await app.register(async (simulationApp) => registerWeeklySimulationModule(simulationApp, studentAccessModule.repository), { prefix: '/api/v1/student' });
 await app.register(teacherRoutes, { prefix: '/api/v1/teachers' });
+await app.register(videoCoursesRoutes, { prefix: '/api/v1/teachers/me/courses' });
+await app.register(studentVideoCoursesRoutes, { prefix: '/api/v1/student/courses' });
 await app.register(teacherIntelligenceRoutes, { prefix: '/api/v1/teachers/me/intelligence' });
 await app.register(profileImageRoutes, { prefix: '/api/v1/teachers' });
 await app.register(profileImageRoutes, { prefix: '/api/v1/student' });

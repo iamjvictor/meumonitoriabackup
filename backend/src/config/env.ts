@@ -28,7 +28,20 @@ const envSchema = z.object({
   PUBLIC_API_URL: z.string().url().optional(),
   PUBLIC_FRONT_URL: z.string().url().optional(),
   DOCUMENT_INGESTION_V3_ENABLED: z.preprocess((value) => value === 'true', z.boolean()).default(false),
+  DOCUMENT_PARSER_TRANSPORT: z.enum(['http', 'cloud_run_job']).default('http'),
   DOCUMENT_PARSER_BASE_URL: z.string().url().optional(),
+  GOOGLE_CLOUD_PROJECT: z.string().optional(),
+  CLOUD_RUN_JOB_PROJECT: z.string().min(1).optional(),
+  CLOUD_RUN_JOB_REGION: z.string().min(1).optional(),
+  CLOUD_RUN_JOB_NAME: z.string().min(1).optional(),
+  CLOUD_RUN_JOB_INPUT_BUCKET: z.string().min(3).optional(),
+  CLOUD_RUN_JOB_OUTPUT_BUCKET: z.string().min(3).optional(),
+  CLOUD_RUN_JOB_IMAGE_DIGEST: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+  CLOUD_RUN_JOB_ENABLE_OCR: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
+  CLOUD_RUN_JOB_POLL_INTERVAL_MS: z.coerce.number().int().positive().max(30_000).default(2_000),
+  // Prefixo privado opcional (ex.: canary-20261130/) para as chaves de objetos GCS do
+  // adaptador; vazio preserva o comportamento existente (inputs/, outputs/).
+  CLOUD_RUN_JOB_KEY_PREFIX: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}\/?$/).optional()),
   DOCUMENT_PARSER_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   DOCUMENT_TEXT_SOURCE: z.enum(['pdfjs', 'docling', 'auto']).default('pdfjs'),
   DOCUMENT_EXTRACTION_CONTENT_LOG_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
@@ -38,12 +51,15 @@ const envSchema = z.object({
   DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(20 * 1024 * 1024),
   KNOWLEDGE_BATCH_PROCESSING_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   KNOWLEDGE_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(10),
+  KNOWLEDGE_BATCH_MIN_PAGES: z.coerce.number().int().min(1).default(1),
   KNOWLEDGE_BATCH_TIMEOUT_MS: z.coerce.number().int().min(2_000).max(7_200_000).default(600_000),
   KNOWLEDGE_DOC_TIMEOUT_SECONDS: z.coerce.number().positive().max(7200).default(540),
   KNOWLEDGE_DO_OCR: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   KNOWLEDGE_FORMULA_ENRICHMENT: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   KNOWLEDGE_TABLE_STRUCTURE: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   KNOWLEDGE_OCR_SCALE: z.coerce.number().positive().max(8).default(3),
+  KNOWLEDGE_OCR_CONFIDENCE_POLICY: z.enum(['required-v1']).optional(),
+  KNOWLEDGE_OCR_REVIEW_THRESHOLD: z.coerce.number().min(0).max(1).default(0.85),
   KNOWLEDGE_IMAGES_SCALE: z.coerce.number().positive().max(8).default(1),
   KNOWLEDGE_NUM_THREADS: z.coerce.number().int().min(1).max(64).default(4),
   KNOWLEDGE_DOCUMENT_BUDGET_SECONDS: z.coerce.number().int().positive().default(14_400),
@@ -138,6 +154,11 @@ const envSchema = z.object({
   EMAIL_OUTBOX_ENCRYPTION_KEY: z.string().optional(),
   EMAIL_SANDBOX_ALLOWED_RECIPIENTS: z.string().default(''),
 }).superRefine((value, context) => {
+  if (value.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job') {
+    for (const key of ['CLOUD_RUN_JOB_PROJECT', 'CLOUD_RUN_JOB_REGION', 'CLOUD_RUN_JOB_NAME', 'CLOUD_RUN_JOB_INPUT_BUCKET', 'CLOUD_RUN_JOB_OUTPUT_BUCKET', 'CLOUD_RUN_JOB_IMAGE_DIGEST'] as const) {
+      if (!value[key] && !(key === 'CLOUD_RUN_JOB_PROJECT' && value.GOOGLE_CLOUD_PROJECT)) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} é obrigatória com DOCUMENT_PARSER_TRANSPORT=cloud_run_job` });
+    }
+  }
   if (value.EMAIL_ENABLED) {
     if (!value.RESEND_API_KEY) context.addIssue({ code: z.ZodIssueCode.custom, path: ['RESEND_API_KEY'], message: 'RESEND_API_KEY é obrigatória quando EMAIL_ENABLED=true' });
     if (!value.RESEND_WEBHOOK_SECRET) context.addIssue({ code: z.ZodIssueCode.custom, path: ['RESEND_WEBHOOK_SECRET'], message: 'RESEND_WEBHOOK_SECRET é obrigatória quando EMAIL_ENABLED=true' });
@@ -147,10 +168,11 @@ const envSchema = z.object({
     if (!value.PUBLIC_FRONT_URL) context.addIssue({ code: z.ZodIssueCode.custom, path: ['PUBLIC_FRONT_URL'], message: 'PUBLIC_FRONT_URL é obrigatória quando EMAIL_ENABLED=true' });
     if (value.ASAAS_ENV === 'sandbox' && !value.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((item) => item.trim()).filter(Boolean).length) context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_SANDBOX_ALLOWED_RECIPIENTS'], message: 'EMAIL_SANDBOX_ALLOWED_RECIPIENTS é obrigatória quando EMAIL_ENABLED=true e ASAAS_ENV=sandbox' });
   }
-  if (value.DOCUMENT_TEXT_SOURCE !== 'pdfjs' && !value.DOCUMENT_CHUNKER_BASE_URL && !value.DOCUMENT_PARSER_BASE_URL) {
+  const cloudRunJobConfigured = value.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job';
+  if (value.DOCUMENT_TEXT_SOURCE !== 'pdfjs' && !cloudRunJobConfigured && !value.DOCUMENT_CHUNKER_BASE_URL && !value.DOCUMENT_PARSER_BASE_URL) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['DOCUMENT_CHUNKER_BASE_URL'], message: 'DOCUMENT_CHUNKER_BASE_URL é obrigatória para DOCUMENT_TEXT_SOURCE=docling|auto' });
   }
-  if (value.DOCUMENT_VISUAL_ASSETS_ENABLED && !value.DOCUMENT_CHUNKER_BASE_URL && !value.DOCUMENT_PARSER_BASE_URL) {
+  if (value.DOCUMENT_VISUAL_ASSETS_ENABLED && !cloudRunJobConfigured && !value.DOCUMENT_CHUNKER_BASE_URL && !value.DOCUMENT_PARSER_BASE_URL) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['DOCUMENT_CHUNKER_BASE_URL'], message: 'DOCUMENT_CHUNKER_BASE_URL é obrigatória quando DOCUMENT_VISUAL_ASSETS_ENABLED=true' });
   }
   if (!value.ASAAS_CREDENTIAL_ENCRYPTION_KEY) {

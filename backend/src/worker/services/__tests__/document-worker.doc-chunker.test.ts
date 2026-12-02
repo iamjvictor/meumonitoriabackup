@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DocChunkerClientError } from '../doc-chunker/doc-chunker.client.js';
-import { assertQuestionParserPageCoverage, isEligibleDocChunkerFallback, resolveReusableQuestionCoverage, shouldUseDocChunker } from '../document-worker.service.js';
+import { assertQuestionParserPageCoverage, isEligibleDocChunkerFallback, resolveReusableQuestionCoverage, shouldUseDocChunker, verifyQuestionNativeCoverage } from '../document-worker.service.js';
 
 test('fallback automático só aceita falhas de transporte, timeout e respostas do serviço', () => {
   for (const code of ['DOC_CHUNKER_NETWORK_ERROR', 'DOC_CHUNKER_TIMEOUT', 'DOC_CHUNKER_BODY_INTERRUPTED', 'DOC_CHUNKER_INVALID_JSON', 'DOC_CHUNKER_INVALID_CONTRACT']) {
@@ -64,4 +64,24 @@ test('reuso sem referência confiável não deduz pageCount pelos chunks', () =>
   const result = resolveReusableQuestionCoverage(undefined, [{ pages: [13], text: 'texto parcial' }]);
   assert.equal(result.coverage, null);
   assert.deepEqual(result.warnings, ['QUESTIONS_TEXT_COVERAGE_UNVERIFIED', 'QUESTIONS_COVERAGE_REFERENCE_MISSING']);
+});
+
+
+test('verifica texto nativo independente e rejeita lacunas, trocas de ordem e páginas sem referência', () => {
+  const reference = [
+    { num: 1, text: 'Uma aﬁrmação? H₂O.', hasImages: false },
+    { num: 2, text: 'A) Sim. B) Não.', hasImages: false },
+  ];
+  const chunks = [
+    { pages: [1], raw_text: 'Uma afirmação?' },
+    { pages: [1], raw_text: 'H2O.' },
+    { pages: [2], raw_text: 'A) Sim.\nB) Não.' },
+  ];
+  assert.equal(verifyQuestionNativeCoverage(reference, 2, chunks), true);
+  assert.equal(verifyQuestionNativeCoverage(reference, 2, chunks.slice(1)), false);
+  assert.equal(verifyQuestionNativeCoverage(reference, 2, [chunks[1]!, chunks[0]!, chunks[2]!]), false);
+  assert.equal(verifyQuestionNativeCoverage(reference, 2, [{ pages: [1, 2], raw_text: 'Uma afirmação? H2O. A) Sim. B) Não.' }]), false);
+  assert.equal(verifyQuestionNativeCoverage(reference, 3, chunks), false);
+  assert.equal(verifyQuestionNativeCoverage([{ num: 1, text: '', hasImages: false }], 1, []), false);
+  assert.equal(verifyQuestionNativeCoverage([reference[0]!, { ...reference[1]!, hasImages: true }], 2, chunks), false);
 });
