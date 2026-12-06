@@ -1,5 +1,6 @@
 import { videoCoursesRoutes } from './modules/video-courses/video-courses.routes.js';
 import { studentVideoCoursesRoutes } from './modules/video-courses/student-video-courses.routes.js';
+import { studentMaterialsRoutes } from './modules/student-materials/student-materials.routes.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -141,6 +142,7 @@ await app.register(teacherIntelligenceRoutes, { prefix: '/api/v1/teachers/me/int
 await app.register(profileImageRoutes, { prefix: '/api/v1/teachers' });
 await app.register(profileImageRoutes, { prefix: '/api/v1/student' });
 await app.register(profileImageRoutes, { prefix: '/api/v1' });
+await app.register(studentMaterialsRoutes, { prefix: '/api/v1' });
 await app.register(monitorRoutes, { prefix: '/api/v1/monitors' });
 await app.register(documentRoutes, { prefix: '/api/v1/monitors' });
 await app.register(contentReviewRoutes, { prefix: '/api/v1/monitors' });
@@ -178,7 +180,7 @@ if (env.PAYMENTS_PROVIDER === 'ASAAS') {
       if (studentId) await entitlementService.invalidate(studentId, 'sponsored_seat_claimed');
     },
   });
-  await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController), { prefix: '/api/v1' });
+  await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController, paymentsModule.monitorClassController), { prefix: '/api/v1' });
 }
 
 

@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../../lib/prisma.js';
-import type { SponsoredSeatBatchRepository } from '../../application/commands/create-sponsored-seat-batch.use-case.js';
+import { SponsoredBatchValidationError, type SponsoredSeatBatchRepository } from '../../application/commands/create-sponsored-seat-batch.use-case.js';
 import type { HostedCheckoutResult } from '../../domain/ports/payment-provider.port.js';
 
 export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRepository {
+  async findActiveClass(teacherUserId: string, monitorId: string, classId: string) {
+    const row = await prisma.monitorClass.findFirst({ where: { id: classId, monitorId, archivedAt: null, monitor: { teacher: { userId: teacherUserId } } }, select: { id: true } });
+    return Boolean(row);
+  }
   async findTeacherMonitor(teacherUserId: string, monitorId: string) {
     const row = await prisma.monitor.findFirst({
       where: { id: monitorId, status: 'PUBLISHED', teacher: { userId: teacherUserId } },
@@ -26,29 +30,36 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
 
   async createPendingBatch(input: Parameters<SponsoredSeatBatchRepository['createPendingBatch']>[0]) {
     const id = randomUUID();
-    await prisma.sponsoredSeatBatch.create({
-      data: {
-        id,
-        teacherId: input.teacherId,
-        monitorId: input.monitor.id,
-        environment: input.environment,
-        billingInterval: input.interval,
-        billingType: input.billingType,
-        serviceMonths: input.serviceMonths,
-        status: 'PENDING',
-        seatCount: input.beneficiaryEmails.length,
-        grossPriceCents: input.grossPriceCents,
-        platformAmountCents: input.platformAmountCents,
-        teacherPercentage: input.teacherPercentage,
-        totalAmountCents: input.totalAmountCents,
-        externalReference: id,
-        idempotencyKey: input.idempotencyKey,
-        requestFingerprint: input.requestFingerprint,
-        seats: { create: input.beneficiaryEmails.map((emailNormalized) => ({ emailNormalized, status: 'PENDING_PAYMENT' })) },
-      },
-      select: { id: true, externalReference: true },
+    return prisma.$transaction(async (transaction) => {
+      if (input.classId) {
+        const classes = await transaction.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT archived_at FROM monitor_classes WHERE id = ${input.classId}::uuid AND monitor_id = ${input.monitor.id}::uuid FOR UPDATE`;
+        if (!classes[0] || classes[0].archived_at !== null) throw new SponsoredBatchValidationError('CLASS_NOT_AVAILABLE');
+      }
+      await transaction.sponsoredSeatBatch.create({
+        data: {
+          id,
+          teacherId: input.teacherId,
+          monitorId: input.monitor.id,
+          environment: input.environment,
+          billingInterval: input.interval,
+          billingType: input.billingType,
+          serviceMonths: input.serviceMonths,
+          status: 'PENDING',
+          seatCount: input.beneficiaryEmails.length,
+          grossPriceCents: input.grossPriceCents,
+          platformAmountCents: input.platformAmountCents,
+          teacherPercentage: input.teacherPercentage,
+          totalAmountCents: input.totalAmountCents,
+          externalReference: id,
+          idempotencyKey: input.idempotencyKey,
+          requestFingerprint: input.requestFingerprint,
+          classId: input.classId,
+          seats: { create: input.beneficiaryEmails.map((emailNormalized) => ({ emailNormalized, status: 'PENDING_PAYMENT' })) },
+        },
+        select: { id: true, externalReference: true },
+      });
+      return { id, externalReference: id };
     });
-    return { id, externalReference: id };
   }
 
   async saveCheckout(batchId: string, checkout: HostedCheckoutResult) {
@@ -61,15 +72,19 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
   }
 
   async findBatchForEditing(teacherUserId: string, batchId: string) {
-    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { id: batchId, teacher: { userId: teacherUserId } }, select: { id: true, monitorId: true, billingInterval: true, billingType: true, status: true, providerCheckoutId: true, paidAt: true } });
-    return batch ? { id: batch.id, monitorId: batch.monitorId, interval: batch.billingInterval as 'MONTHLY' | 'ANNUAL', billingType: batch.billingType as 'PIX' | 'CREDIT_CARD', status: batch.status, providerCheckoutId: batch.providerCheckoutId, paidAt: batch.paidAt } : null;
+    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { id: batchId, teacher: { userId: teacherUserId } }, select: { id: true, monitorId: true, classId: true, billingInterval: true, billingType: true, status: true, providerCheckoutId: true, paidAt: true } });
+    return batch ? { id: batch.id, monitorId: batch.monitorId, classId: batch.classId, interval: batch.billingInterval as 'MONTHLY' | 'ANNUAL', billingType: batch.billingType as 'PIX' | 'CREDIT_CARD', status: batch.status, providerCheckoutId: batch.providerCheckoutId, paidAt: batch.paidAt } : null;
   }
 
   async replacePendingBatch(input: Parameters<SponsoredSeatBatchRepository['replacePendingBatch']>[0]) {
     return prisma.$transaction(async (transaction) => {
+      if (input.classId) {
+        const classes = await transaction.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT archived_at FROM monitor_classes WHERE id = ${input.classId}::uuid FOR UPDATE`;
+        if (!classes[0] || classes[0].archived_at !== null) return false;
+      }
       const updated = await transaction.sponsoredSeatBatch.updateMany({
         where: { id: input.batchId, paidAt: null, status: { in: ['PENDING', 'CHECKOUT_PENDING', 'CANCELED', 'CANCELLED', 'EXPIRED', 'CHECKOUT_CREATION_FAILED'] }, providerCheckoutId: input.previousCheckoutId },
-        data: { seatCount: input.emails.length, grossPriceCents: input.grossPriceCents, platformAmountCents: input.platformAmountCents, totalAmountCents: input.totalAmountCents, teacherPercentage: input.teacherPercentage, requestFingerprint: input.fingerprint, providerCheckoutId: input.checkout.providerCheckoutId, checkoutUrl: input.checkout.checkoutUrl, checkoutExpiresAt: input.checkout.expiresAt, status: 'PENDING' },
+        data: { seatCount: input.emails.length, classId: input.classId ?? null, grossPriceCents: input.grossPriceCents, platformAmountCents: input.platformAmountCents, totalAmountCents: input.totalAmountCents, teacherPercentage: input.teacherPercentage, requestFingerprint: input.fingerprint, providerCheckoutId: input.checkout.providerCheckoutId, checkoutUrl: input.checkout.checkoutUrl, checkoutExpiresAt: input.checkout.expiresAt, status: 'PENDING' },
       });
       if (!updated.count) return false;
       await transaction.sponsoredSeat.deleteMany({ where: { batchId: input.batchId, status: 'PENDING_PAYMENT', studentId: null } });
@@ -89,13 +104,20 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       where: { teacherId: teacher.id },
       orderBy: { createdAt: 'desc' },
       select: {
-        id: true, monitorId: true, billingInterval: true, billingType: true, serviceMonths: true, status: true, seatCount: true,
+        id: true, monitorId: true, billingInterval: true, billingType: true, serviceMonths: true, status: true, seatCount: true, paidAt: true,
         grossPriceCents: true, platformAmountCents: true, totalAmountCents: true,
         currentPeriodStart: true, currentPeriodEnd: true, cancelAtPeriodEnd: true, checkoutUrl: true,
         createdAt: true, monitor: { select: { name: true } },
-        seats: { orderBy: { createdAt: 'asc' }, select: { id: true, emailNormalized: true, status: true, startsAt: true, endsAt: true, student: { select: { fullName: true } } } },
+        seats: { orderBy: { createdAt: 'asc' }, select: { id: true, emailNormalized: true, status: true, startsAt: true, endsAt: true, student: { select: { fullName: true } }, batch: { select: { classId: true, class: { select: { name: true } } } } } },
+        // Query memberships separately: a seat can occur in multiple batches,
+        // while its current organization is unique per monitor + email.
       },
     });
+    const memberships = await prisma.monitorClassMember.findMany({
+      where: { monitorId: { in: [...new Set(batches.map((batch) => batch.monitorId))] }, emailNormalized: { in: [...new Set(batches.flatMap((batch) => batch.seats.map((seat) => seat.emailNormalized)))] } },
+      select: { monitorId: true, emailNormalized: true, classId: true, class: { select: { name: true } } },
+    });
+    const membershipByKey = new Map(memberships.map((membership) => [`${membership.monitorId}:${membership.emailNormalized}`, membership]));
     return batches.map((batch) => ({
       id: batch.id,
       monitorId: batch.monitorId,
@@ -113,7 +135,11 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       cancelAtPeriodEnd: batch.cancelAtPeriodEnd,
       checkoutUrl: batch.checkoutUrl,
       createdAt: batch.createdAt,
-      seats: batch.seats.map((seat) => ({ id: seat.id, email: seat.emailNormalized, status: seat.status, startsAt: seat.startsAt, endsAt: seat.endsAt, studentName: seat.student?.fullName ?? null })),
+      seats: batch.seats.map((seat) => {
+        const membership = membershipByKey.get(`${batch.monitorId}:${seat.emailNormalized}`);
+        const useBatchTarget = !membership && (seat.status === 'PENDING_PAYMENT' || batch.paidAt === null);
+        return { id: seat.id, email: seat.emailNormalized, status: seat.status, startsAt: seat.startsAt, endsAt: seat.endsAt, studentName: seat.student?.fullName ?? null, classId: membership?.classId ?? (useBatchTarget ? seat.batch.classId : null), className: membership?.class.name ?? (useBatchTarget ? seat.batch.class?.name ?? null : null) };
+      }),
     }));
   }
 

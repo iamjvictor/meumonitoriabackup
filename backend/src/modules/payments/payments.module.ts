@@ -27,6 +27,8 @@ import { AuthRepository } from '../../repositories/auth.repository.js';
 import { EmailOutboxCipher } from '../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../email/outbox.repository.js';
 import { SponsoredSeatEmailIntents } from './infrastructure/persistence/sponsored-seat-email-intents.js';
+import { MonitorClassRepository } from './infrastructure/persistence/monitor-class.repository.js';
+import { MonitorClassController } from './http/monitor-class.controller.js';
 
 export type PaymentsModuleConfig = {
   apiKey: string;
@@ -59,6 +61,8 @@ export function createPaymentsModule(config: PaymentsModuleConfig) {
   const subscriptionService = new PaymentSubscriptionService(subscriptionRepository, subscriptionProvider, config.invalidateAccess);
   const subscriptionController = new PaymentSubscriptionController(subscriptionRepository, subscriptionService);
   const sponsoredSeatController = new SponsoredSeatController(createSponsoredSeatBatch, sponsoredSeatBatchRepository, subscriptionProvider, config.returnBaseUrl, claimSponsoredSeats);
+  const monitorClassRepository = new MonitorClassRepository();
+  const monitorClassController = new MonitorClassController(monitorClassRepository);
   const sponsoredSeatEmailIntents = config.emailEnabled
     ? new SponsoredSeatEmailIntents(
       new EmailOutboxRepository(new EmailOutboxCipher(config.emailOutboxEncryptionKey!), undefined, config.environment.toUpperCase() as 'SANDBOX' | 'PRODUCTION'),
@@ -96,5 +100,5 @@ export function createPaymentsModule(config: PaymentsModuleConfig) {
     }),
   });
 
-  return { httpClient, checkoutProvider, paymentsClient, repository, createCheckout, controller, sponsoredSeatBatchRepository, createSponsoredSeatBatch, sponsoredSeatClaimRepository, claimSponsoredSeats, sponsoredSeatController, sponsoredSeatInvitationRepository, sponsoredSeatInvitation, sponsoredSeatInvitationController, subscriptionRepository, subscriptionProvider, subscriptionService, subscriptionController, teacherPayoutRepository, teacherPayoutController, paymentAccountRepository, accountOverviewProvider, getPaymentAccountOverview };
+  return { httpClient, checkoutProvider, paymentsClient, repository, createCheckout, controller, sponsoredSeatBatchRepository, createSponsoredSeatBatch, sponsoredSeatClaimRepository, claimSponsoredSeats, sponsoredSeatController, sponsoredSeatInvitationRepository, sponsoredSeatInvitation, sponsoredSeatInvitationController, monitorClassRepository, monitorClassController, subscriptionRepository, subscriptionProvider, subscriptionService, subscriptionController, teacherPayoutRepository, teacherPayoutController, paymentAccountRepository, accountOverviewProvider, getPaymentAccountOverview };
 }

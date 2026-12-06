@@ -464,7 +464,7 @@ export class PaymentEventRepository {
         ...(input.providerCheckoutId ? [{ providerCheckoutId: input.providerCheckoutId }] : []),
         ...(providerSubscriptionId ? [{ providerSubscriptionId }] : []),
       ] },
-      select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, totalAmountCents: true, currentPeriodStart: true, currentPeriodEnd: true },
+      select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, totalAmountCents: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true },
     });
     if (!batch) return null;
 
@@ -475,9 +475,17 @@ export class PaymentEventRepository {
       ?? (input.eventType === 'PAYMENT_RECEIVED' ? 'RECEIVED' : 'CONFIRMED');
 
     const result = await prisma.$transaction(async (transaction) => {
-      const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true } });
+      const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true } });
       if (isSponsoredBatchTerminalForPayment(currentBatch.status, currentBatch.billingInterval, currentBatch.billingType)) {
         return { state: 'PAYMENT_TERMINAL_NO_ACCESS', accessGranted: false };
+      }
+      let batchClassIsActive = false;
+      if (!currentBatch.paidAt && currentBatch.classId) {
+        const classes = await transaction.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT archived_at FROM monitor_classes WHERE id = ${currentBatch.classId}::uuid FOR UPDATE`;
+        batchClassIsActive = Boolean(classes[0] && classes[0].archived_at === null);
+        if (!batchClassIsActive) {
+          await transaction.sponsoredSeatBatch.updateMany({ where: { id: batch.id, paidAt: null, classId: currentBatch.classId }, data: { classId: null } });
+        }
       }
       const existing = await transaction.sponsoredSeatPayment.findUnique({
         where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: input.providerPaymentId } },
@@ -559,6 +567,10 @@ export class PaymentEventRepository {
         } });
         await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: null, status: { not: 'REVOKED' } }, data: { status: 'PAID_UNCLAIMED', startsAt: period.startsAt, endsAt: period.endsAt } });
         await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: { not: null }, status: { not: 'REVOKED' } }, data: { status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt } });
+        if (batchClassIsActive && currentBatch.classId) {
+          const seats = await transaction.sponsoredSeat.findMany({ where: { batchId: batch.id, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true } });
+          await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ monitorId: currentBatch.monitorId, classId: currentBatch.classId!, emailNormalized: seat.emailNormalized, studentId: seat.studentId })), skipDuplicates: true });
+        }
         await transaction.sponsoredSeatBatch.update({ where: { id: batch.id }, data: { paidAt: input.occurredAt } });
         await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
         return { state: 'SPONSORED_SEAT_PAYMENT_APPLIED', accessGranted: true };
@@ -596,6 +608,10 @@ export class PaymentEventRepository {
       } });
       await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: null, status: { not: 'REVOKED' } }, data: { status: 'PAID_UNCLAIMED', startsAt: period.startsAt, endsAt: period.endsAt } });
       await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: { not: null }, status: { not: 'REVOKED' } }, data: { status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt } });
+      if (batchClassIsActive && currentBatch.classId) {
+        const seats = await transaction.sponsoredSeat.findMany({ where: { batchId: batch.id, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true } });
+        await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ monitorId: currentBatch.monitorId, classId: currentBatch.classId!, emailNormalized: seat.emailNormalized, studentId: seat.studentId })), skipDuplicates: true });
+      }
       await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
       return { state: 'SPONSORED_SEAT_PAYMENT_APPLIED', accessGranted: true };
     });

@@ -14,7 +14,7 @@
     "worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test:payments": "ASAAS_ENV=sandbox node --import tsx --test --test-concurrency=1 src/modules/payments/__tests__/*.test.ts",
+    "test:payments": "ASAAS_ENV=sandbox node --experimental-test-module-mocks --import tsx --test --test-concurrency=1 src/modules/payments/__tests__/*.test.ts",
     "test:documents": "node --import tsx ../test/scripts/chunks/test-document-chunking.ts",
     "test:document-chunking-path-contract": "node --import tsx ../test/scripts/chunks/test-document-chunking-path-contract.ts",
     "test:document-parser-contract": "node --import tsx src/scripts/test-document-parser-contract.ts",

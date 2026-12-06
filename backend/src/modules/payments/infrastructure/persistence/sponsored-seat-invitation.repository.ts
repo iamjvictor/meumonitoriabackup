@@ -155,6 +155,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
       if (!claimed.count) throw new SponsoredSeatInvitationError('INVALID_INVITATION');
 
       const monitorId = invitation.seat.batch.monitorId;
+      await transaction.monitorClassMember.updateMany({ where: { monitorId, emailNormalized: input.email.trim().toLowerCase() }, data: { studentId } });
       const startsAt = invitation.seat.startsAt;
       const endsAt = invitation.seat.endsAt;
       // Sponsored seats have no BillingSubscriptionItem/PaymentSubscriptionItem bridge;
