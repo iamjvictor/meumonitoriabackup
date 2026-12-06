@@ -25,11 +25,14 @@ const defaultValidators: Record<QueueName, (body: unknown) => boolean> = {
   'monitor-documents': (b) => isRecordWithString(b, 'documentId'),
   'monitor-question-bank-materialization': (b) => isRecordWithString(b, 'runId'),
   'monitor-weekly-simulations': (b) => isRecordWithString(b, 'simulationId'),
-  'document-stage-check': (b) => isRecordWithString(b, 'jobId') && isRecordWithString(b, 'documentId') && isRecordWithString(b, 'stage')
+  'document-stage-check': (b) => isUuid((b as { jobId?: unknown } | null)?.jobId) && isUuid((b as { documentId?: unknown } | null)?.documentId) && isRecordWithString(b, 'stage')
     && Number.isInteger((b as { attempts?: unknown }).attempts) && ((b as { attempts: number }).attempts) >= 0,
   'video-processing': (b) => isRecordWithString(b, 'videoId') && isRecordWithString(b, 'dispatchKey')
     && Number.isInteger((b as { version?: unknown }).version) && ((b as { version: number }).version) >= 1,
 };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isUuid(value: unknown) { return typeof value === 'string' && UUID.test(value); }
 
 function isRecordWithString(body: unknown, field: string) {
   return Boolean(body) && typeof body === 'object' && !Array.isArray(body) && typeof (body as Record<string, unknown>)[field] === 'string' && String((body as Record<string, unknown>)[field]).trim().length > 0;

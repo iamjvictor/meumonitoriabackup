@@ -66,7 +66,8 @@ test('R2: rota interna valida o payload e autentica via OIDC; entrega duplicada 
   await app.register(internalTaskRoutes, { handlers: { 'document-stage-check': async (payload) => { seen.push(payload); return { outcome: 'stalled' }; } }, invokerServiceAccount: SA, baseUrl: BASE, store: new InMemoryProcessedTaskStore(), verify: verifyFakeOidcToken as never });
   const url = '/internal/tasks/document-stage-check';
   const auth = { authorization: `Bearer ${signFakeOidcToken({ email: SA, aud: `${BASE}${url}` })}`, 'x-cloudtasks-taskname': 'job-1-0123456789abcdef' };
-  const body = { jobId: 'j', documentId: 'd', attempts: 1, stage: 'S' };
+  const body = { jobId: '00000000-0000-4000-8000-000000000001', documentId: '00000000-0000-4000-8000-000000000002', attempts: 1, stage: 'S' };
+  assert.equal((await app.inject({ method: 'POST', url, headers: auth, payload: { ...body, jobId: 'nao-uuid' } })).json().status, 'discarded');
   assert.equal((await app.inject({ method: 'POST', url, payload: body })).statusCode, 401);
   assert.equal((await app.inject({ method: 'POST', url, headers: auth, payload: { jobId: 'j' } })).json().status, 'discarded');
   assert.equal((await app.inject({ method: 'POST', url, headers: auth, payload: body })).json().status, 'ok');
@@ -156,6 +157,9 @@ test('Postgres: iniciar/avançar etapa agenda a tarefa; stalled é emitido uma �
     assert.equal(events[0]!.event, 'document_stage.stalled');
     assert.equal(results.filter((r) => r.outcome === 'stalled').length, 1);
 
+    // TOCTOU: leitura antiga da etapa anterior + avanço não gera stalled falso nem marca a etapa nova
+    assert.equal(await repository.claimDocumentProcessingStallEvent({ id: job.id, attempts: 1 }, `${job.id}:1:DOC_CHUNKER_HTTP`), false);
+    assert.equal((await sql<{ k: string | null }>(`SELECT input_snapshot->>'stallEventKey' AS k FROM document_processing_jobs WHERE id = $1`, [job.id]))[0]!.k, `${job.id}:1:PERSIST_DOC_CHUNKS`);
     // etapa antiga já substituída → sem efeito
     assert.equal((await makeHandler()({ ...payload, stage: 'DOC_CHUNKER_HTTP' })).outcome, 'advanced');
     // job concluído → sem efeito

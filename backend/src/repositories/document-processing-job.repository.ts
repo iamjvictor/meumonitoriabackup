@@ -156,12 +156,15 @@ export async function listProcessingJobsForStageWatchdog() {
 }
 
 export async function claimDocumentProcessingStallEvent(job: { id: string; attempts: number }, key: string) {
+  // key = `${jobId}:${attempts}:${stage}`: o claim só vale se o job ainda está NESSA etapa (evita stalled falso após avanço).
+  const stage = key.slice(`${job.id}:${job.attempts}:`.length);
   const updated = await prisma.$executeRaw`
     UPDATE document_processing_jobs
     SET input_snapshot = jsonb_set(COALESCE(input_snapshot, '{}'::jsonb), '{stallEventKey}', to_jsonb(${key}::text), true)
     WHERE id = ${job.id}::uuid
       AND status = 'PROCESSING'::"DocumentProcessingJobStatus"
       AND attempts = ${job.attempts}
+      AND input_snapshot->>'currentStage' = ${stage}
       AND input_snapshot->>'stallEventKey' IS DISTINCT FROM ${key}
   `;
   return updated === 1;
