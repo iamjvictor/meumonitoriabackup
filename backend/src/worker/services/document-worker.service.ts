@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { FenceLostError, newFenceToken, runWithEntityFence, acquireEntityFence, releaseEntityFence } from '../../core/tasks/domain-fence.js';
+import { FenceLostError, newFenceToken, runWithEntityFence, acquireEntityFence, releaseEntityFence, renewEntityFence } from '../../core/tasks/domain-fence.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
@@ -261,6 +261,8 @@ export type DocumentWorkerContext = {
   signal?: AbortSignal;
   /** Token de fencing de domínio (ver core/tasks/domain-fence.ts). */
   fenceToken?: string;
+  /** Última tentativa: grava a falha final dentro do fence (dono antigo não sobrescreve o novo). */
+  onFinalFailure?: (error: unknown) => Promise<unknown>;
 };
 
 type KnowledgeWorkerOutcome = Omit<KnowledgeBatchProcessingResult, 'status'> & {
@@ -292,9 +294,15 @@ export type DocumentWorkerServiceDependencies = {
 export type DocumentEntityFence = {
   acquire(documentId: string, token: string): Promise<boolean>;
   release(documentId: string, token: string): Promise<unknown>;
+  /** Prova de vida periódica; false = token substituído (outro dono). */
+  renew?(documentId: string, token: string): Promise<boolean>;
+  /** Intervalo da prova de vida (padrão 5 min, bem abaixo do prazo do reconciliador). */
+  renewIntervalMs?: number;
 };
 
 export class DocumentWorkerService {
+  /** Falha final gravada sob o fence via context.onFinalFailure (ver handlers.ts). */
+  readonly handlesFinalFailure = true;
   private readonly entityFence?: DocumentEntityFence;
   private readonly documentIngestionV3Service: DocumentIngestionV3Service | null;
   private readonly flashcardGenerationService: Pick<FlashcardGenerationService, 'processDocument'>;
@@ -384,14 +392,35 @@ export class DocumentWorkerService {
 
   /** R1: adquire o token do documento e executa todas as gravações dos repositórios sob o fence (contexto assíncrono). */
   async process(documentId: string, context: DocumentWorkerContext = {}) {
-    if (!this.entityFence) return this.processUnfenced(documentId, context);
+    const runWithFinalFailure = async () => {
+      try {
+        return await this.processUnfenced(documentId, context);
+      } catch (error) {
+        if (context.onFinalFailure && !context.signal?.aborted && !(error instanceof FenceLostError)) await context.onFinalFailure(error);
+        throw error;
+      }
+    };
+    if (!this.entityFence) return runWithFinalFailure();
     const token = context.fenceToken ?? newFenceToken();
     context.signal?.throwIfAborted();
-    if (!(await this.entityFence.acquire(documentId, token))) return this.processUnfenced(documentId, context);
+    if (!(await this.entityFence.acquire(documentId, token))) return runWithFinalFailure();
+    const fence = this.entityFence;
+    const heartbeat = fence.renew ? setInterval(() => {
+      void fence.renew!(documentId, token).catch(() => undefined);
+    }, fence.renewIntervalMs ?? 5 * 60_000) : undefined;
     try {
-      return await runWithEntityFence('monitor_documents', documentId, token, () => this.processUnfenced(documentId, { ...context, fenceToken: token }));
+      return await runWithEntityFence('monitor_documents', documentId, token, async () => {
+        try {
+          return await this.processUnfenced(documentId, { ...context, fenceToken: token });
+        } catch (error) {
+          // Dentro do fence: markDocumentFailed passa por fencedWrite e falha com FenceLostError se outro dono assumiu.
+          if (context.onFinalFailure && !context.signal?.aborted && !(error instanceof FenceLostError)) await context.onFinalFailure(error);
+          throw error;
+        }
+      });
     } finally {
-      await this.entityFence.release(documentId, token).catch(() => undefined);
+      if (heartbeat) clearInterval(heartbeat);
+      await fence.release(documentId, token).catch(() => undefined);
     }
   }
 
@@ -1653,5 +1682,6 @@ export function createPrismaDocumentEntityFence(db: Parameters<typeof acquireEnt
   return {
     acquire: (documentId, token) => acquireEntityFence(db, 'monitor_documents', documentId, token),
     release: (documentId, token) => releaseEntityFence(db, 'monitor_documents', documentId, token),
+    renew: (documentId, token) => renewEntityFence(db, 'monitor_documents', documentId, token),
   };
 }

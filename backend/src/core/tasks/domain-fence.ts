@@ -58,6 +58,15 @@ export async function assertEntityFence(tx: RawDb, table: FencedTable, id: strin
   if (rows.length !== 1) throw new FenceLostError(table, id);
 }
 
+/** Renova processing_token_at (prova de vida do dono; o reconciliador não toca entidades com renovação recente). */
+export async function renewEntityFence(db: RawDb, table: FencedTable, id: string, token: string): Promise<boolean> {
+  assertTable(table);
+  const rows = await db.$queryRawUnsafe<{ id: string }[]>(
+    `UPDATE ${table} SET processing_token_at = now() WHERE id::text = $1 AND processing_token = $2 RETURNING id::text AS id`, id, token,
+  );
+  return rows.length === 1;
+}
+
 /** Libera o token ao terminar (só se ainda for o dono). */
 export async function releaseEntityFence(db: RawDb, table: FencedTable, id: string, token: string): Promise<boolean> {
   assertTable(table);

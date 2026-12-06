@@ -87,7 +87,7 @@ export async function startDocumentProcessingJob(
   inputSnapshot?: Prisma.InputJsonValue,
 ) {
   const key = idempotencyKey(documentId, operation);
-  return prisma.documentProcessingJob.upsert({
+  return fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.documentProcessingJob.upsert({
     where: { idempotencyKey: key },
     create: {
       documentId,
@@ -108,7 +108,7 @@ export async function startDocumentProcessingJob(
       startedAt: new Date(),
       finishedAt: null,
     },
-  });
+  }));
 }
 
 export async function updateDocumentProcessingStage(
@@ -118,19 +118,21 @@ export async function updateDocumentProcessingStage(
   requestId: string,
   timeoutMs: number,
 ) {
-  const existing = await prisma.documentProcessingJob.findUnique({
-    where: { idempotencyKey: idempotencyKey(documentId, operation) },
-    select: { inputSnapshot: true },
-  });
-  const priorSnapshot = existing?.inputSnapshot && typeof existing.inputSnapshot === 'object' && !Array.isArray(existing.inputSnapshot)
-    ? existing.inputSnapshot as Prisma.JsonObject
-    : {};
-  return prisma.documentProcessingJob.update({
-    where: { idempotencyKey: idempotencyKey(documentId, operation) },
-    data: { inputSnapshot: {
-      ...priorSnapshot,
-      currentStage: stage, requestId, stageStartedAt: new Date().toISOString(), timeoutMs, stallEventKey: null,
-    } },
+  return fencedWrite(prisma, 'monitor_documents', documentId, async (db) => {
+    const existing = await db.documentProcessingJob.findUnique({
+      where: { idempotencyKey: idempotencyKey(documentId, operation) },
+      select: { inputSnapshot: true },
+    });
+    const priorSnapshot = existing?.inputSnapshot && typeof existing.inputSnapshot === 'object' && !Array.isArray(existing.inputSnapshot)
+      ? existing.inputSnapshot as Prisma.JsonObject
+      : {};
+    return db.documentProcessingJob.update({
+      where: { idempotencyKey: idempotencyKey(documentId, operation) },
+      data: { inputSnapshot: {
+        ...priorSnapshot,
+        currentStage: stage, requestId, stageStartedAt: new Date().toISOString(), timeoutMs, stallEventKey: null,
+      } },
+    });
   });
 }
 

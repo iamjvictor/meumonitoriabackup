@@ -121,3 +121,47 @@ test('documento: DocumentWorkerService com fence Prisma libera o token ao termin
   assert.equal(await fence.release(id, 'T1'), true);
   assert.equal(await fence.acquire(randomUUID(), 'T2'), false); // inexistente
 });
+
+test('documento: dono antigo não altera etapa nem grava falha final após novo claim (achados QA reteste2)', { skip }, async () => {
+  const { startDocumentProcessingJob, updateDocumentProcessingStage } = await import('../../../repositories/document-processing-job.repository.js');
+  const { markDocumentFailed } = await import('../../../repositories/document-worker.repository.js');
+  const { acquireEntityFence, runWithEntityFence, FenceLostError } = await import('../domain-fence.js');
+  const { prisma } = await import('../../../lib/prisma.js');
+  const id = randomUUID();
+  await seed(`INSERT INTO monitor_documents (id, teacher_id, monitor_id, subject_id, tag, original_name, storage_path, mime_type, size_bytes, status, updated_at)
+    VALUES ($1, $2, $3, $4, 'KNOWLEDGE_BASE', 'x.pdf', 'p/x.pdf', 'application/pdf', 10, 'PROCESSING', now())`, [id, randomUUID(), randomUUID(), randomUUID()]);
+  await acquireEntityFence(prisma, 'monitor_documents', id, 'A');
+  await runWithEntityFence('monitor_documents', id, 'A', () => startDocumentProcessingJob(id, 'EXTRACT_TEXT'));
+  await acquireEntityFence(prisma, 'monitor_documents', id, 'B');
+  await assert.rejects(runWithEntityFence('monitor_documents', id, 'A', () => updateDocumentProcessingStage(id, 'EXTRACT_TEXT', 'STAGE_A', 'req-a', 1000)), (e) => e instanceof FenceLostError);
+  await assert.rejects(runWithEntityFence('monitor_documents', id, 'A', () => startDocumentProcessingJob(id, 'EXTRACT_TEXT')), (e) => e instanceof FenceLostError);
+  await assert.rejects(runWithEntityFence('monitor_documents', id, 'A', () => markDocumentFailed(id, 'falha do dono antigo')), (e) => e instanceof FenceLostError);
+  await runWithEntityFence('monitor_documents', id, 'B', () => updateDocumentProcessingStage(id, 'EXTRACT_TEXT', 'STAGE_B', 'req-b', 1000));
+  const job = await one<{ input_snapshot: { currentStage: string }; attempts: number }>('SELECT input_snapshot, attempts FROM document_processing_jobs WHERE document_id = $1', [id]);
+  assert.equal(job.input_snapshot.currentStage, 'STAGE_B');
+  assert.equal(job.attempts, 1);
+  assert.equal((await one<{ status: string }>('SELECT status FROM monitor_documents WHERE id = $1', [id])).status, 'PROCESSING');
+});
+
+test('documento: prova de vida do dono impede o reconciliador mesmo com documento e etapas antigos', { skip }, async () => {
+  const { DocumentWorkerService, createPrismaDocumentEntityFence } = await import('../../../worker/services/document-worker.service.js');
+  const { reconcileStaleDocuments } = await import('../document-reconciler.js');
+  const { prisma } = await import('../../../lib/prisma.js');
+  const id = randomUUID();
+  await seed(`INSERT INTO monitor_documents (id, teacher_id, monitor_id, subject_id, tag, original_name, storage_path, mime_type, size_bytes, status, updated_at)
+    VALUES ($1, $2, $3, $4, 'KNOWLEDGE_BASE', 'x.pdf', 'p/x.pdf', 'application/pdf', 10, 'PROCESSING', now() - interval '10 hours')`, [id, randomUUID(), randomUUID(), randomUUID()]);
+  const fence = { ...createPrismaDocumentEntityFence(prisma), renewIntervalMs: 50 };
+  const service = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: fence });
+  let reconciled: string[] = ['não executado'];
+  // Substitui só o corpo do processamento: execução longa, sem tocar o documento; durante ela o reconciliador roda.
+  (service as unknown as { processUnfenced: () => Promise<unknown> }).processUnfenced = async () => {
+    await seed(`UPDATE monitor_documents SET processing_token_at = now() - interval '10 hours' WHERE id = $1`, [id]); // simula token antigo
+    await new Promise((r) => setTimeout(r, 300)); // heartbeat de 50 ms renova processing_token_at
+    reconciled = (await reconcileStaleDocuments(prisma, { staleMs: 180 * 60_000, documentIds: [id] })).documents;
+    return { ok: true };
+  };
+  await service.process(id, { attempt: 1, fenceToken: 'VIVO' });
+  assert.deepEqual(reconciled, []);
+  const row = await one<{ status: string; processing_token: string | null }>('SELECT status, processing_token FROM monitor_documents WHERE id = $1', [id]);
+  assert.deepEqual(row, { status: 'PROCESSING', processing_token: null }); // liberado ao terminar, não reconciliado
+});
