@@ -8,12 +8,11 @@ import { DocumentWorkerService } from './worker/services/document-worker.service
 import { startDailyChallengeScheduler } from './modules/daily_challgens/services/daily-challenge-scheduler.service.js';
 import { WEEKLY_SIMULATION_QUEUE_NAME, type WeeklySimulationJob } from './queues/weekly-simulation.queue.js';
 import { WeeklySimulationWorkerService } from './modules/weekly-simulations/services/weekly-simulation-worker.service.js';
-import { PAYMENT_WEBHOOK_QUEUE_NAME, paymentWebhookQueueConnection, type PaymentWebhookJob } from './modules/payments/jobs/payment-webhook.queue.js';
+import { PAYMENT_WEBHOOK_QUEUE_NAME, getPaymentWebhookQueueConnection, type PaymentWebhookJob } from './modules/payments/jobs/payment-webhook.queue.js';
+import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from './modules/payments/jobs/payment-webhook.processor.js';
 import { PrismaPaymentWebhookRepository } from './modules/payments/infrastructure/persistence/prisma-webhook.repository.js';
-import { ProcessPaymentWebhookUseCase } from './modules/payments/application/commands/process-webhook.use-case.js';
 import { PaymentWebhookRecoveryJob } from './modules/payments/jobs/payment-recovery.job.js';
 import { PaymentAccountRepository } from './modules/payments/infrastructure/persistence/payment-account.repository.js';
-import { PaymentEventRepository } from './modules/payments/infrastructure/persistence/payment-event.repository.js';
 import { startWorkerHeartbeat } from './health/worker-health.js';
 import { loadQuestionGenerationEnumState } from './worker/services/worker-database-bootstrap.js';
 import { createQueueWorkerOptions } from './worker/worker-options.js';
@@ -24,12 +23,10 @@ import { claimDocumentProcessingStallEvent, listProcessingJobsForStageWatchdog }
 import { DocumentProcessingStageWatchdog } from './worker/services/document-processing-stage-watchdog.service.js';
 import { createPaymentAccountModule } from './modules/payments/payments-account.module.js';
 import { ChatImageCleanupService } from './modules/chat/services/chat-image-cleanup.service.js';
-import { RedisEntitlementCache } from './modules/access/infrastructure/redis-entitlement-cache.js';
 import { EmailOutboxCipher } from './modules/email/outbox-crypto.js';
 import { EmailOutboxRepository } from './modules/email/outbox.repository.js';
 import { EmailOutboxProcessor, PrismaEmailOutboxStore } from './modules/email/outbox.processor.js';
 import { ResendEmailProvider } from './modules/email/resend-email.provider.js';
-import { SponsoredSeatEmailIntents } from './modules/payments/infrastructure/persistence/sponsored-seat-email-intents.js';
 
 const questionGenerationEnumState = await loadQuestionGenerationEnumState(() => prisma.$queryRaw<Array<{ hasCorrection: boolean; hasNormalization: boolean }>>`
   SELECT EXISTS (
@@ -81,24 +78,8 @@ const paymentAccountRepository = new PaymentAccountRepository();
 const emailOutboxCipher = env.EMAIL_ENABLED ? new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!) : null;
 const emailEnvironment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
 const emailOutboxRepository = emailOutboxCipher ? new EmailOutboxRepository(emailOutboxCipher, undefined, emailEnvironment) : null;
-const sponsoredSeatEmailIntents = emailOutboxRepository && env.EMAIL_FROM && env.PUBLIC_FRONT_URL
-  ? new SponsoredSeatEmailIntents(emailOutboxRepository, { from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL, environment: env.ASAAS_ENV.toUpperCase() })
-  : undefined;
-const paymentEventRepository = new PaymentEventRepository(sponsoredSeatEmailIntents);
-const paymentEntitlementCache = new RedisEntitlementCache(redisConnection, env.ASAAS_ENV);
-const processPaymentWebhookWithAccounts = new ProcessPaymentWebhookUseCase(
-  paymentWebhookRepository,
-  paymentAccountRepository,
-  paymentEventRepository,
-  async (studentId, reason) => {
-    await paymentEntitlementCache.invalidateOrThrow(studentId);
-    console.log('Snapshot de acesso invalidado após webhook', {
-      event: 'access.snapshot_invalidated',
-      studentId,
-      reason,
-    });
-  },
-);
+const processPaymentWebhookWithAccounts = createPaymentWebhookProcessor(redisConnection, paymentWebhookRepository).useCase;
+const handlePaymentWebhookTask = createPaymentWebhookTaskHandler(processPaymentWebhookWithAccounts);
 const paymentAccountWebhookSyncRecovery = createPaymentAccountModule().syncAccountWebhook;
 const recoverPaymentAccountWebhooks = () => {
   void paymentAccountRepository.markStaleSubaccountCreations().catch((error) => {
@@ -171,8 +152,8 @@ const weeklySimulationWorker = new Worker<WeeklySimulationJob>(
 
 const paymentWebhookWorker = new Worker<PaymentWebhookJob>(
   PAYMENT_WEBHOOK_QUEUE_NAME,
-  async (job) => processPaymentWebhookWithAccounts.execute(job.data.eventId),
-  createQueueWorkerOptions(paymentWebhookQueueConnection, 4, 'paymentWebhook'),
+  async (job) => handlePaymentWebhookTask(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts }),
+  createQueueWorkerOptions(getPaymentWebhookQueueConnection(), 4, 'paymentWebhook'),
 );
 
 const questionBankMaterializationWorker = new Worker<QuestionBankMaterializationJob>(

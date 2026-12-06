@@ -24,6 +24,8 @@ export type EnqueueOptions = {
   /** Chave estável de deduplicação (R6/R7). Vira jobId no BullMQ e nome da tarefa no Cloud Tasks. */
   idempotencyKey: string;
   delaySeconds?: number;
+  /** Só driver bullmq: sobrescreve jobOptions registrados (ex.: attempts/backoff do reprocessamento). Ignorado no Cloud Tasks. */
+  bullmqJobOptions?: { attempts?: number; backoff?: { type: 'exponential' | 'fixed'; delay: number } };
 };
 
 export interface TaskQueue {
@@ -72,3 +74,8 @@ export class PermanentTaskError extends Error {
 export type TaskContext = { attempt: number; maxAttempts?: number; taskName?: string };
 export type TaskHandler<Q extends QueueName> = (payload: TaskPayloads[Q], context: TaskContext) => Promise<unknown>;
 export type TaskHandlers = { [Q in QueueName]?: TaskHandler<Q> };
+
+/** jobId válido no BullMQ (não aceita ':'): troca ':' por '_'. */
+export function bullmqJobId(idempotencyKey: string): string {
+  return idempotencyKey.replace(/:/g, '_');
+}
