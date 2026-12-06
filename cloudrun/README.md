@@ -44,3 +44,19 @@ Este documento não autoriza alteração de ambiente de produção, criação de
 ## Reconciliador de documentos
 
 `POST /internal/tasks/reconcile-documents` (mesma autenticação OIDC das filas) marca como `FAILED`, com mensagem legível para o professor, documentos em `QUEUED`/`PROCESSING` sem atividade (documento, token de processamento ou etapas) por `DOCUMENT_RECONCILE_STALE_MINUTES` (padrão 180; mínimo validado a partir da política de tentativas). É idempotente e pode ser chamado por um Cloud Scheduler a cada 15 min; o Scheduler **não** é criado por este repositório.
+
+## Rotinas agendadas
+
+Cada `SCHEDULED_<ROTINA>_MODE` aceita `worker` ou `http` e assume `worker` quando omitida. Altere uma rotina por vez: em `worker`, a rotina segue iniciando no processo do worker; em `http`, o timer local é desativado para que Cloud Scheduler possa chamar a rota autenticada. Para rollback, retorne a variável daquela rotina a `worker`.
+
+| Rota | Cron sugerido | Fuso |
+| --- | --- | --- |
+| `POST /internal/scheduled/email-outbox` | `* * * * *` (1 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/payment-webhooks-recovery` | `*/2 * * * *` (2 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/payment-account-webhooks-sync` | `*/5 * * * *` (5 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/question-bank-recovery` | `*/2 * * * *` (2 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/chat-images-cleanup` | `0 * * * *` (1 h) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/daily-challenge` | `0 0 * * *` (conforme regra diária atual) | `America/Sao_Paulo` |
+| `POST /internal/tasks/reconcile-documents` | `*/15 * * * *` (15 min) | `America/Sao_Paulo` |
+
+Configure `SCHEDULED_EMAIL_OUTBOX_MODE`, `SCHEDULED_PAYMENT_WEBHOOKS_RECOVERY_MODE`, `SCHEDULED_PAYMENT_ACCOUNT_WEBHOOKS_SYNC_MODE`, `SCHEDULED_QUESTION_BANK_RECOVERY_MODE`, `SCHEDULED_CHAT_IMAGES_CLEANUP_MODE` e `SCHEDULED_DAILY_CHALLENGE_MODE`. `provision-scheduler.sh` imprime os comandos de criação/atualização por padrão; `--apply` é explícito e não deve ser usado fora do fluxo operacional autorizado. O audience OIDC de cada job é a URL completa da rota.
