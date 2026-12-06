@@ -37,7 +37,8 @@ test('reconciliador: presos viram FAILED com mensagem; ativos e concluídos não
   const recent = await doc('QUEUED', { ageMin: 10 });
   const ready = await doc('READY', { ageMin: 999 });
 
-  const first = await reconcileStaleDocuments(prisma, { staleMs: STALE, limit: 1000 });
+  const scope = [abortedLastAttempt, exhaustedQueued, parserDied, activeOwner, activeJob, recent, ready];
+  const first = await reconcileStaleDocuments(prisma, { staleMs: STALE, documentIds: scope });
   for (const id of [abortedLastAttempt, exhaustedQueued, parserDied]) {
     assert.ok(first.documents.includes(id));
     assert.deepEqual(await statusOf(id), { status: 'FAILED', error_message: RECONCILED_DOCUMENT_ERROR, processing_token: null });
@@ -49,16 +50,16 @@ test('reconciliador: presos viram FAILED com mensagem; ativos e concluídos não
   const jobs = await sql<{ status: string }>('SELECT status FROM document_processing_jobs WHERE document_id = ANY($1::uuid[])', [[abortedLastAttempt, parserDied]]);
   assert.deepEqual(jobs.map((j) => j.status), ['FAILED', 'FAILED']);
 
-  const second = await reconcileStaleDocuments(prisma, { staleMs: STALE, limit: 1000 });
-  for (const id of [abortedLastAttempt, exhaustedQueued, parserDied]) assert.ok(!second.documents.includes(id));
+  const second = await reconcileStaleDocuments(prisma, { staleMs: STALE, documentIds: scope });
+  assert.deepEqual(second.documents, []);
 });
 
 test('reconciliador: execuções concorrentes não duplicam (SKIP LOCKED + condição de status)', { skip }, async () => {
   const { reconcileStaleDocuments } = await import('../document-reconciler.js');
   const { prisma } = await import('../../../lib/prisma.js');
-  const ids = await Promise.all([1, 2, 3].map(() => doc('QUEUED', { ageMin: 500 })));
-  const [a, b] = await Promise.all([reconcileStaleDocuments(prisma, { staleMs: 180 * 60_000, limit: 1000 }), reconcileStaleDocuments(prisma, { staleMs: 180 * 60_000, limit: 1000 })]);
-  const mine = [...a.documents, ...b.documents].filter((id) => ids.includes(id));
+  const ids: string[] = await Promise.all([1, 2, 3].map(() => doc('QUEUED', { ageMin: 500 })));
+  const [a, b] = await Promise.all([reconcileStaleDocuments(prisma, { staleMs: 180 * 60_000, documentIds: ids }), reconcileStaleDocuments(prisma, { staleMs: 180 * 60_000, documentIds: ids })]);
+  const mine = [...a.documents, ...b.documents].filter((id: string) => ids.includes(id));
   assert.equal(mine.length, 3);
   assert.equal(new Set(mine).size, 3);
 });
@@ -81,8 +82,11 @@ test('rota /internal/tasks/reconcile-documents: auth OIDC e resposta', { skip },
 });
 
 test('documentStaleMsFromEnv: padrão 180 min e validação', async () => {
-  const { documentStaleMsFromEnv } = await import('../document-reconciler.js');
+  const { documentStaleMsFromEnv, minimumDocumentStaleMinutes, DEFAULT_DOCUMENT_STALE_MINUTES } = await import('../document-reconciler.js');
+  // Paridade com a política única de tentativas: o padrão nunca pode ser menor que a janela total de retentativa.
+  assert.ok(DEFAULT_DOCUMENT_STALE_MINUTES >= minimumDocumentStaleMinutes(), `padrão ${DEFAULT_DOCUMENT_STALE_MINUTES} < piso ${minimumDocumentStaleMinutes()}`);
   assert.equal(documentStaleMsFromEnv({}), 180 * 60_000);
   assert.equal(documentStaleMsFromEnv({ DOCUMENT_RECONCILE_STALE_MINUTES: '240' }), 240 * 60_000);
   assert.throws(() => documentStaleMsFromEnv({ DOCUMENT_RECONCILE_STALE_MINUTES: '5' }));
+  assert.throws(() => documentStaleMsFromEnv({ DOCUMENT_RECONCILE_STALE_MINUTES: String(minimumDocumentStaleMinutes() - 1) }));
 });

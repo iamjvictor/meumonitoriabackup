@@ -40,3 +40,7 @@ Os quatro drivers usam `bullmq` por padrão. Configure cada fila separadamente p
 5. Não remova filas ou permissões durante a janela de rollback. Faça a limpeza apenas em mudança operacional aprovada, após confirmar que nenhuma API ainda as usa.
 
 Este documento não autoriza alteração de ambiente de produção, criação de filas/IAM, deploy ou mudança em serviços externos.
+
+## Reconciliador de documentos
+
+`POST /internal/tasks/reconcile-documents` (mesma autenticação OIDC das filas) marca como `FAILED`, com mensagem legível para o professor, documentos em `QUEUED`/`PROCESSING` sem atividade (documento, token de processamento ou etapas) por `DOCUMENT_RECONCILE_STALE_MINUTES` (padrão 180; mínimo validado a partir da política de tentativas). É idempotente e pode ser chamado por um Cloud Scheduler a cada 15 min; o Scheduler **não** é criado por este repositório.

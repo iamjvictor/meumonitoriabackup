@@ -11,6 +11,7 @@
  * UPDATE ... WHERE status IN (...) AND <inativo> RETURNING, então executar 2x tem efeito único.
  */
 import type { PrismaClient } from '@prisma/client';
+import { retryWindowSeconds, TASK_QUEUE_RETRY_POLICY } from './task-queue.js';
 
 export const RECONCILED_DOCUMENT_ERROR = 'O processamento deste material não foi concluído a tempo. Envie o arquivo novamente ou tente reprocessar.';
 export const RECONCILED_JOB_ERROR = 'RECONCILED_STALE_PROCESSING';
@@ -21,9 +22,17 @@ export const RECONCILED_JOB_ERROR = 'RECONCILED_STALE_PROCESSING';
  */
 export const DEFAULT_DOCUMENT_STALE_MINUTES = 180;
 
+/** Piso: janela de retentativa da fila (política única) + cada tentativa podendo durar o prazo máximo de despacho do Cloud Tasks (30 min). */
+export function minimumDocumentStaleMinutes(): number {
+  const attempts = TASK_QUEUE_RETRY_POLICY['monitor-documents'].maxAttempts;
+  return Math.ceil((retryWindowSeconds('monitor-documents') + attempts * CLOUD_TASKS_MAX_DISPATCH_DEADLINE_SECONDS) / 60);
+}
+export const CLOUD_TASKS_MAX_DISPATCH_DEADLINE_SECONDS = 30 * 60;
+
 export function documentStaleMsFromEnv(source: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(source.DOCUMENT_RECONCILE_STALE_MINUTES ?? DEFAULT_DOCUMENT_STALE_MINUTES);
-  if (!Number.isFinite(raw) || raw < 30) throw new Error('DOCUMENT_RECONCILE_STALE_MINUTES deve ser um número >= 30');
+  const floor = minimumDocumentStaleMinutes();
+  if (!Number.isFinite(raw) || raw < floor) throw new Error(`DOCUMENT_RECONCILE_STALE_MINUTES deve ser um número >= ${floor}`);
   return Math.round(raw * 60_000);
 }
 
@@ -31,7 +40,7 @@ export type ReconcileResult = { documents: string[]; jobs: number };
 
 type Db = Pick<PrismaClient, '$transaction'> & { $queryRawUnsafe: PrismaClient['$queryRawUnsafe'] };
 
-export async function reconcileStaleDocuments(db: Db, options: { staleMs: number; limit?: number }): Promise<ReconcileResult> {
+export async function reconcileStaleDocuments(db: Db, options: { staleMs: number; limit?: number; /** Restringe a estes documentos (operação pontual/testes). */ documentIds?: string[] }): Promise<ReconcileResult> {
   const staleSeconds = Math.max(1, Math.round(options.staleMs / 1000));
   const limit = Math.max(1, Math.min(options.limit ?? 200, 1000));
   return db.$transaction(async (tx) => {
@@ -41,6 +50,7 @@ export async function reconcileStaleDocuments(db: Db, options: { staleMs: number
         SELECT d.id
         FROM monitor_documents d
         WHERE d.status::text IN ('QUEUED', 'PROCESSING')
+          AND ($4::text[] IS NULL OR d.id::text = ANY($4::text[]))
           AND d.updated_at < now() - make_interval(secs => $1::double precision)
           AND (d.processing_token_at IS NULL OR d.processing_token_at < now() - make_interval(secs => $1::double precision))
           AND NOT EXISTS (
@@ -55,7 +65,7 @@ export async function reconcileStaleDocuments(db: Db, options: { staleMs: number
       SET status = 'FAILED', error_message = $3, processing_token = NULL, processing_token_at = NULL, updated_at = now()
       FROM candidates c
       WHERE d.id = c.id AND d.status::text IN ('QUEUED', 'PROCESSING')
-      RETURNING d.id::text AS id`, staleSeconds, limit, RECONCILED_DOCUMENT_ERROR);
+      RETURNING d.id::text AS id`, staleSeconds, limit, RECONCILED_DOCUMENT_ERROR, options.documentIds ?? null);
     let jobs = 0;
     if (documents.length > 0) {
       const rows = await txRaw.$queryRawUnsafe<{ id: string }[]>(`

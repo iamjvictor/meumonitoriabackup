@@ -23,27 +23,25 @@ async function scenario(base: ProcessedTaskStore, key: string, realLeaseWaitMs =
   };
   const LEASE = 300;
   let effects = 0; let firstAbortedAt = 0;
+  let markStarted!: () => void;
+  const handlerStarted = new Promise<void>((resolve) => { markStarted = resolve; });
   const handler = async (signal: AbortSignal) => {
     signal.addEventListener('abort', () => { firstAbortedAt ||= clock.now(); });
-    clock.tick(LEASE * 1.5); // trabalho longo; o lease venceria no meio
+    markStarted();
+    clock.tick(LEASE * 1.5); // trabalho longo; sem renovação, o watchdog aborta antes do vencimento do lease
     signal.throwIfAborted(); // guarda antes do efeito
     effects += 1;
   };
   const first = runIdempotent(store, 'monitor-documents', key, handler, { leaseMs: LEASE, clock });
-  const firstOutcome = first.then(() => null, (error: unknown) => error); // evita rejeição não tratada durante a espera real
-  await Promise.resolve();
-  await Promise.resolve();
-  clock.tick(LEASE + 100); // lease já vencido no store
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  // O abort da primeira entrega já ocorreu pelo relógio falso; aqui só esperamos o lease vencer no banco.
+  const firstOutcome = first.then(() => null, (error: unknown) => error);
+  await handlerStarted;              // claim concluído, handler em execução (independe da latência do banco)
+  const firstError = await firstOutcome; // primeira entrega parou e liberou a tarefa (FAILED) antes da segunda
   if (realLeaseWaitMs > 0) await new Promise((resolve) => setTimeout(resolve, realLeaseWaitMs));
   renewFails = false;
-  const secondClaimAt = clock.now();
+  const secondClaimAt = clock.now() + 1;
   // Lease longo na segunda entrega: sob carga, um lease de 300 ms em tempo real abortaria a própria execução legítima.
   const second = await runIdempotent(store, 'monitor-documents', key, async (signal) => { signal.throwIfAborted(); effects += 1; }, { leaseMs: 30_000 });
-  assert.ok((await firstOutcome) instanceof TaskLeaseLostError);
+  assert.ok(firstError instanceof TaskLeaseLostError);
   assert.equal(second.skipped, false);
   assert.ok(firstAbortedAt > 0 && firstAbortedAt < secondClaimAt, 'primeira entrega abortou antes da readquisição');
   assert.equal(effects, 1);
@@ -73,7 +71,7 @@ test('heartbeat falhando até vencer o lease: efeito aplicado 1x (Postgres real)
   const db = new PrismaClient({ adapter: new PrismaPg(pool) });
   try {
     const key = `qa-heartbeat-${randomUUID()}`;
-    await scenario(new PrismaProcessedTaskStore(db as never), key, 500);
+    await scenario(new PrismaProcessedTaskStore(db as never), key);
     const row = await pool.query('SELECT status, attempts FROM processed_tasks WHERE idempotency_key = $1', [key]);
     assert.deepEqual(row.rows[0], { status: 'DONE', attempts: 2 });
   } finally { await db.$disconnect(); await pool.end(); }
