@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { createDocumentHandler, createQuestionBankHandler, createWeeklySimulationHandler } from './core/tasks/handlers/handlers.js';
 import { Redis } from 'ioredis';
 import { env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
@@ -135,18 +136,19 @@ const recoverEmailOutbox = async () => {
 const emailOutboxTimer = emailOutboxProcessor ? setInterval(() => { void recoverEmailOutbox(); }, 5_000) : null;
 void recoverEmailOutbox();
 
+const documentHandler = createDocumentHandler(workerService, markDocumentFailed);
+const weeklySimulationHandler = createWeeklySimulationHandler(weeklySimulationWorkerService);
+const questionBankHandler = createQuestionBankHandler(questionBankMaterializationWorkerService);
+
 const worker = new Worker<DocumentJob>(
   DOCUMENT_QUEUE_NAME,
-  async (job) => workerService.process(job.data.documentId, {
-    jobId: job.id,
-    attempt: job.attemptsMade + 1,
-  }),
+  async (job) => documentHandler(job.data, { taskName: job.id, attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 1 }),
   createQueueWorkerOptions(redisConnection, 2, 'documents'),
 );
 
 const weeklySimulationWorker = new Worker<WeeklySimulationJob>(
   WEEKLY_SIMULATION_QUEUE_NAME,
-  async (job) => weeklySimulationWorkerService.process(job.data.simulationId),
+  async (job) => weeklySimulationHandler(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 1, taskName: job.id }),
   createQueueWorkerOptions(redisConnection, 2, 'weeklySimulation'),
 );
 
@@ -158,11 +160,7 @@ const paymentWebhookWorker = new Worker<PaymentWebhookJob>(
 
 const questionBankMaterializationWorker = new Worker<QuestionBankMaterializationJob>(
   QUESTION_BANK_MATERIALIZATION_QUEUE_NAME,
-  async (job) => questionBankMaterializationWorkerService.process(
-    job.data.runId,
-    job.attemptsMade + 1,
-    job.opts.attempts ?? 3,
-  ),
+  async (job) => questionBankHandler(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 3, taskName: job.id }),
   createQueueWorkerOptions(questionBankMaterializationQueueConnection, 2, 'questionBankMaterialization'),
 );
 
@@ -194,9 +192,6 @@ worker.on('failed', (job, error) => {
     error,
   });
 
-  if (job && job.attemptsMade >= (job.opts.attempts || 1)) {
-    void markDocumentFailed(job.data.documentId, error.message);
-  }
 });
 
 worker.on('error', (error) => {

@@ -1,3 +1,6 @@
+import '../core/tasks/register-queues.js';
+import { getTaskQueue } from '../core/tasks/index.js';
+import { enqueueQuestionBank } from '../core/tasks/producer.js';
 import type { AddMonitorSubjectsInput, CreateMonitorInput } from '../models/monitor.model.js';
 import { normalizeQuestionBankSelection } from '../modules/question-bank/services/question-bank-selection.service.js';
 import { QuestionBankMaterializationService } from '../modules/question-bank/services/question-bank-materialization.service.js';
@@ -6,10 +9,7 @@ import type { PublicTeacherProfileCache } from '../cache/public-teacher-profile.
 
 export type QuestionBankMaterializationEnqueuer = { enqueue(runId: string, generation?: number): Promise<unknown> };
 const defaultMaterializationEnqueuer: QuestionBankMaterializationEnqueuer = {
-  async enqueue(runId) {
-    const { enqueueQuestionBankMaterialization } = await import('../queues/question-bank-materialization.queue.js');
-    return enqueueQuestionBankMaterialization(runId);
-  },
+  async enqueue(runId, generation) { return enqueueQuestionBank(getTaskQueue(), runId, generation); },
 };
 
 export class MonitorService {

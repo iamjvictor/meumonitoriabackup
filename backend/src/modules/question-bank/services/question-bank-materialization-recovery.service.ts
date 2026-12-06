@@ -1,3 +1,6 @@
+import '../../../core/tasks/register-queues.js';
+import { getTaskQueue } from '../../../core/tasks/index.js';
+import { enqueueQuestionBank } from '../../../core/tasks/producer.js';
 import { MonitorRepository } from '../../../repositories/monitor.repository.js';
 
 type RecoverableRun = { id: string; attempts: number };
@@ -9,8 +12,7 @@ export class QuestionBankMaterializationRecoveryService {
     private readonly repository: RecoveryRepository = new MonitorRepository(),
     private readonly enqueuer: Enqueuer = {
       async enqueue(runId, generation) {
-        const { enqueueQuestionBankMaterialization } = await import('../../../queues/question-bank-materialization.queue.js');
-        return enqueueQuestionBankMaterialization(runId, generation);
+        return enqueueQuestionBank(getTaskQueue(), runId, generation);
       },
     },
   ) {}

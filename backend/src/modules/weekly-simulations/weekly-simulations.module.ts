@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import type { StudentAccessRepository } from '../student-access/student-access.service.js';
 import { PrismaStudentAccessRepository } from '../student-access/student-access.repository.js';
 import { createStudentAccessService } from '../student-access/student-access.service.js';
-import { weeklySimulationQueue } from '../../queues/weekly-simulation.queue.js';
+import '../../core/tasks/register-queues.js';
+import { getTaskQueue } from '../../core/tasks/index.js';
+import { enqueueWeeklySimulation } from '../../core/tasks/producer.js';
 import { WeeklySimulationController } from './controllers/weekly-simulation.controller.js';
 import { weeklySimulationRoutes } from './routes/weekly-simulation.routes.js';
 import { WeeklySimulationRepository } from './repositories/weekly-simulation.repository.js';
@@ -17,8 +19,8 @@ export async function registerWeeklySimulationModule(app: FastifyInstance, acces
     const jobId = `weekly-simulation-${simulationId}`;
     console.info('[weekly-simulation]', { event: 'weekly_simulation.queue_publish_started', simulationId, jobId });
     try {
-      const job = await weeklySimulationQueue.add('generate-weekly-simulation', { simulationId }, { jobId });
-      console.info('[weekly-simulation]', { event: 'weekly_simulation.queue_publish_succeeded', simulationId, jobId: job.id, queue: 'monitor-weekly-simulations' });
+      await enqueueWeeklySimulation(getTaskQueue(), simulationId);
+      console.info('[weekly-simulation]', { event: 'weekly_simulation.queue_publish_succeeded', simulationId, jobId, queue: 'monitor-weekly-simulations' });
     } catch (error) {
       console.error('[weekly-simulation]', { event: 'weekly_simulation.queue_publish_failed', simulationId, jobId, errorCode: error instanceof Error ? error.message : 'UNKNOWN_ERROR' });
       throw error;

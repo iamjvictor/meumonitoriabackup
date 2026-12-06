@@ -1,5 +1,7 @@
 import type { UploadDocumentInput } from '../models/document.model.js';
-import { documentQueue } from '../queues/document.queue.js';
+import '../core/tasks/register-queues.js';
+import { getTaskQueue } from '../core/tasks/index.js';
+import { enqueueDocument } from '../core/tasks/producer.js';
 import { DocumentRepository } from '../repositories/document.repository.js';
 import { findDocumentProcessingStatus } from '../repositories/document-processing-job.repository.js';
 
@@ -16,7 +18,7 @@ export class DocumentService {
     if (document.kind === 'SCOPE_NOT_FOUND') return document;
 
     try {
-      await documentQueue.add('process-document', { documentId: document.document.id }, { jobId: document.document.id });
+      await enqueueDocument(getTaskQueue(), document.document.id);
     } catch (error) {
       throw new DocumentQueueError(error instanceof Error ? error.message : 'Falha ao publicar job no Redis.');
     }
@@ -37,12 +39,9 @@ export class DocumentService {
     const document = await this.repository.prepareForReprocessing(userId, monitorId, documentId);
     if (!document) return null;
 
-    const jobId = `reprocess-${document.id}-${Date.now()}`;
-    await documentQueue.add('process-document', { documentId: document.id }, {
-      jobId,
-      attempts: 2,
-      backoff: { type: 'exponential', delay: 1000 },
-    });
+    const generation = `reprocess-${Date.now()}`;
+    const jobId = `${document.id}:process:${generation}`;
+    await enqueueDocument(getTaskQueue(), document.id, generation);
     return { ...document, jobId };
   }
 }
