@@ -70,7 +70,7 @@ test('banco de questões: abort entre leitura e escrita (cenário QA) → upsert
   const service = new QuestionBankMaterializationService({
     findItems: async () => [{ id: 'item-1' }] as never,
     findBySourceKey: async () => { await monitorRepo.claimQuestionBankMaterialization(runId, 'B'); return null; },
-    upsertQuestion: async (_data, fence) => {
+    upsertQuestion: async (_data: unknown, fence?: { runId: string; token: string }) => {
       const { assertEntityFence } = await import('../domain-fence.js');
       const { prisma } = await import('../../../lib/prisma.js');
       await prisma.$transaction(async (tx) => { await assertEntityFence(tx, 'question_bank_materialization_runs', fence!.runId, fence!.token); upserts += 1; });
