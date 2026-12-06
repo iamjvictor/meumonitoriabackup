@@ -10,9 +10,10 @@ export function createDocumentHandler(service: { process(id: string, context: { 
   return async (payload, context) => {
     const id = requiredId(payload, 'documentId');
     try {
+      context.signal?.throwIfAborted();
       return await service.process(id, { jobId: context.taskName, attempt: context.attempt });
     } catch (error) {
-      if (context.maxAttempts !== undefined && context.attempt >= context.maxAttempts) {
+      if (!context.signal?.aborted && context.maxAttempts !== undefined && context.attempt >= context.maxAttempts) {
         await markFailed(id, error instanceof Error ? error.message : String(error));
       }
       throw error;
@@ -21,9 +22,9 @@ export function createDocumentHandler(service: { process(id: string, context: { 
 }
 
 export function createQuestionBankHandler(service: { process(id: string, attempt: number, maxAttempts: number): Promise<unknown> }): TaskHandler<'monitor-question-bank-materialization'> {
-  return async (payload, context) => service.process(requiredId(payload, 'runId'), context.attempt, context.maxAttempts ?? 3);
+  return async (payload, context) => { const id = requiredId(payload, 'runId'); context.signal?.throwIfAborted(); return service.process(id, context.attempt, context.maxAttempts ?? 3); };
 }
 
 export function createWeeklySimulationHandler(service: { process(id: string): Promise<unknown> }): TaskHandler<'monitor-weekly-simulations'> {
-  return async (payload) => service.process(requiredId(payload, 'simulationId'));
+  return async (payload, context) => { const id = requiredId(payload, 'simulationId'); context.signal?.throwIfAborted(); return service.process(id); };
 }

@@ -68,7 +68,7 @@ export async function internalTaskRoutes(app: FastifyInstance, options: Internal
       if (domainIdempotent.has(queue)) {
         await handler(request.body as never, context);
       } else {
-        const outcome = await runIdempotent(options.store, queue, taskName, () => handler(request.body as never, context), { isPermanent: (e) => e instanceof PermanentTaskError });
+        const outcome = await runIdempotent(options.store, queue, taskName, (signal) => handler(request.body as never, { ...context, signal }), { isPermanent: (e) => e instanceof PermanentTaskError });
         if (outcome.skipped) {
           request.log.info({ ...log, event: 'tasks.internal_duplicate_skipped' }, 'Entrega duplicada ignorada');
           return reply.code(200).send({ status: 'duplicate' });

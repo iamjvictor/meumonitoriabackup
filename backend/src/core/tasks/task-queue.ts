@@ -71,7 +71,11 @@ export class PermanentTaskError extends Error {
   }
 }
 
-export type TaskContext = { attempt: number; maxAttempts?: number; taskName?: string };
+/**
+ * signal: abortado quando o lease da entrega deixa de estar garantido (renovação falhou/perdida).
+ * Handlers devem chamar signal.throwIfAborted() imediatamente antes de cada efeito e repassar o signal quando possível.
+ */
+export type TaskContext = { attempt: number; maxAttempts?: number; taskName?: string; signal?: AbortSignal };
 export type TaskHandler<Q extends QueueName> = (payload: TaskPayloads[Q], context: TaskContext) => Promise<unknown>;
 export type TaskHandlers = { [Q in QueueName]?: TaskHandler<Q> };
 

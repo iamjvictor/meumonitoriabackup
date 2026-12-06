@@ -87,28 +87,41 @@ export const DEFAULT_TASK_LEASE_MS = 40 * 60_000;
 /**
  * R6 — executa fn no máximo uma vez com sucesso por (queue, key).
  * Já concluída → { skipped: true }. Em andamento → TaskInProgressError (5xx/retentativa).
- * O lease é renovado a cada leaseMs/3 enquanto fn roda, então só vence se o processo morrer.
- * Se o lease for perdido mesmo assim, o resultado não é gravado e TaskLeaseLostError é lançado.
+ * Lease renovado a cada leaseMs/5. Se a renovação for recusada (outro dono) ou ficar sem sucesso por
+ * leaseMs * safetyRatio (padrão 0,5), o AbortSignal entregue a fn é abortado ANTES de o lease vencer no banco,
+ * de modo que uma segunda entrega só readquire a tarefa depois que a primeira já parou de aplicar efeitos.
+ * Execução abortada nunca grava DONE e lança TaskLeaseLostError (5xx → nova tentativa).
  */
-export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: () => Promise<T>, options: { leaseMs?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
+export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: (signal: AbortSignal) => Promise<T>, options: { leaseMs?: number; safetyRatio?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
   const leaseMs = options.leaseMs ?? DEFAULT_TASK_LEASE_MS;
+  const safeWindowMs = Math.max(1, Math.floor(leaseMs * (options.safetyRatio ?? 0.5)));
   const claim = await store.claim(queue, key, leaseMs);
   if (claim.status === 'done') return { skipped: true };
   if (claim.status === 'busy') throw new TaskInProgressError();
   const { owner } = claim;
-  let leaseLost = false;
+  const controller = new AbortController();
+  let lastRenewedAt = Date.now();
+  const abort = (reason: string) => { if (!controller.signal.aborted) controller.abort(new TaskLeaseLostError()); void reason; };
   const heartbeat = setInterval(() => {
-    void store.renew(queue, key, owner, leaseMs).then((ok) => { if (!ok) leaseLost = true; }).catch(() => undefined);
-  }, Math.max(1, Math.floor(leaseMs / 3)));
-  heartbeat.unref?.();
+    const startedAt = Date.now();
+    store.renew(queue, key, owner, leaseMs)
+      .then((ok) => { if (ok) lastRenewedAt = startedAt; else abort('lease_lost'); })
+      .catch(() => undefined);
+  }, Math.max(1, Math.floor(leaseMs / 5)));
+  const watchdog = setInterval(() => { if (Date.now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, Math.max(1, Math.floor(safeWindowMs / 4)));
+  const deadline = setTimeout(() => { if (Date.now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, safeWindowMs);
+  const stop = () => { clearInterval(heartbeat); clearInterval(watchdog); clearTimeout(deadline); };
   try {
-    const result = await fn();
-    clearInterval(heartbeat);
-    if (leaseLost || !(await store.complete(queue, key, owner, 'DONE'))) throw new TaskLeaseLostError();
+    const result = await fn(controller.signal);
+    stop();
+    if (controller.signal.aborted || !(await store.complete(queue, key, owner, 'DONE'))) throw new TaskLeaseLostError();
     return { skipped: false, result };
   } catch (error) {
-    clearInterval(heartbeat);
-    if (error instanceof TaskLeaseLostError) throw error;
+    stop();
+    if (error instanceof TaskLeaseLostError || controller.signal.aborted) {
+      await store.fail(queue, key, owner).catch(() => false);
+      throw error instanceof TaskLeaseLostError ? error : new TaskLeaseLostError();
+    }
     if (options.isPermanent?.(error)) await store.complete(queue, key, owner, 'DISCARDED');
     else await store.fail(queue, key, owner);
     throw error;
