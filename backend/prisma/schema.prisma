@@ -2825,3 +2825,17 @@ model ScheduledJobLease {
 
   @@map("scheduled_job_leases")
 }
+
+/// Memoriza a saída do LLM por unidade de geração (reentrega idempotente de questões/flashcards).
+model DocumentGenerationSnapshot {
+  stage       String
+  unitKey     String   @map("unit_key")
+  contentHash String   @map("content_hash")
+  documentId  String?  @map("document_id") @db.Uuid
+  payload     Json
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@id([stage, unitKey, contentHash])
+  @@index([documentId])
+  @@map("document_generation_snapshots")
+}

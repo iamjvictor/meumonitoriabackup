@@ -5,7 +5,9 @@ import {
   saveGeneratedFlashcards,
   type FlashcardPersistenceInput,
 } from '../../../repositories/flashcard.repository.js';
+import { createHash } from 'node:crypto';
 import { OpenRouterClient } from '../../client/openrouter.client.js';
+import { passthroughGenerationMemo, prismaGenerationMemo, type GenerationMemo } from '../../../repositories/document-generation-snapshot.repository.js';
 import { computeFlashcardFrontHash, isFlashcardEligible, validateFlashcardCandidate } from './flashcard-quality.service.js';
 import type { FlashcardCandidate, FlashcardDifficulty, FlashcardKind } from './flashcard.types.js';
 
@@ -75,12 +77,16 @@ export class FlashcardGenerationService {
   private readonly client: FlashcardGenerationClient;
   private readonly repository: FlashcardGenerationRepository;
   private readonly models: { primary: string; fallback: string | null };
+  private readonly memo: GenerationMemo;
 
   constructor(dependencies: {
     client?: FlashcardGenerationClient;
     repository?: FlashcardGenerationRepository;
     models?: { primary: string; fallback: string | null };
+    /** Memoização da resposta do LLM por chunk (reentrega idempotente). Padrão: Postgres com o repositório real. */
+    memo?: GenerationMemo;
   } = {}) {
+    this.memo = dependencies.memo ?? (dependencies.repository ? passthroughGenerationMemo : prismaGenerationMemo);
     this.client = dependencies.client ?? new OpenRouterClient();
     this.repository = dependencies.repository ?? {
       findChunkForFlashcardGeneration,
@@ -139,15 +145,19 @@ export class FlashcardGenerationService {
     const allowedTopicIds = new Set(context.topicLinks.map((link) => link.topicId));
     if (allowedTopicIds.size === 0) return { generated: 0, persisted: 0, rejected: 0 };
 
-    let raw: z.infer<typeof responseSchema>;
-    try {
-      raw = await this.requestCandidates(context, [...allowedTopicIds]);
-    } catch (primaryError) {
-      if (!this.models.fallback) throw primaryError;
-      raw = await this.requestCandidates(context, [...allowedTopicIds], this.models.fallback);
-    }
-    raw = responseSchema.parse(raw);
-    const response = raw;
+    const topicIds = [...allowedTopicIds].sort();
+    // Reentrega do mesmo chunk/conteúdo reutiliza a resposta já gravada: mesmos fronts => mesmo (topicId, frontHash).
+    const contentHash = createHash('sha256').update(JSON.stringify([context.content, topicIds, this.models.primary])).digest('hex');
+    const { value: response } = await this.memo({ stage: 'FLASHCARDS', unitKey: chunkId, contentHash }, async () => {
+      let raw: z.infer<typeof responseSchema>;
+      try {
+        raw = await this.requestCandidates(context, topicIds);
+      } catch (primaryError) {
+        if (!this.models.fallback) throw primaryError;
+        raw = await this.requestCandidates(context, topicIds, this.models.fallback);
+      }
+      return responseSchema.parse(raw);
+    });
     if (!response.eligible) return { generated: 0, persisted: 0, rejected: 0, ineligibleReason: response.reason };
     const valid: GeneratedCandidate[] = [];
     const rejectedReasons: RejectedReasons = {};

@@ -1,3 +1,4 @@
+import { passthroughGenerationMemo, prismaGenerationMemo, type GenerationMemo } from '../../repositories/document-generation-snapshot.repository.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -480,6 +481,8 @@ export class StructuredQuestionExtractionService {
     private readonly graphRunner?: QuestionGraphRunner,
     private readonly graphEnabled = process.env.QUESTION_EXTRACTION_LANGGRAPH_ENABLED === 'true',
     private readonly checkpointBackend?: QuestionGraphCheckpointBackend,
+    /** Memoização da extração por documento/conteúdo (reentrega idempotente). Padrão: Postgres com o repositório real. */
+    private readonly memo: GenerationMemo = repository === defaultRepository ? prismaGenerationMemo : passthroughGenerationMemo,
   ) {}
 
   async processDocument(documentId: string) {
@@ -545,10 +548,14 @@ export class StructuredQuestionExtractionService {
         if (loaded.error || !loaded.dataUrl) imageIssues.add(image.id);
       }
     } else {
-      const extractionContext = await this.extractDocumentWithContext(documentId, document);
-      sourceQuestions = extractionContext.extraction.questions;
-      extraction = extractionContext.extraction;
-      imageIssues = extractionContext.imageIssues;
+      // Reentrega com o mesmo conteúdo/versão reutiliza as candidatas já extraídas: source_key idêntico, sem duplicatas.
+      const { value: memoized, reused } = await this.memo({ stage: 'QUESTIONS', unitKey: document.id, contentHash: executionId, documentId: document.id }, async () => {
+        const extractionContext = await this.extractDocumentWithContext(documentId, document);
+        return { extraction: extractionContext.extraction, imageIssues: [...extractionContext.imageIssues] };
+      });
+      sourceQuestions = memoized.extraction.questions;
+      extraction = reused ? { ...memoized.extraction, llmCalls: 0 } : memoized.extraction;
+      imageIssues = new Set(memoized.imageIssues);
     }
     const candidates = sourceQuestions.map((candidate) => ({
       ...candidate,
