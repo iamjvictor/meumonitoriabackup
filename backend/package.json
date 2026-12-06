@@ -67,7 +67,8 @@
     "payments:process-webhook-event": "node --import tsx src/scripts/process-payment-webhook-event.ts",
     "asaas:webhook:test-payment-created": "node --import tsx src/scripts/test-asaas-payment-created-webhook.ts",
     "asaas:webhook:test-account-approved": "node --import tsx src/scripts/test-asaas-account-status-webhook.ts",
-    "payments:backfill": "node --import tsx src/scripts/backfill-payment-subscriptions.ts"
+    "payments:backfill": "node --import tsx src/scripts/backfill-payment-subscriptions.ts",
+    "test:tasks": "node --import tsx --import ./src/core/tasks/__tests__/test-env.ts --test src/core/tasks/__tests__/*.test.ts src/core/tasks/__tests__/helpers/*.test.ts src/core/tasks/*.test.ts src/core/tasks/handlers/*.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
