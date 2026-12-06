@@ -24,7 +24,7 @@ test('video provisioning is dry-run by default and prints queue, job, APIs and I
       'services enable speech.googleapis.com', 'roles/speech.client',
       'storage buckets add-iam-policy-binding gs://video-test-bucket', 'roles/storage.objectAdmin',
       '--max-attempts 5', '--min-backoff 10s', '--max-backoff 300s', '--max-concurrent-dispatches 5',
-      'run jobs add-iam-policy-binding video-processor', 'serviceAccount:api@video-test.iam.gserviceaccount.com', 'roles/run.jobsExecutorWithOverrides',
+      '--command node --args /app/backend/dist/video-job.js', 'run jobs add-iam-policy-binding video-processor', 'serviceAccount:api@video-test.iam.gserviceaccount.com', 'roles/run.jobsExecutorWithOverrides',
     ]) assert.ok(commands.some((line) => line.includes(fragment)), `comando ausente: ${fragment}`);
     // A SA do job não recebe papéis de disparo; só quem dispara (API).
     assert.ok(!commands.some((line) => line.includes('serviceAccount:video-job@') && line.includes('roles/run.')));

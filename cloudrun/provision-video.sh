@@ -7,6 +7,7 @@ VIDEO_JOB_SA="${VIDEO_JOB_SA:-}"
 # SA da API (quem chama jobs.run com overrides de env a partir da rota interna).
 API_SA="${API_SA:-}"
 VIDEO_BUCKET="${VIDEO_BUCKET:-}"
+# Mesma imagem do Dockerfile.cloudrun; o job sobrescreve o comando para dist/video-job.js.
 VIDEO_PROCESSOR_IMAGE="${VIDEO_PROCESSOR_IMAGE:-southamerica-east1-docker.pkg.dev/example-project/video/video-processor:example}"
 MODE="dry-run"
 
@@ -31,7 +32,7 @@ else
 fi
 
 job=(run jobs)
-job_args=(video-processor --project "$PROJECT" --region "$LOCATION" --image "$VIDEO_PROCESSOR_IMAGE" --cpu 4 --memory 8Gi --task-timeout 24h --max-retries 0 --service-account "$VIDEO_JOB_SA" --set-env-vars "COURSE_VIDEOS_GCS_BUCKET=$VIDEO_BUCKET")
+job_args=(video-processor --project "$PROJECT" --region "$LOCATION" --image "$VIDEO_PROCESSOR_IMAGE" --command node --args /app/backend/dist/video-job.js --cpu 4 --memory 8Gi --task-timeout 24h --max-retries 0 --service-account "$VIDEO_JOB_SA" --set-env-vars "COURSE_VIDEOS_GCS_BUCKET=$VIDEO_BUCKET")
 run "${job[@]}" create "${job_args[@]}"
 run "${job[@]}" update "${job_args[@]}"
 run services enable speech.googleapis.com --project "$PROJECT"

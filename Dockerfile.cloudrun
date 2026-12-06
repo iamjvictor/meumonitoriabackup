@@ -1,0 +1,34 @@
+# Imagem única para o Cloud Run: API + worker de documentos + worker de videoaulas (legado).
+# A mesma imagem serve ao Cloud Run Job de vídeo com comando sobrescrito: node /app/backend/dist/video-job.js
+# (ver cloudrun/provision-video.sh).
+# O Railway usa Dockerfile.railway-api-worker (sem ffmpeg e sem o worker de vídeo);
+# este arquivo é específico do Cloud Run e pode ser removido se a migração for revertida.
+ARG NODE_MAJOR=22
+
+FROM node:${NODE_MAJOR}-bookworm-slim
+
+WORKDIR /app/backend
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=10000
+
+# ffmpeg/ffprobe: usados por VIDEO_COURSES_PROCESSOR_MODE=LOCAL_FFMPEG.
+# ghostscript: conversão usada na ingestão de documentos.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends supervisor ca-certificates ghostscript ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci --ignore-scripts
+
+COPY backend ./
+RUN npx prisma generate \
+    && npm run build \
+    && npm prune --omit=dev
+
+COPY deploy/supervisord-cloudrun.conf /etc/supervisor/supervisord.conf
+
+EXPOSE 10000
+
+ENTRYPOINT ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
