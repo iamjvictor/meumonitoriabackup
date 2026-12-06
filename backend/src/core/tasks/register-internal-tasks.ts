@@ -28,6 +28,18 @@ export function createDefaultQueueHandlers(): TaskHandlers {
       const [{ createVideoProcessingHandler }, { createCloudRunJobRunnerFromEnv }] = await Promise.all([import('../../modules/video-courses/job/video-dispatch.js'), import('../../modules/video-courses/job/cloud-run-job-runner.js')]);
       return createVideoProcessingHandler({ db: prisma as never, runner: createCloudRunJobRunnerFromEnv(), jobTimeoutSeconds: Number(process.env.VIDEO_PROCESSOR_JOB_TIMEOUT_SECONDS) || undefined });
     }),
+    'document-stage-check': lazy(async () => {
+      const [{ DocumentProcessingStageWatchdog }, { createDocumentStageCheckHandler, scheduleDocumentStageCheck }, repository] = await Promise.all([
+        import('../../worker/services/document-processing-stage-watchdog.service.js'), import('../../worker/services/document-stage-check.service.js'), import('../../repositories/document-processing-job.repository.js'),
+      ]);
+      const watchdog = new DocumentProcessingStageWatchdog({
+        listProcessingJobs: repository.listProcessingJobsForStageWatchdog,
+        claimStallEvent: repository.claimDocumentProcessingStallEvent,
+        emit: (event) => console.warn('Etapa de processamento sem evento terminal', event),
+      });
+      const handle = createDocumentStageCheckHandler({ findJob: repository.findDocumentProcessingJobForStageCheck as never, watchdog, reschedule: (input) => scheduleDocumentStageCheck(input) });
+      return async (payload) => handle(payload);
+    }),
     'monitor-weekly-simulations': lazy(async () => {
       const { WeeklySimulationWorkerService } = await import('../../modules/weekly-simulations/services/weekly-simulation-worker.service.js');
       return createWeeklySimulationHandler(new WeeklySimulationWorkerService());

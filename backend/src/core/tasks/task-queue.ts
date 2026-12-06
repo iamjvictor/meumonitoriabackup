@@ -9,6 +9,8 @@ export const TASK_QUEUES = {
   'monitor-documents': { route: 'document', envSuffix: 'MONITOR_DOCUMENTS' },
   'monitor-question-bank-materialization': { route: 'question-bank', envSuffix: 'MONITOR_QUESTION_BANK_MATERIALIZATION' },
   'monitor-weekly-simulations': { route: 'weekly-simulation', envSuffix: 'MONITOR_WEEKLY_SIMULATIONS' },
+  /** bullmq = legado: nenhuma tarefa é criada; o watchdog por polling do worker continua ativo. */
+  'document-stage-check': { route: 'document-stage-check', envSuffix: 'DOCUMENT_STAGE_CHECK' },
   /** bullmq = legado: o worker de vídeo por polling (video_course_processing_jobs); não há fila BullMQ para ela. */
   'video-processing': { route: 'video-processing', envSuffix: 'VIDEO_PROCESSING' },
 } as const;
@@ -20,6 +22,7 @@ export const TASK_QUEUE_RETRY_POLICY = {
   'monitor-documents': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'monitor-question-bank-materialization': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'monitor-weekly-simulations': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
+  'document-stage-check': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
   'video-processing': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
 } as const satisfies Record<QueueName, { maxAttempts: number; minBackoffSeconds: number; maxBackoffSeconds: number; maxConcurrentDispatches: number }>;
 
@@ -33,6 +36,7 @@ export type TaskPayloads = {
   'monitor-documents': { documentId: string };
   'monitor-question-bank-materialization': { runId: string };
   'monitor-weekly-simulations': { simulationId: string };
+  'document-stage-check': { jobId: string; documentId: string; attempts: number; stage: string; /** início da etapa que originou a tarefa (ISO), usado para reagendar. */ stageStartedAt?: string };
   'video-processing': { videoId: string; version: number; dispatchKey: string };
 };
 

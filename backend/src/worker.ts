@@ -11,13 +11,13 @@ import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from '
 import { PrismaPaymentWebhookRepository } from './modules/payments/infrastructure/persistence/prisma-webhook.repository.js';
 import { PaymentWebhookRecoveryJob } from './modules/payments/jobs/payment-recovery.job.js';
 import { PaymentAccountRepository } from './modules/payments/infrastructure/persistence/payment-account.repository.js';
-import { startWorkerHeartbeat } from './health/worker-health.js';
+import { startWorkerHeartbeat, workerHeartbeatRequired } from './health/worker-health.js';
 import { loadQuestionGenerationEnumState } from './worker/services/worker-database-bootstrap.js';
 import { startQueueConsumers, type WorkerConstructor } from './worker/queue-consumers.js';
 import { QuestionBankMaterializationWorkerService } from './modules/question-bank/services/question-bank-materialization-worker.service.js';
 import { QuestionBankMaterializationRecoveryService } from './modules/question-bank/services/question-bank-materialization-recovery.service.js';
 import { claimDocumentProcessingStallEvent, listProcessingJobsForStageWatchdog } from './repositories/document-processing-job.repository.js';
-import { DocumentProcessingStageWatchdog } from './worker/services/document-processing-stage-watchdog.service.js';
+import { DocumentProcessingStageWatchdog, startDocumentStageWatchdogPolling } from './worker/services/document-processing-stage-watchdog.service.js';
 import { createPaymentAccountModule } from './modules/payments/payments-account.module.js';
 import { ChatImageCleanupService } from './modules/chat/services/chat-image-cleanup.service.js';
 import { EmailOutboxCipher } from './modules/email/outbox-crypto.js';
@@ -48,7 +48,7 @@ if (!questionGenerationEnumState?.hasCorrection || !questionGenerationEnumState.
 }
 
 const redisConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
-const stopWorkerHeartbeat = startWorkerHeartbeat(redisConnection);
+const stopWorkerHeartbeat = workerHeartbeatRequired() ? startWorkerHeartbeat(redisConnection) : () => undefined;
 const workerService = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: createPrismaDocumentEntityFence(prisma) });
 const chatImageCleanup = new ChatImageCleanupService();
 const cleanExpiredChatImages = () => {
@@ -62,11 +62,8 @@ const documentStageWatchdog = new DocumentProcessingStageWatchdog({
   claimStallEvent: claimDocumentProcessingStallEvent,
   emit: (event) => console.warn('Etapa de processamento sem evento terminal', event),
 });
-const documentStageWatchdogTimer = setInterval(() => {
-  void documentStageWatchdog.scan().catch((error) => console.error('Falha no watchdog de etapas de documentos', {
-    event: 'document_stage.watchdog_failed', error: error instanceof Error ? error.message : 'unknown',
-  }));
-}, 30_000);
+// Com TASK_QUEUE_DRIVER_DOCUMENT_STAGE_CHECK=cloudtasks a verificação é por tarefa (POST /internal/tasks/document-stage-check): sem setInterval.
+const documentStageWatchdogTimer = startDocumentStageWatchdogPolling(documentStageWatchdog);
 const dailyChallengeScheduler = scheduledMode('daily-challenge') === 'http' ? null : startDailyChallengeScheduler();
 const weeklySimulationWorkerService = new WeeklySimulationWorkerService();
 const paymentWebhookRepository = new PrismaPaymentWebhookRepository(env.ASAAS_ENV.toUpperCase());
@@ -161,7 +158,7 @@ const shutdown = async (signal: string) => {
   if (questionBankMaterializationRecoveryTimer) clearInterval(questionBankMaterializationRecoveryTimer);
   if (emailOutboxTimer) clearInterval(emailOutboxTimer);
   while (emailPollRunning) await new Promise((resolve) => setTimeout(resolve, 50));
-  clearInterval(documentStageWatchdogTimer);
+  if (documentStageWatchdogTimer) clearInterval(documentStageWatchdogTimer);
   if (chatImageCleanupTimer) clearInterval(chatImageCleanupTimer);
   await queueConsumers.close();
   await redisConnection.quit();

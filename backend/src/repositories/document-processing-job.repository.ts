@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { fencedWrite } from '../core/tasks/domain-fence.js';
+import { scheduleDocumentStageCheck } from '../worker/services/document-stage-check.service.js';
 
 export const DOCUMENT_PROCESSING_VERSION = 4;
 
@@ -118,7 +119,8 @@ export async function updateDocumentProcessingStage(
   requestId: string,
   timeoutMs: number,
 ) {
-  return fencedWrite(prisma, 'monitor_documents', documentId, async (db) => {
+  const stageStartedAt = new Date().toISOString();
+  const job = await fencedWrite(prisma, 'monitor_documents', documentId, async (db) => {
     const existing = await db.documentProcessingJob.findUnique({
       where: { idempotencyKey: idempotencyKey(documentId, operation) },
       select: { inputSnapshot: true },
@@ -130,9 +132,19 @@ export async function updateDocumentProcessingStage(
       where: { idempotencyKey: idempotencyKey(documentId, operation) },
       data: { inputSnapshot: {
         ...priorSnapshot,
-        currentStage: stage, requestId, stageStartedAt: new Date().toISOString(), timeoutMs, stallEventKey: null,
+        currentStage: stage, requestId, stageStartedAt, timeoutMs, stallEventKey: null,
       } },
     });
+  });
+  // Verificação orientada a evento (TASK_QUEUE_DRIVER_DOCUMENT_STAGE_CHECK=cloudtasks); no-op no modo legado.
+  await scheduleDocumentStageCheck({ jobId: job.id, documentId, attempts: job.attempts, stage, timeoutMs, stageStartedAt });
+  return job;
+}
+
+export async function findDocumentProcessingJobForStageCheck(jobId: string) {
+  return prisma.documentProcessingJob.findUnique({
+    where: { id: jobId },
+    select: { id: true, documentId: true, attempts: true, status: true, inputSnapshot: true },
   });
 }
 
