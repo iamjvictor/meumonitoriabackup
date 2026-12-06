@@ -31,7 +31,9 @@ async function fixture(interval: 'MONTHLY' | 'ANNUAL', environment: 'SANDBOX' | 
     startsAt: new Date(now.getTime() - 60_000), endsAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
   } });
   const student = await prisma.student.create({ data: { userId: randomUUID(), fullName: 'Aluno Convite', email } });
-  return { teacher, monitor, batch, seat, student, email, userId, now };
+  const monitorClass = await prisma.monitorClass.create({ data: { monitorId: monitor.id, name: `Turma ${runId}` } });
+  await prisma.monitorClassMember.create({ data: { monitorId: monitor.id, classId: monitorClass.id, emailNormalized: email } });
+  return { teacher, monitor, monitorClass, batch, seat, student, email, userId, now };
 }
 
 async function cleanup(data: Awaited<ReturnType<typeof fixture>>) {
@@ -78,6 +80,9 @@ test('guarda somente hash, reemissão invalida o anterior e repetição do resga
     assert.equal(seat.status, 'ACTIVE');
     assert.equal(await prisma.studentSubscription.count({ where: { studentId: data.student.id, monitorId: data.monitor.id } }), 0);
     assert.equal(await prisma.studentEnrollment.count({ where: { studentId: data.student.id, monitorId: data.monitor.id } }), 0);
+    const member = await prisma.monitorClassMember.findUniqueOrThrow({ where: { monitorId_emailNormalized: { monitorId: data.monitor.id, emailNormalized: data.email } } });
+    assert.equal(member.studentId, data.student.id);
+    assert.equal(member.classId, data.monitorClass.id);
   } finally { await cleanup(data); }
 });
 
@@ -91,7 +96,36 @@ test('claim legado vincula vaga patrocinada sem criar enrollment incompatível c
     assert.equal(seat.status, 'ACTIVE');
     assert.equal(await prisma.studentSubscription.count({ where: { studentId: data.student.id, monitorId: data.monitor.id } }), 0);
     assert.equal(await prisma.studentEnrollment.count({ where: { studentId: data.student.id, monitorId: data.monitor.id } }), 0);
+    const member = await prisma.monitorClassMember.findUniqueOrThrow({ where: { monitorId_emailNormalized: { monitorId: data.monitor.id, emailNormalized: data.email } } });
+    assert.equal(member.studentId, data.student.id);
+    assert.equal(member.classId, data.monitorClass.id);
   } finally { await cleanup(data); }
+});
+
+test('claim multi-monitor atualiza os membros pelo par monitor e e-mail sem mover turmas', { skip: !canRun }, async () => {
+  const data = await fixture('MONTHLY');
+  const otherMonitor = await prisma.monitor.create({ data: { teacherId: data.teacher.id, name: 'Outro monitor', status: 'PUBLISHED', priceCents: 10000 } });
+  const otherClass = await prisma.monitorClass.create({ data: { monitorId: otherMonitor.id, name: `Outra turma ${randomUUID()}` } });
+  const otherBatch = await prisma.sponsoredSeatBatch.create({ data: {
+    teacherId: data.teacher.id, monitorId: otherMonitor.id, environment: 'SANDBOX', billingInterval: 'MONTHLY', billingType: 'CREDIT_CARD', serviceMonths: 1,
+    status: 'ACTIVE', seatCount: 1, grossPriceCents: 10000, platformAmountCents: 6000, teacherPercentage: 40, totalAmountCents: 6000,
+    externalReference: randomUUID(), idempotencyKey: randomUUID(), requestFingerprint: randomUUID(), paidAt: data.now,
+    currentPeriodStart: new Date(data.now.getTime() - 60_000), currentPeriodEnd: new Date(data.now.getTime() + 30 * 24 * 60 * 60 * 1000),
+    seats: { create: { emailNormalized: data.email, status: 'PAID_UNCLAIMED', startsAt: new Date(data.now.getTime() - 60_000), endsAt: new Date(data.now.getTime() + 30 * 24 * 60 * 60 * 1000) } },
+  } });
+  await prisma.monitorClassMember.create({ data: { monitorId: otherMonitor.id, classId: otherClass.id, emailNormalized: data.email } });
+  try {
+    const result = await new PrismaSponsoredSeatClaimRepository().claimPaidSeats({ studentUserId: data.student.userId, emailNormalized: data.email });
+    assert.equal(result.claimedCount, 2);
+    const members = await prisma.monitorClassMember.findMany({ where: { emailNormalized: data.email } });
+    assert.equal(members.length, 2);
+    assert.deepEqual(new Set(members.map((member) => member.classId)), new Set([data.monitorClass.id, otherClass.id]));
+    assert.ok(members.every((member) => member.studentId === data.student.id));
+  } finally {
+    await prisma.sponsoredSeatBatch.deleteMany({ where: { id: otherBatch.id } });
+    await prisma.monitor.deleteMany({ where: { id: otherMonitor.id } });
+    await cleanup(data);
+  }
 });
 
 test('preserva a projeção StudentSubscription para vagas de produção', { skip: !canRun }, async () => {

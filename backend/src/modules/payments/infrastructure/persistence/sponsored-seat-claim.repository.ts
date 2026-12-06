@@ -29,6 +29,7 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
       });
       let claimedCount = 0;
       const monitorIds = new Set<string>();
+      const claimedByMonitor = new Map<string, string>();
       for (const seat of seats) {
         const claimed = await transaction.sponsoredSeat.updateMany({
           where: { id: seat.id, studentId: null, status: 'PAID_UNCLAIMED' },
@@ -36,6 +37,7 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
         });
         if (!claimed.count) continue;
         const monitorId = seat.batch.monitorId;
+        claimedByMonitor.set(monitorId, input.emailNormalized);
         // SponsoredSeat has no subscription-item bridge required by StudentEnrollment.
         if (this.environment === 'PRODUCTION') {
           const current = await transaction.studentSubscription.findUnique({ where: { studentId_monitorId: { studentId: student.id, monitorId } }, select: { startsAt: true, expiresAt: true } });
@@ -49,6 +51,9 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
         }
         claimedCount += 1;
         monitorIds.add(monitorId);
+      }
+      for (const [monitorId, emailNormalized] of claimedByMonitor) {
+        await transaction.monitorClassMember.updateMany({ where: { monitorId, emailNormalized }, data: { studentId: student.id } });
       }
       return { claimedCount, monitorIds: [...monitorIds] };
     }, { isolationLevel: 'Serializable' });

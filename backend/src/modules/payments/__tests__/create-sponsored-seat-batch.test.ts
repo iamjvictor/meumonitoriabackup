@@ -10,6 +10,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       teacherId: 'teacher-1', teacherPercentage: 40,
       monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 10000 },
     }),
+    findActiveClass: async () => true,
     findBatchByIdempotency: async () => null,
     createPendingBatch: async (input: unknown) => { calls.created.push(input); return { id: 'batch-1', externalReference: 'batch-1' }; },
     saveCheckout: async (_id: string, checkout: unknown) => { calls.saved.push(checkout); },
@@ -93,6 +94,63 @@ test('retorna checkout já criado quando a mesma chave e fingerprint são repeti
   });
   assert.equal(result.checkoutUrl, 'https://sandbox.asaas.com/existing');
   assert.equal(calls.provider.length, 0);
+});
+
+test('reutiliza fingerprint legado sem classId sem criar lote, checkout ou escrita', async () => {
+  const legacy = { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', emails: ['a@exemplo.com'] };
+  const fingerprint = createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+  const { calls, useCase } = setup({
+    findBatchByIdempotency: async () => ({ fingerprint, batch: { id: 'legacy-batch', amountCents: 6000, status: 'PENDING', checkoutUrl: 'https://pay.test/legacy', expiresAt: null } }),
+  });
+  const result = await useCase.execute('teacher-user', { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: ['a@exemplo.com'], idempotencyKey: 'legacy-key', returnBaseUrl: 'https://app.example' });
+  assert.equal(result.checkoutUrl, 'https://pay.test/legacy');
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.provider.length, 0);
+  assert.equal(calls.saved.length, 0);
+});
+
+test('chave legada conflita ao incluir/remover turma ou mudar método', async () => {
+  const legacy = { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', emails: ['a@exemplo.com'] };
+  const fingerprint = createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+  const existing = { fingerprint, batch: { id: 'legacy-batch', amountCents: 6000, status: 'PENDING', checkoutUrl: 'https://pay.test/legacy', expiresAt: null } };
+  for (const change of [{ classId: 'class-1' }, { billingType: 'PIX' as const }]) {
+    const { calls, useCase } = setup({ findBatchByIdempotency: async () => existing });
+    await assert.rejects(() => useCase.execute('teacher-user', { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: ['a@exemplo.com'], idempotencyKey: 'legacy-key', returnBaseUrl: 'https://app.example', ...change }), /IDEMPOTENCY_KEY_REUSED/);
+    assert.equal(calls.created.length, 0);
+    assert.equal(calls.provider.length, 0);
+  }
+});
+
+test('lotes atuais com e sem turma reutilizam fingerprint idêntico; alteração de turma conflita', async () => {
+  for (const classId of [undefined, 'class-1']) {
+    const request = { monitorId: 'monitor-1', ...(classId ? { classId } : {}), interval: 'MONTHLY' as const, billingType: 'CREDIT_CARD' as const, emails: ['a@exemplo.com'] };
+    const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: request.monitorId, classId: classId ?? null, interval: request.interval, billingType: request.billingType, emails: request.emails })).digest('hex');
+    const existing = { fingerprint, batch: { id: 'current-batch', amountCents: 6000, status: 'PENDING', checkoutUrl: 'https://pay.test/current', expiresAt: null } };
+    const { calls, useCase } = setup({ findBatchByIdempotency: async () => existing });
+    const reused = await useCase.execute('teacher-user', { ...request, beneficiaryEmails: request.emails, idempotencyKey: 'current-key', returnBaseUrl: 'https://app.example' });
+    assert.equal(reused.checkoutUrl, 'https://pay.test/current');
+    assert.equal(calls.created.length, 0);
+    assert.equal(calls.provider.length, 0);
+    assert.equal(calls.saved.length, 0);
+  }
+  const request = { monitorId: 'monitor-1', classId: 'class-1', interval: 'MONTHLY' as const, billingType: 'CREDIT_CARD' as const, emails: ['a@exemplo.com'] };
+  for (const classId of ['class-1', 'class-2']) {
+    const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: 'monitor-1', classId, interval: 'MONTHLY', billingType: 'CREDIT_CARD', emails: ['a@exemplo.com'] })).digest('hex');
+    const { calls, useCase } = setup({ findBatchByIdempotency: async () => ({ fingerprint, batch: { id: 'current-batch', amountCents: 6000, status: 'PENDING', checkoutUrl: 'https://pay.test/current', expiresAt: null } }) });
+    await assert.rejects(() => useCase.execute('teacher-user', { monitorId: 'monitor-1', ...(classId === 'class-1' ? { classId: 'class-2' } : {}), interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: ['a@exemplo.com'], idempotencyKey: 'current-key', returnBaseUrl: 'https://app.example' }), /IDEMPOTENCY_KEY_REUSED/);
+    assert.equal(calls.provider.length, 0);
+  }
+});
+
+test('fingerprint legado preserva erros de checkout pendente e falho', async () => {
+  const legacy = { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', emails: ['a@exemplo.com'] };
+  const fingerprint = createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+  for (const status of ['CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED']) {
+    const { calls, useCase } = setup({ findBatchByIdempotency: async () => ({ fingerprint, batch: { id: 'legacy-batch', amountCents: 6000, status, checkoutUrl: null, expiresAt: null } }) });
+    await assert.rejects(() => useCase.execute('teacher-user', { monitorId: 'monitor-1', interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: ['a@exemplo.com'], idempotencyKey: 'legacy-key', returnBaseUrl: 'https://app.example' }), new RegExp(status));
+    assert.equal(calls.created.length, 0);
+    assert.equal(calls.provider.length, 0);
+  }
 });
 
 test('rejeita criação quando o total enviado pelo professor ficou desatualizado', async () => {

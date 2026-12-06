@@ -24,6 +24,7 @@ export type SponsoredBatchRecord = {
 
 export interface SponsoredSeatBatchRepository {
   findTeacherMonitor(teacherUserId: string, monitorId: string): Promise<SponsoredTeacherMonitor | null>;
+  findActiveClass(teacherUserId: string, monitorId: string, classId: string): Promise<boolean>;
   findBatchByIdempotency(teacherId: string, idempotencyKey: string): Promise<{ fingerprint: string; batch: SponsoredBatchRecord } | null>;
   createPendingBatch(input: {
     teacherId: string;
@@ -39,17 +40,19 @@ export interface SponsoredSeatBatchRepository {
     environment: string;
     idempotencyKey: string;
     requestFingerprint: string;
+    classId?: string;
   }): Promise<{ id: string; externalReference: string }>;
   saveCheckout(batchId: string, checkout: HostedCheckoutResult): Promise<void>;
   markCheckoutCreationFailed(batchId: string, message: string): Promise<void>;
-  findBatchForEditing(teacherUserId: string, batchId: string): Promise<{ id: string; monitorId: string; interval: SponsoredInterval; billingType: 'PIX' | 'CREDIT_CARD'; status: string; providerCheckoutId: string | null; paidAt: Date | null } | null>;
-  replacePendingBatch(input: { batchId: string; previousCheckoutId: string | null; emails: string[]; grossPriceCents: number; platformAmountCents: number; totalAmountCents: number; teacherPercentage: string; fingerprint: string; checkout: HostedCheckoutResult }): Promise<boolean>;
+  findBatchForEditing(teacherUserId: string, batchId: string): Promise<{ id: string; monitorId: string; classId: string | null; interval: SponsoredInterval; billingType: 'PIX' | 'CREDIT_CARD'; status: string; providerCheckoutId: string | null; paidAt: Date | null } | null>;
+  replacePendingBatch(input: { batchId: string; previousCheckoutId: string | null; emails: string[]; classId?: string; grossPriceCents: number; platformAmountCents: number; totalAmountCents: number; teacherPercentage: string; fingerprint: string; checkout: HostedCheckoutResult }): Promise<boolean>;
   markEditedCheckoutFailed(batchId: string, previousCheckoutId: string | null): Promise<void>;
 }
 
 export type CreateSponsoredSeatBatchInput = {
   billingType: 'PIX' | 'CREDIT_CARD';
   monitorId: string;
+  classId?: string;
   interval: SponsoredInterval;
   beneficiaryEmails: string[];
   expectedTotalAmountCents?: number;
@@ -57,7 +60,7 @@ export type CreateSponsoredSeatBatchInput = {
   returnBaseUrl: string;
 };
 
-export type SponsoredSeatBatchQuoteInput = Pick<CreateSponsoredSeatBatchInput, 'monitorId' | 'interval' | 'beneficiaryEmails'>;
+export type SponsoredSeatBatchQuoteInput = Pick<CreateSponsoredSeatBatchInput, 'monitorId' | 'interval' | 'beneficiaryEmails' | 'classId'>;
 
 export class SponsoredBatchValidationError extends Error {
   constructor(public readonly code: string) { super(code); }
@@ -88,10 +91,13 @@ export class CreateSponsoredSeatBatchUseCase {
     const { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents } = prepared;
     if (input.expectedTotalAmountCents !== undefined && input.expectedTotalAmountCents !== totalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
 
-    const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: monitor.id, interval: input.interval, billingType: input.billingType, emails: [...emails].sort() })).digest('hex');
+    const fingerprintInput = { monitorId: monitor.id, classId: input.classId, interval: input.interval, billingType: input.billingType, emails };
+    const fingerprint = createSponsoredBatchFingerprint(fingerprintInput);
+    const legacyFingerprint = input.classId == null ? createSponsoredBatchFingerprint(fingerprintInput, false) : null;
     const previous = await this.repository.findBatchByIdempotency(teacherMonitor.teacherId, idempotencyKey);
     if (previous) {
-      if (previous.fingerprint !== fingerprint) throw new SponsoredBatchValidationError('IDEMPOTENCY_KEY_REUSED');
+      const matchesRequest = previous.fingerprint === fingerprint || previous.fingerprint === legacyFingerprint;
+      if (!matchesRequest) throw new SponsoredBatchValidationError('IDEMPOTENCY_KEY_REUSED');
       if (!previous.batch.checkoutUrl) {
         if (previous.batch.status === 'CHECKOUT_CREATION_FAILED') {
           throw new SponsoredBatchValidationError('CHECKOUT_CREATION_FAILED');
@@ -115,6 +121,7 @@ export class CreateSponsoredSeatBatchUseCase {
       environment: (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase(),
       idempotencyKey,
       requestFingerprint: fingerprint,
+      classId: input.classId,
     });
     const callbackBase = input.returnBaseUrl.replace(/\/$/, '');
 
@@ -143,10 +150,11 @@ export class CreateSponsoredSeatBatchUseCase {
     }
   }
 
-  async updatePending(teacherUserId: string, batchId: string, input: { beneficiaryEmails: string[]; expectedTotalAmountCents: number; returnBaseUrl: string }) {
+  async updatePending(teacherUserId: string, batchId: string, input: { beneficiaryEmails: string[]; expectedTotalAmountCents: number; returnBaseUrl: string; classId?: string }) {
     const batch = await this.repository.findBatchForEditing(teacherUserId, batchId);
     if (!batch || !['PENDING', 'CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED', 'CANCELED', 'CANCELLED', 'EXPIRED'].includes(batch.status) || batch.paidAt) throw new SponsoredBatchValidationError('BATCH_NOT_EDITABLE');
-    const prepared = await this.prepare(teacherUserId, { monitorId: batch.monitorId, interval: batch.interval, beneficiaryEmails: input.beneficiaryEmails }, batch.id);
+    const classId = input.classId ?? batch.classId ?? undefined;
+    const prepared = await this.prepare(teacherUserId, { monitorId: batch.monitorId, interval: batch.interval, beneficiaryEmails: input.beneficiaryEmails, classId }, batch.id);
     if (prepared.totalAmountCents !== input.expectedTotalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
     if (batch.providerCheckoutId) {
       if (!this.provider.cancelHostedCheckout) throw new SponsoredBatchValidationError('CHECKOUT_CANNOT_BE_CANCELLED');
@@ -178,10 +186,10 @@ export class CreateSponsoredSeatBatchUseCase {
       await this.repository.markEditedCheckoutFailed(batch.id, batch.providerCheckoutId);
       throw error;
     }
-    const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: batch.monitorId, interval: batch.interval, billingType: batch.billingType, emails: [...prepared.emails].sort() })).digest('hex');
+    const fingerprint = createSponsoredBatchFingerprint({ monitorId: batch.monitorId, classId, interval: batch.interval, billingType: batch.billingType, emails: prepared.emails });
     let saved: boolean;
     try {
-      saved = await this.repository.replacePendingBatch({ batchId: batch.id, previousCheckoutId: batch.providerCheckoutId, emails: prepared.emails, grossPriceCents: prepared.grossPriceCents, platformAmountCents: prepared.platformAmountCents, totalAmountCents: prepared.totalAmountCents, teacherPercentage: prepared.teacherPercentage.toFixed(4), fingerprint, checkout });
+      saved = await this.repository.replacePendingBatch({ batchId: batch.id, previousCheckoutId: batch.providerCheckoutId, emails: prepared.emails, classId, grossPriceCents: prepared.grossPriceCents, platformAmountCents: prepared.platformAmountCents, totalAmountCents: prepared.totalAmountCents, teacherPercentage: prepared.teacherPercentage.toFixed(4), fingerprint, checkout });
     } catch (error) {
       await this.cancelReplacementCheckout(batch.id, checkout.providerCheckoutId);
       throw error;
@@ -216,6 +224,7 @@ export class CreateSponsoredSeatBatchUseCase {
 
     const teacherMonitor = await this.repository.findTeacherMonitor(teacherUserId, input.monitorId);
     if (!teacherMonitor || teacherMonitor.monitor.status !== 'PUBLISHED') throw new SponsoredBatchValidationError('MONITOR_NOT_AVAILABLE');
+    if (input.classId && !await this.repository.findActiveClass(teacherUserId, input.monitorId, input.classId)) throw new SponsoredBatchValidationError('CLASS_NOT_AVAILABLE');
     const monitor = teacherMonitor.monitor;
     const serviceMonths = input.interval === 'ANNUAL' ? 12 : 1;
     if (input.interval === 'ANNUAL' && (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0)) throw new SponsoredBatchValidationError('PLAN_NOT_AVAILABLE');
@@ -232,6 +241,12 @@ export class CreateSponsoredSeatBatchUseCase {
 
 function normalizeEmail(email: string) { return email.trim().toLowerCase(); }
 function isValidEmail(email: string) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
+function createSponsoredBatchFingerprint(input: { monitorId: string; classId?: string | null; interval: SponsoredInterval; billingType: 'PIX' | 'CREDIT_CARD'; emails: string[] }, includeClassId = true) {
+  const request = includeClassId
+    ? { monitorId: input.monitorId, classId: input.classId ?? null, interval: input.interval, billingType: input.billingType, emails: [...input.emails].sort() }
+    : { monitorId: input.monitorId, interval: input.interval, billingType: input.billingType, emails: [...input.emails].sort() };
+  return createHash('sha256').update(JSON.stringify(request)).digest('hex');
+}
 function formatResult(batch: SponsoredBatchRecord, fallbackAmount: number) {
   return { batchId: batch.id, amountCents: batch.amountCents ?? fallbackAmount, checkoutUrl: batch.checkoutUrl, expiresAt: batch.expiresAt };
 }
