@@ -43,14 +43,30 @@ export class DocumentService {
     const generation = `reprocess-${Date.now()}`;
     const jobId = `${claim.id}:process:${generation}`;
     try {
-      await ensureDocumentProcessingJobs(claim.id);
-      await enqueueDocument(getTaskQueue(), claim.id, generation);
+      await ensureDocumentProcessingJobs(claim.id); // antes de qualquer tarefa: falha aqui nunca criou nada
     } catch (error) {
       await this.repository.revertReprocessingClaim(claim.id);
       throw error;
     }
+    try {
+      await enqueueDocument(getTaskQueue(), claim.id, generation);
+    } catch (error) {
+      if (isProvenEnqueueFailure(error)) await this.repository.revertReprocessingClaim(claim.id);
+      else console.warn('Falha ambígua ao enfileirar reprocesso; tentativa mantida e documento em QUEUED', { event: 'document.reprocess_enqueue_ambiguous', documentId: claim.id, errorType: error instanceof Error ? error.name : 'UnknownError' });
+      throw error;
+    }
     return { kind: 'OK' as const, id: claim.id, processingVersion: claim.processingVersion, jobId, status: 'QUEUED' as const, reprocessCount: claim.reprocessCount, reprocessLimit: claim.reprocessLimit };
   }
+}
+
+/**
+ * Rejeições em que o servidor da fila recusou a requisição (a tarefa NÃO foi criada): gRPC INVALID_ARGUMENT(3), NOT_FOUND(5),
+ * PERMISSION_DENIED(7), FAILED_PRECONDITION(9), UNAUTHENTICATED(16) e erros de configuração local. Timeout/UNAVAILABLE/desconhecido = ambíguo.
+ */
+export function isProvenEnqueueFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'number') return [3, 5, 7, 9, 16].includes(code);
+  return error instanceof Error && /obrigatório para TASK_QUEUE_DRIVER|TASK_QUEUE_DRIVER_.* inválido|Fila BullMQ não registrada/.test(error.message);
 }
 
 export class DocumentQueueError extends Error {

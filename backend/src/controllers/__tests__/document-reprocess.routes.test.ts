@@ -38,8 +38,8 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
   const { contentReviewRoutes } = await import('../../routes/content-review.routes.js');
   const { setTaskQueueForTests } = await import('../../core/tasks/index.js');
   const enqueued: Array<{ queue: string; payload: unknown }> = [];
-  let failEnqueue = false;
-  setTaskQueueForTests({ async enqueue(queue, payload) { if (failEnqueue) throw new Error('fila indisponível'); enqueued.push({ queue, payload }); } });
+  let failEnqueue: Error | null = null;
+  setTaskQueueForTests({ async enqueue(queue, payload) { if (failEnqueue) throw failEnqueue; enqueued.push({ queue, payload }); } });
 
   const id = randomUUID(); const now = new Date();
   const teacher = await prisma.teacher.create({ data: { userId: randomUUID(), fullName: 'T', email: `${id}@example.test`, username: id, area: 'x', pageSlug: id, termsAcceptedAt: now } });
@@ -107,13 +107,21 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
     const resNear = await Promise.all(Array.from({ length: 5 }, () => post(nearLimit.id, as(teacher.userId))));
     assert.equal(resNear.filter((r) => r.statusCode === 202).length, 1); assert.equal(await countOf(nearLimit.id), 3);
 
-    // falha ao enfileirar devolve a tentativa e não deixa o documento preso em QUEUED
+    // falha COMPROVADA (fila recusou: PERMISSION_DENIED) devolve a tentativa e o doc volta a FAILED
     const flaky = await mkDoc('FAILED', 'INVALID_PDF'); created.push(flaky.id);
-    failEnqueue = true;
+    failEnqueue = Object.assign(new Error('7 PERMISSION_DENIED'), { code: 7 });
     assert.equal((await post(flaky.id, as(teacher.userId))).statusCode, 500);
-    failEnqueue = false;
     const flakyRow = await prisma.monitorDocument.findUniqueOrThrow({ where: { id: flaky.id } });
     assert.equal(flakyRow.status, 'FAILED'); assert.equal(await countOf(flaky.id), 0);
+
+    // falha AMBÍGUA (timeout: a tarefa pode ter sido criada) NÃO devolve a tentativa e mantém QUEUED (nenhum 2º processamento)
+    failEnqueue = Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+    assert.equal((await post(flaky.id, as(teacher.userId))).statusCode, 500);
+    const ambiguous = await prisma.monitorDocument.findUniqueOrThrow({ where: { id: flaky.id } });
+    assert.equal(ambiguous.status, 'QUEUED'); assert.equal(await countOf(flaky.id), 1);
+    failEnqueue = null;
+    const again = await post(flaky.id, as(teacher.userId)); assert.equal(again.statusCode, 409); assert.equal(again.json().error.code, 'DOCUMENT_ALREADY_PROCESSING');
+    assert.equal(await countOf(flaky.id), 1);
 
     // listagem: não-FAILED mantém errorMessage; FAILED com erro desconhecido recebe texto genérico
     const ready = await mkDoc('READY'); created.push(ready.id);

@@ -162,7 +162,10 @@ export class DocumentRepository {
     return { kind: 'LIMIT_REACHED' as const, reprocessCount: Number(row.reprocess_count), reprocessLimit: limit };
   }
 
-  /** Enfileiramento falhou depois do claim: devolve a tentativa e marca o documento como falho (não fica preso em QUEUED). */
+  /**
+   * Só para falha COMPROVADA de criação da tarefa (ver isProvenEnqueueFailure): devolve a tentativa e marca o documento como falho.
+   * Em falha ambígua (timeout) a tarefa pode existir: a tentativa continua consumida e o documento fica QUEUED (reconciliador cobre o stale).
+   */
   async revertReprocessingClaim(documentId: string) {
     await prisma.$executeRaw`
       UPDATE monitor_documents

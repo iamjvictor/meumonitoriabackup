@@ -372,8 +372,6 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
     orderBy: { createdAt: 'desc' },
   });
   if (!documents.length) return [];
-  const counts = await prisma.$queryRaw<Array<{ id: string; reprocess_count: number }>>`SELECT id, reprocess_count FROM monitor_documents WHERE id = ANY(${documents.map((document) => document.id)}::uuid[])`;
-  const countById = new Map(counts.map((row) => [row.id, Number(row.reprocess_count)]));
   return documents.map((document) => {
     const failed = document.status === 'FAILED';
     const mapped = failed ? mapDocumentError(document.errorMessage) : null;
@@ -381,7 +379,7 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
     const friendlyNonFailed = !failed && document.errorMessage ? mapDocumentError(document.errorMessage).errorMessage : null;
     return {
       ...document,
-      reprocessCount: countById.get(document.id) ?? 0,
+      reprocessCount: document.reprocessCount,
       reprocessLimit: env.DOCUMENT_REPROCESS_LIMIT,
       errorCode: mapped?.errorCode ?? null,
       errorMessage: mapped ? mapped.errorMessage : friendlyNonFailed,

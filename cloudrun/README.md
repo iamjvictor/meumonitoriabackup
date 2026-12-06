@@ -78,3 +78,9 @@ Substitui o `setInterval` de 30 s do `DocumentProcessingStageWatchdog` (worker) 
 4. Rollout: ligar `cloudtasks` só depois de `INVOKER_SA`/`INTERNAL_TASKS_BASE_URL` e a fila existirem. Reversão: voltar o driver para `bullmq` e reiniciar o worker (o watchdog por polling volta a rodar). Etapas em curso durante a troca não têm tarefa agendada; o watchdog legado ou o reconciliador (`reconcile-documents`) cobre esse intervalo.
    Troque o driver com o worker drenado ou aceite a perda do alerta dessas etapas (efeito só de alerta). Falha ao enfileirar é apenas logada (`document_stage.check_enqueue_failed`): crie métrica/alerta nesse evento, pois no `cloudtasks` não há polling de reserva (o `reconcile-documents` cobre o documento parado).
 5. Sem worker contínuo, defina `WORKER_HEARTBEAT_REQUIRED=false` para o health check não depender do heartbeat.
+
+## Reprocesso manual de documentos (`DOCUMENT_REPROCESS_LIMIT`)
+
+- **Ordem de deploy:** aplique a migração `20261208000400_document_reprocess_count` (coluna `monitor_documents.reprocess_count`, CHECK `NOT VALID` + `VALIDATE`) **antes** do código novo; a listagem de documentos lê a coluna e quebra sem ela.
+- `DOCUMENT_REPROCESS_LIMIT` (padrão 3; 0 desliga) limita os reprocessos MANUAIS por documento; `POST /api/v1/monitors/:monitorId/documents/:documentId/reprocess` devolve 409 `REPROCESS_LIMIT_REACHED` no limite e 409 `DOCUMENT_ALREADY_PROCESSING` se já está na fila/processando.
+- Falha ao enfileirar: se a fila recusou comprovadamente (gRPC 3/5/7/9/16), a tentativa é devolvida e o documento volta a FAILED; em falha ambígua (timeout) a tentativa continua consumida e o documento fica QUEUED (o `reconcile-documents` resolve se a tarefa não existir).
