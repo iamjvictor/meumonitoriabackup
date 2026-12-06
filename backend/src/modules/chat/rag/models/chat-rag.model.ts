@@ -38,6 +38,8 @@ export type ChatRagCitation = {
 
 export type ChatRagResult = {
   used: boolean;
+  /** Contém trechos de curso (acesso por matrícula): não gravar em cache compartilhado (R10). */
+  restricted?: boolean;
   retrievalQuery: string;
   context: string;
   citations: ChatRagCitation[];

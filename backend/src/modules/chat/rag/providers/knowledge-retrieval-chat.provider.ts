@@ -70,6 +70,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       });
 
       const retrievalInput: KnowledgeSearchInput = {
+        viewer: { kind: 'student', studentId: input.studentId },
         teacherId: input.teacherId,
         monitorId: input.monitorId,
         subjectId: input.subjectId,
@@ -120,6 +121,8 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         retrievalQuery: builtQuery.query,
         context,
         citations,
+        // R10: trecho de curso depende da matrícula do aluno; não pode ir para o cache compartilhado.
+        restricted: retrievalResult.citations.some((candidate) => Boolean((candidate as { sourceCourseId?: string | null }).sourceCourseId)),
         metrics: {
           candidateCount: retrievalResult.candidates.length,
           selectedCount: citations.length,

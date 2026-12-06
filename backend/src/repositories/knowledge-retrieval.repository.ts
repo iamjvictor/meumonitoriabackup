@@ -2,7 +2,14 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { env } from '../config/env.js';
 
+/**
+ * R10: quem está buscando. Documentos vindos de curso (monitor_documents.source_course_id) só aparecem para
+ * o aluno com matrícula ativa no curso ou para o dono/sistema explicitamente. Sem viewer = nenhum trecho de curso.
+ */
+export type KnowledgeViewer = { kind: 'student'; studentId: string } | { kind: 'owner' } | { kind: 'system' };
+
 export type KnowledgeSearchInput = {
+  viewer?: KnowledgeViewer;
   teacherId: string;
   monitorId: string;
   subjectId: string;
@@ -42,7 +49,22 @@ export type KnowledgeSearchCandidate = {
   incompleteReason: string | null;
   reason: string | null;
   visualAssetIds?: string[];
+  /** Curso de origem do trecho (R10); resultados com valor não devem ir para caches compartilhados. */
+  sourceCourseId?: string | null;
 };
+
+/** Filtro de acesso a documentos de curso, aplicado na própria query (alias d = monitor_documents). */
+export function courseSourceAccessFilter(viewer: KnowledgeViewer | undefined) {
+  if (viewer?.kind === 'owner' || viewer?.kind === 'system') return Prisma.empty;
+  if (viewer?.kind === 'student') {
+    return Prisma.sql`AND (d.source_course_id IS NULL OR EXISTS (
+      SELECT 1 FROM video_course_enrollments e
+      WHERE e.course_id = d.source_course_id AND e.student_id = ${viewer.studentId}::uuid
+        AND e.status = 'ACTIVE' AND e.revoked_at IS NULL AND e.starts_at <= now()
+        AND (e.ends_at IS NULL OR e.ends_at > now())))`;
+  }
+  return Prisma.sql`AND d.source_course_id IS NULL`;
+}
 
 export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
   const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
@@ -110,7 +132,8 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
       COALESCE(db.section_path, dc.headings) AS "sectionPath",
       COALESCE(dc.status = 'READY'::"ChunkStatus" AND db.is_complete = true, dc.status = 'READY'::"ChunkStatus") AS "isComplete",
       db.incomplete_reason AS "incompleteReason",
-      NULL::text AS reason
+      NULL::text AS reason,
+      d.source_course_id::text AS "sourceCourseId"
     FROM document_chunks dc
     JOIN monitor_documents d ON d.id = dc.document_id
     LEFT JOIN document_blocks db ON db.id = dc.block_id
@@ -121,6 +144,7 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
       AND dc.embedding IS NOT NULL
       AND ((d.active_generation_id IS NULL AND dc.generation_id IS NULL) OR dc.generation_id = d.active_generation_id)
       AND (d.active_generation_id IS NULL OR dc.embedding_model = ${env.OPENROUTER_EMBEDDING_MODEL})
+      ${courseSourceAccessFilter(input.viewer)}
       ${documentFilter}
       ${sectionFilter}
       ${blockTypeFilter}
@@ -155,7 +179,7 @@ export async function searchReadyVisualAssetIndexes(input: KnowledgeSearchInput)
       dvi.description AS content, dva.page_number AS "pageStart", dva.page_number AS "pageEnd",
       jsonb_build_array(dva.page_number) AS pages, NULL::jsonb AS headings, 'docling-visual'::text AS engine,
       '[]'::jsonb AS "sectionPath", true AS "isComplete", NULL::text AS "incompleteReason", NULL::text AS reason,
-      ARRAY[dva.id::text] AS "visualAssetIds"
+      ARRAY[dva.id::text] AS "visualAssetIds", d.source_course_id::text AS "sourceCourseId"
     FROM document_visual_asset_indexes dvi
     JOIN document_visual_assets dva ON dva.id = dvi.visual_asset_id
     JOIN monitor_documents d ON d.id = dva.document_id
@@ -166,6 +190,7 @@ export async function searchReadyVisualAssetIndexes(input: KnowledgeSearchInput)
       AND dvi.embedding IS NOT NULL
       AND ((d.active_generation_id IS NULL AND dva.generation_id IS NULL) OR dva.generation_id = d.active_generation_id)
       AND (d.active_generation_id IS NULL OR dvi.embedding_model = ${env.OPENROUTER_EMBEDDING_MODEL})
+      ${courseSourceAccessFilter(input.viewer)}
       ${documentFilter}
     ORDER BY (0.6 * ${similarity} + 0.4 * ${lexicalScore}) DESC
     LIMIT ${limit}

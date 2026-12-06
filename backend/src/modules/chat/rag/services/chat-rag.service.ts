@@ -68,7 +68,7 @@ export class ChatRagService {
         };
       }
     }
-    if (!cachedRag && this.evidenceCache && result.used && (
+    if (!cachedRag && this.evidenceCache && result.used && !result.restricted && (
       input.questionEvidence?.sufficient || input.flashcardEvidence?.sufficient
     )) {
       const normalizedResult = { ...result, retrievalQuery: '' };
