@@ -63,6 +63,52 @@ test('course update rejects a monitor owned by another teacher before persistenc
   } finally { await app.close(); }
 });
 
+test('course accepts subject from its monitor and rejects a subject from a different monitor', async () => {
+  const subjectId = '44444444-4444-4444-8444-444444444444';
+  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { currentPaymentAccount: null } };
+  let updateCount = 0;
+  let savedSubject: string | null | undefined;
+  const db = {
+    videoCourse: { async findFirst() { return course; }, async update(args: any) { updateCount += 1; savedSubject = args.data.subjectId; } },
+    async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) { return values[0] === subjectId ? [{ id: subjectId }] : []; },
+    async $executeRaw(_strings: TemplateStringsArray, ...values: unknown[]) { savedSubject = values[0] as string | null; return 1; },
+  };
+  const { app, register } = setup(db); await register;
+  try {
+    const accepted = await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { subjectId } });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.equal(updateCount, 1);
+    assert.equal(savedSubject, subjectId);
+    const rejected = await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { subjectId: '55555555-5555-4555-8555-555555555555' } });
+    assert.equal(rejected.statusCode, 422);
+    assert.equal(rejected.json().error.code, 'SUBJECT_NOT_IN_MONITOR');
+    assert.equal(updateCount, 1);
+  } finally { await app.close(); }
+});
+
+test('module accepts a subject from its course monitor and rejects a subject from another monitor', async () => {
+  const subjectId = '66666666-6666-4666-8666-666666666666';
+  const moduleId = '77777777-7777-4777-8777-777777777777';
+  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { currentPaymentAccount: null } };
+  let moduleUpdates = 0; let savedSubject: string | null | undefined;
+  const db = {
+    videoCourse: { async findFirst() { return course; } },
+    videoCourseModule: { async updateMany() { moduleUpdates += 1; return { count: 1 }; } },
+    async $queryRaw(_strings: TemplateStringsArray, ...values: unknown[]) { return values[0] === subjectId ? [{ id: subjectId }] : []; },
+    async $executeRaw(_strings: TemplateStringsArray, ...values: unknown[]) { savedSubject = values[0] as string | null; return 1; },
+  };
+  const { app, register } = setup(db); await register;
+  try {
+    const accepted = await app.inject({ method: 'PATCH', url: `/${courseId}/modules/${moduleId}`, payload: { title: 'Module', subjectId } });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.equal(savedSubject, subjectId);
+    const rejected = await app.inject({ method: 'PATCH', url: `/${courseId}/modules/${moduleId}`, payload: { title: 'Module', subjectId: '88888888-8888-4888-8888-888888888888' } });
+    assert.equal(rejected.statusCode, 422);
+    assert.equal(rejected.json().error.code, 'SUBJECT_NOT_IN_MONITOR');
+    assert.equal(moduleUpdates, 1);
+  } finally { await app.close(); }
+});
+
 test('video upload setup fails explicitly when GCS is unconfigured and creates no upload row', async () => {
   let creates = 0;
   const db = {

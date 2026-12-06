@@ -148,6 +148,8 @@ model MonitorSubject {
   flashcards            Flashcard[]
   retrievalEvalCases    RetrievalEvalCase[]
   weeklySimulationItems WeeklySimulationItem[]
+  videoCourses          VideoCourse[]
+  videoCourseModules    VideoCourseModule[]
 
   @@unique([monitorId, name])
   @@unique([monitorId, position])
@@ -2204,6 +2206,7 @@ model VideoCourse {
   id          String   @id @default(uuid()) @db.Uuid
   teacherId   String   @map("teacher_id") @db.Uuid
   monitorId   String?  @map("monitor_id") @db.Uuid
+  subjectId   String?  @map("subject_id") @db.Uuid
   title       String   @default("Novo curso")
   description String?  @db.Text
   coverKey    String?  @map("cover_key")
@@ -2215,6 +2218,7 @@ model VideoCourse {
 
   teacher     Teacher                @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   monitor     Monitor?               @relation(fields: [monitorId], references: [id], onDelete: Restrict)
+  subject     MonitorSubject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   modules     VideoCourseModule[]
   enrollments VideoCourseEnrollment[]
   materials   VideoCourseMaterial[]
@@ -2266,12 +2270,14 @@ model VideoCourseModule {
   id        String   @id @default(uuid()) @db.Uuid
   courseId  String   @map("course_id") @db.Uuid
   parentId  String?  @map("parent_id") @db.Uuid
+  subjectId String?  @map("subject_id") @db.Uuid
   title     String
   position  Int      @default(0)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   course  VideoCourse         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  subject MonitorSubject?     @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   lessons VideoCourseLesson[]
   parent VideoCourseModule? @relation("CourseModuleTree", fields: [parentId], references: [id], onDelete: NoAction)
   children VideoCourseModule[] @relation("CourseModuleTree")

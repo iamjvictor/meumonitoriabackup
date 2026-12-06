@@ -22,6 +22,7 @@ type Db = PrismaClient;
 type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage };
 const uuid = z.string().uuid();
 const titleBody = z.object({ title: z.string().trim().min(1).max(180) });
+const moduleBody = z.object({ title: z.string().trim().min(1).max(180), subjectId: uuid.nullable().optional() }).strict();
 const orderBody = z.object({ moduleIds: z.array(uuid).min(1).max(100) });
 const moduleTreeBody = z.object({ modules: z.array(z.object({ id: uuid, parentId: uuid.nullable() }).strict()).min(1).max(100) }).strict();
 const lessonOrderBody = z.object({ lessonIds: z.array(uuid).min(1).max(300) });
@@ -29,6 +30,7 @@ const coursePatchBody = z.object({
   title: z.string().trim().min(1).max(180).optional(),
   description: z.string().trim().max(10_000).nullable().optional(),
   monitorId: uuid.nullable().optional(),
+  subjectId: uuid.nullable().optional(),
   priceCents: z.number().int().min(1).max(100_000_000).optional(),
 }).strict();
 const uploadBody = z.object({ fileName: z.string().trim().min(1).max(180), sizeBytes: z.number().int().positive().max(2_147_483_647), contentType: z.enum(['video/mp4', 'video/webm', 'video/quicktime']) }).strict();
@@ -116,6 +118,13 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     const lesson = await db.videoCourseLesson.findFirst({ where: { id: lessonId, module: { courseId, course: { teacher: { userId } } } }, include: { videos: { orderBy: { version: 'desc' }, take: 1 } } });
     if (!lesson) fail('LESSON_NOT_FOUND', 404, 'Aula não encontrada.');
     return lesson;
+  }
+
+  async function validateCourseSubject(monitorId: string | null, subjectId: string | null | undefined) {
+    if (subjectId == null) return;
+    if (!monitorId) fail('SUBJECT_MONITOR_REQUIRED', 422, 'Vincule um monitor ao curso antes de escolher a matéria.');
+    const [subject] = await db.$queryRaw<Array<{ id: string }>>`SELECT id FROM monitor_subjects WHERE id = ${subjectId}::uuid AND monitor_id = ${monitorId}::uuid`;
+    if (!subject) fail('SUBJECT_NOT_IN_MONITOR', 422, 'A matéria selecionada não pertence ao monitor do curso.');
   }
 
   function readiness(course: any) {
@@ -224,7 +233,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       const monitor = await db.monitor.findFirst({ where: { id: body.monitorId, teacher: { userId } }, select: { id: true } });
       if (!monitor) fail('MONITOR_NOT_FOUND', 404, 'Monitor não encontrado ou não pertence a este professor.');
     }
-    await db.videoCourse.update({ where: { id: courseId }, data: body });
+    const effectiveMonitorId = body.monitorId === undefined ? course.monitorId : body.monitorId;
+    await validateCourseSubject(effectiveMonitorId, body.subjectId);
+    const { subjectId, ...courseData } = body;
+    await db.videoCourse.update({ where: { id: courseId }, data: courseData });
+    if (subjectId !== undefined) await db.$executeRaw`UPDATE video_courses SET subject_id = ${subjectId}::uuid WHERE id = ${courseId}::uuid`;
     return { data: await shapeCourse(userId, courseId) };
   });
 
@@ -251,12 +264,15 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
 
   app.post('/:courseId/modules', async (request, reply) => {
     const userId = requireTeacher(request); const { courseId } = request.params as { courseId: string };
-    const body = parse(titleBody, request.body); const course = await ownedCourse(userId, courseId);
+    const body = parse(moduleBody, request.body); const course = await ownedCourse(userId, courseId);
     if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
+    await validateCourseSubject(course.monitorId, body.subjectId);
     await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM video_courses WHERE id = ${courseId}::uuid FOR UPDATE`;
       const last = await tx.videoCourseModule.findFirst({ where: { courseId }, orderBy: { position: 'desc' }, select: { position: true } });
-      await tx.videoCourseModule.create({ data: { courseId, title: body.title, position: (last?.position ?? -1) + 1 } });
+      const position = (last?.position ?? -1) + 1;
+      const [module] = await tx.$queryRaw<Array<{ id: string }>>`INSERT INTO video_course_modules (course_id, title, position, subject_id, updated_at) VALUES (${courseId}::uuid, ${body.title}, ${position}, ${body.subjectId ?? null}::uuid, now()) RETURNING id`;
+      if (!module) throw new Error('Falha ao criar módulo do curso.');
     });
     return reply.code(201).send({ data: await shapeCourse(userId, courseId) });
   });
@@ -264,10 +280,12 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
   app.patch('/:courseId/modules/:moduleId', async (request) => {
     const userId = requireTeacher(request); const { courseId, moduleId } = request.params as { courseId: string; moduleId: string };
     if (!uuid.safeParse(moduleId).success) fail('MODULE_NOT_FOUND', 404, 'Módulo não encontrado.');
-    const body = parse(titleBody, request.body); const course = await ownedCourse(userId, courseId);
+    const body = parse(moduleBody, request.body); const course = await ownedCourse(userId, courseId);
     if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
+    await validateCourseSubject(course.monitorId, body.subjectId);
     const result = await db.videoCourseModule.updateMany({ where: { id: moduleId, courseId, course: { teacher: { userId } } }, data: { title: body.title } });
     if (!result.count) fail('MODULE_NOT_FOUND', 404, 'Módulo não encontrado.');
+    if (body.subjectId !== undefined) await db.$executeRaw`UPDATE video_course_modules SET subject_id = ${body.subjectId}::uuid WHERE id = ${moduleId}::uuid AND course_id = ${courseId}::uuid`;
     return { data: await shapeCourse(userId, courseId) };
   });
 
