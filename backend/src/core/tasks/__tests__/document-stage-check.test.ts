@@ -100,6 +100,12 @@ test('handler: avançou/terminou → sem efeito; vencido → stalled; não venci
   assert.equal((await handle({ ...payload, attempts: 3 })).outcome, 'not_overdue');
   assert.equal(rescheduled.length, 1);
   assert.equal((rescheduled[0] as { rescheduled: boolean }).rescheduled, true);
+  assert.equal((rescheduled[0] as { keySuffix?: string }).keySuffix, undefined);
+  // mesma etapa e mesmo início, mas ainda não venceu (relógio/precisão): reagenda com chave distinta, nunca deixa de checar
+  job = { ...job!, inputSnapshot: snapshot('2026-12-06T10:09:50.000Z') };
+  assert.equal((await handle({ ...payload, attempts: 3, stageStartedAt: '2026-12-06T10:09:50.000Z' })).outcome, 'not_overdue');
+  assert.equal(rescheduled.length, 2);
+  assert.match((rescheduled[1] as { keySuffix: string }).keySuffix, /^retry-\d+$/);
   now += 200_000;
   assert.equal((await handle({ ...payload, attempts: 3 })).outcome, 'stalled');
 });

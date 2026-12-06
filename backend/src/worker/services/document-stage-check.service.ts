@@ -2,7 +2,7 @@ import { getTaskQueue, resolveTaskQueueDriver, type TaskQueue } from '../../core
 import type { DocumentProcessingStageWatchdog, ProcessingStageJob } from './document-processing-stage-watchdog.service.js';
 import { STAGE_CHECK_GRACE_MS } from './document-processing-stage-watchdog.service.js';
 
-export type StageCheckSchedule = { jobId: string; documentId: string; attempts: number; stage: string; timeoutMs: number; stageStartedAt: string; /** reagendamento: a chave inclui o novo início para não ser deduplicada pela tarefa original. */ rescheduled?: boolean };
+export type StageCheckSchedule = { jobId: string; documentId: string; attempts: number; stage: string; timeoutMs: number; stageStartedAt: string; /** reagendamento: a chave inclui o novo início para não ser deduplicada pela tarefa original. */ rescheduled?: boolean; /** sufixo extra da chave (ex.: retry-<epoch>) quando o início da etapa não mudou. */ keySuffix?: string };
 
 /** Chave estável: um check por job + tentativa + etapa (mesma chave do evento stalled). */
 export function stageCheckIdempotencyKey(input: { jobId: string; attempts: number; stage: string }) {
@@ -23,7 +23,7 @@ export async function scheduleDocumentStageCheck(
   try {
     await (deps.queue ?? getTaskQueue()).enqueue('document-stage-check', {
       jobId: input.jobId, documentId: input.documentId, attempts: input.attempts, stage: input.stage, stageStartedAt: input.stageStartedAt,
-    }, { idempotencyKey: input.rescheduled ? `${stageCheckIdempotencyKey(input)}:${input.stageStartedAt}` : stageCheckIdempotencyKey(input), delaySeconds });
+    }, { idempotencyKey: input.rescheduled ? `${stageCheckIdempotencyKey(input)}:${input.stageStartedAt}${input.keySuffix ? `:${input.keySuffix}` : ''}` : stageCheckIdempotencyKey(input), delaySeconds });
     return true;
   } catch (error) {
     console.warn('Falha ao agendar verificação de etapa do documento', { event: 'document_stage.check_enqueue_failed', jobId: input.jobId, stage: input.stage, errorType: error instanceof Error ? error.name : 'UnknownError' });
@@ -53,9 +53,9 @@ export function createDocumentStageCheckHandler(deps: {
       const snapshot = job.inputSnapshot && typeof job.inputSnapshot === 'object' ? job.inputSnapshot as Record<string, unknown> : {};
       const startedAt = typeof snapshot.stageStartedAt === 'string' ? snapshot.stageStartedAt : undefined;
       const timeoutMs = typeof snapshot.timeoutMs === 'number' ? snapshot.timeoutMs : undefined;
-      if (startedAt && timeoutMs !== undefined && startedAt !== payload.stageStartedAt) {
+      if (startedAt && timeoutMs !== undefined) {
         const remainingMs = Date.parse(startedAt) + timeoutMs + (deps.graceMs ?? STAGE_CHECK_GRACE_MS) - now();
-        await deps.reschedule({ jobId: job.id, documentId: job.documentId, attempts: job.attempts, stage: payload.stage, timeoutMs: Math.max(0, remainingMs - (deps.graceMs ?? STAGE_CHECK_GRACE_MS)), stageStartedAt: startedAt, rescheduled: true });
+        await deps.reschedule({ jobId: job.id, documentId: job.documentId, attempts: job.attempts, stage: payload.stage, timeoutMs: Math.max(0, remainingMs - (deps.graceMs ?? STAGE_CHECK_GRACE_MS)), stageStartedAt: startedAt, rescheduled: true, keySuffix: startedAt === payload.stageStartedAt ? `retry-${Math.floor(now() / 1000)}` : undefined });
       }
     }
     return { outcome };
