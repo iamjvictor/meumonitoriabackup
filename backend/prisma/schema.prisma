@@ -2817,3 +2817,11 @@ model ProcessedTask {
   @@id([queue, idempotencyKey])
   @@map("processed_tasks")
 }
+
+model ScheduledJobLease {
+  name       String   @id
+  owner      String
+  leaseUntil DateTime @map("lease_until") @db.Timestamptz(6)
+
+  @@map("scheduled_job_leases")
+}
