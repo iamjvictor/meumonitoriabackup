@@ -7,17 +7,28 @@ function requiredId(payload: unknown, field: string): string {
   return value;
 }
 
-export function createDocumentHandler(service: { process(id: string, context: { jobId?: string; attempt: number; signal?: AbortSignal; fenceToken?: string }): Promise<unknown> }, markFailed: (id: string, message: string) => Promise<unknown>): TaskHandler<'monitor-documents'> {
+type DocumentProcessContext = { jobId?: string; attempt: number; signal?: AbortSignal; fenceToken?: string; onFinalFailure?: (error: unknown) => Promise<unknown> };
+
+/**
+ * Serviços com `handlesFinalFailure = true` (DocumentWorkerService) gravam a falha final dentro do próprio fence,
+ * via context.onFinalFailure; para os demais o handler grava como antes.
+ */
+export function createDocumentHandler(service: { process(id: string, context: DocumentProcessContext): Promise<unknown>; handlesFinalFailure?: boolean }, markFailed: (id: string, message: string) => Promise<unknown>): TaskHandler<'monitor-documents'> {
   return async (payload, context) => {
     const id = requiredId(payload, 'documentId');
+    const isFinalAttempt = context.maxAttempts !== undefined && context.attempt >= context.maxAttempts;
+    const recordFailure = (error: unknown) => markFailed(id, error instanceof Error ? error.message : String(error));
     try {
       context.signal?.throwIfAborted();
-      const result = await service.process(id, { jobId: context.taskName, attempt: context.attempt, signal: context.signal, fenceToken: context.fenceToken });
+      const result = await service.process(id, {
+        jobId: context.taskName, attempt: context.attempt, signal: context.signal, fenceToken: context.fenceToken,
+        ...(service.handlesFinalFailure && isFinalAttempt ? { onFinalFailure: recordFailure } : {}),
+      });
       context.signal?.throwIfAborted();
       return result;
     } catch (error) {
-      if (!context.signal?.aborted && !(error instanceof FenceLostError) && context.maxAttempts !== undefined && context.attempt >= context.maxAttempts) {
-        await markFailed(id, error instanceof Error ? error.message : String(error));
+      if (!service.handlesFinalFailure && !context.signal?.aborted && !(error instanceof FenceLostError) && isFinalAttempt) {
+        await recordFailure(error);
       }
       throw error;
     }
