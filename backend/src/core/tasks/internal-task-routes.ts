@@ -16,6 +16,8 @@ export type InternalTaskRoutesOptions = {
   domainIdempotentQueues?: QueueName[];
   maxAttempts?: Partial<Record<QueueName, number>>;
   validate?: Partial<Record<QueueName, (body: unknown) => boolean>>;
+  /** POST /internal/tasks/reconcile-documents (Cloud Scheduler). */
+  reconcileDocuments?: () => Promise<{ documents: string[]; jobs: number }>;
 };
 
 const defaultValidators: Record<QueueName, (body: unknown) => boolean> = {
@@ -33,6 +35,26 @@ export async function internalTaskRoutes(app: FastifyInstance, options: Internal
   const verify = options.verify ?? createGoogleOidcVerifier();
   const domainIdempotent = new Set(options.domainIdempotentQueues ?? ['payments-webhooks']);
   const base = options.baseUrl.replace(/\/+$/, '');
+
+  if (options.reconcileDocuments) {
+    const reconcile = options.reconcileDocuments;
+    app.post(`${INTERNAL_TASKS_PREFIX}/reconcile-documents`, { config: { rateLimit: false } }, async (request, reply) => {
+      try {
+        await authenticateCloudTask(request.headers.authorization, options.audience ?? `${base}${request.url.split('?')[0]}`, options.invokerServiceAccount, verify);
+      } catch (error) {
+        if (error instanceof TaskAuthError) return reply.code(error.statusCode).send({ error: error.statusCode === 401 ? 'unauthorized' : 'forbidden' });
+        throw error;
+      }
+      try {
+        const result = await reconcile();
+        request.log.info({ event: 'tasks.documents_reconciled', count: result.documents.length, jobs: result.jobs }, 'Documentos abandonados reconciliados');
+        return reply.code(200).send({ status: 'ok', reconciled: result.documents.length, jobs: result.jobs });
+      } catch (error) {
+        request.log.error({ event: 'tasks.documents_reconcile_failed', errorType: error instanceof Error ? error.name : 'Unknown' }, 'Falha no reconciliador');
+        return reply.code(500).send({ status: 'retry' });
+      }
+    });
+  }
 
   app.post<{ Params: { route: string } }>(`${INTERNAL_TASKS_PREFIX}/:route`, { config: { rateLimit: false } }, async (request, reply) => {
     const queue = queueFromRoute(request.params.route);

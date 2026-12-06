@@ -3,6 +3,7 @@ import type { Redis } from 'ioredis';
 import { prisma } from '../../lib/prisma.js';
 import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from '../../modules/payments/jobs/payment-webhook.processor.js';
 import { internalTaskRoutes } from './internal-task-routes.js';
+import { documentStaleMsFromEnv, reconcileStaleDocuments } from './document-reconciler.js';
 import { PrismaProcessedTaskStore } from './processed-tasks.js';
 import type { TaskHandler, TaskHandlers, QueueName } from './task-queue.js';
 import { createDocumentHandler, createQuestionBankHandler, createWeeklySimulationHandler } from './handlers/handlers.js';
@@ -42,6 +43,7 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
     baseUrl,
     audience: source.CLOUD_TASKS_AUDIENCE?.trim() || undefined,
     store: new PrismaProcessedTaskStore(prisma),
+    reconcileDocuments: () => reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) }),
     maxAttempts: { 'payments-webhooks': 10, 'monitor-documents': 5, 'monitor-question-bank-materialization': 5, 'monitor-weekly-simulations': 5 },
   });
   return true;
