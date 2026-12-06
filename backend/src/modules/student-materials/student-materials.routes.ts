@@ -43,7 +43,12 @@ export async function studentMaterialsRoutes(app: FastifyInstance, options: Stud
     const part = await req.file({ limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
     if (!part) fail('MATERIAL_FILE_REQUIRED', 400, 'Selecione um arquivo PDF.');
     if (part.mimetype !== 'application/pdf') fail('INVALID_MATERIAL_TYPE', 400, 'Envie um arquivo PDF.');
-    const bytes = await part.toBuffer();
+    let bytes: Buffer;
+    try { bytes = await part.toBuffer(); } catch (error) {
+      if (error instanceof Error && (error as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') fail('MATERIAL_FILE_TOO_LARGE', 413, 'O arquivo excede o tamanho máximo permitido.');
+      throw error;
+    }
+    if (part.file.truncated) fail('MATERIAL_FILE_TOO_LARGE', 413, 'O arquivo excede o tamanho máximo permitido.');
     if (!bytes.length || bytes.length > MAX_UPLOAD_BYTES || bytes.subarray(0, 5).toString() !== '%PDF-') fail('INVALID_MATERIAL_FILE', 400, 'O arquivo PDF é inválido.');
     let storedBytes = bytes;
     if (bytes.length > MAX_BYTES) {
