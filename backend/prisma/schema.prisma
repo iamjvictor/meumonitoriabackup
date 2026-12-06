@@ -2803,6 +2803,7 @@ model ProcessedTask {
   status         String
   attempts       Int       @default(1)
   leaseUntil     DateTime? @map("lease_until")
+  owner          String?
   processedAt    DateTime? @map("processed_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")

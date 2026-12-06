@@ -5,7 +5,7 @@ import { CloudTasksTaskQueue } from '../drivers/cloud-tasks-task-queue.js';
 import { BullMqTaskQueue } from '../drivers/bullmq-task-queue.js';
 import { RoutingTaskQueue } from '../index.js';
 import { internalTaskRoutes } from '../internal-task-routes.js';
-import { InMemoryProcessedTaskStore } from '../processed-tasks.js';
+import { InMemoryProcessedTaskStore, runIdempotent, TaskLeaseLostError } from '../processed-tasks.js';
 import { cloudTaskId, PermanentTaskError, resolveTaskQueueDriver, type QueueName, type TaskHandlers } from '../task-queue.js';
 import { signFakeOidcToken, verifyFakeOidcToken } from './helpers/fake-oidc.js';
 import { makeTaskPayload } from './helpers/payload-factory.js';
@@ -165,5 +165,34 @@ test('idempotência: payments-webhooks entregue 2x libera acesso 1x', async () =
   assert.equal((await req()).statusCode, 200);
   assert.equal((await req()).statusCode, 200);
   assert.equal(accessGranted, 1); assert.equal(invalidations, 1); assert.equal(state.get('evt_1'), 'PROCESSED');
+  await app.close();
+});
+
+test('lease renovado durante execução longa impede segunda execução', async () => {
+  const store = new InMemoryProcessedTaskStore(); let effects = 0;
+  const first = runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; await new Promise((r) => setTimeout(r, 120)); }, { leaseMs: 30 });
+  await new Promise((r) => setTimeout(r, 70));
+  await assert.rejects(runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; }, { leaseMs: 30 }), { name: 'TaskInProgressError' });
+  await first;
+  assert.equal(effects, 1);
+});
+
+test('execução que perdeu o lease não grava conclusão sobre a nova', async () => {
+  const store = new InMemoryProcessedTaskStore();
+  const stolen = runIdempotent(store, 'monitor-documents', 'perdida', async () => {
+    const row = store.rows.get('monitor-documents\0perdida')!; row.leaseUntil = 0; // simula processo congelado
+    assert.equal((await store.claim('monitor-documents', 'perdida', 60_000)).status, 'claimed');
+  }, { leaseMs: 60_000 });
+  await assert.rejects(stolen, (e) => e instanceof TaskLeaseLostError);
+  assert.equal(store.rows.get('monitor-documents\0perdida')!.status, 'PROCESSING');
+});
+
+test('tarefa autenticada sem X-CloudTasks-TaskName é descartada sem efeito', async () => {
+  let effects = 0;
+  const app = await buildApp({ 'monitor-documents': async () => { effects += 1; } });
+  const req = () => app.inject({ method: 'POST', url: '/internal/tasks/document', headers: { authorization: tokenFor('document') }, payload: { documentId: 'd1' } });
+  const [a, b] = [await req(), await req()];
+  assert.equal(a.statusCode, 200); assert.equal(a.json().reason, 'missing_task_name'); assert.equal(b.statusCode, 200);
+  assert.equal(effects, 0);
   await app.close();
 });

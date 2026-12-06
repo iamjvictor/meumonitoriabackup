@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticateCloudTask, createGoogleOidcVerifier, TaskAuthError, type OidcTokenVerifier } from './oidc-verifier.js';
-import { runIdempotent, TaskInProgressError, type ProcessedTaskStore } from './processed-tasks.js';
+import { runIdempotent, TaskInProgressError, TaskLeaseLostError, type ProcessedTaskStore } from './processed-tasks.js';
 import { INTERNAL_TASKS_PREFIX, PermanentTaskError, queueFromRoute, type QueueName, type TaskHandler, type TaskHandlers } from './task-queue.js';
 
 export type InternalTaskRoutesOptions = {
@@ -57,9 +57,15 @@ export async function internalTaskRoutes(app: FastifyInstance, options: Internal
       return reply.code(200).send({ status: 'discarded', reason: 'invalid_payload' });
     }
 
+    if (!domainIdempotent.has(queue) && !taskName) {
+      // Fail-closed: sem nome não há chave de deduplicação; o Cloud Tasks sempre envia o header.
+      request.log.warn({ ...log, event: 'tasks.internal_payload_discarded', reason: 'missing_task_name' }, 'Tarefa sem X-CloudTasks-TaskName descartada');
+      return reply.code(200).send({ status: 'discarded', reason: 'missing_task_name' });
+    }
+
     const context = { attempt: retryCount + 1, maxAttempts: options.maxAttempts?.[queue], taskName };
     try {
-      if (domainIdempotent.has(queue) || !taskName) {
+      if (domainIdempotent.has(queue)) {
         await handler(request.body as never, context);
       } else {
         const outcome = await runIdempotent(options.store, queue, taskName, () => handler(request.body as never, context), { isPermanent: (e) => e instanceof PermanentTaskError });
@@ -75,7 +81,7 @@ export async function internalTaskRoutes(app: FastifyInstance, options: Internal
         request.log.warn({ ...log, event: 'tasks.internal_permanent_discarded', reason: error.reason }, 'Tarefa descartada por erro permanente');
         return reply.code(200).send({ status: 'discarded', reason: error.reason });
       }
-      const status = error instanceof TaskInProgressError ? 503 : 500;
+      const status = error instanceof TaskInProgressError || error instanceof TaskLeaseLostError ? 503 : 500;
       request.log.error({ ...log, event: 'tasks.internal_transient_failure', errorType: error instanceof Error ? error.name : 'Unknown' }, 'Falha transitória; Cloud Tasks retentará');
       return reply.code(status).send({ status: 'retry' });
     }

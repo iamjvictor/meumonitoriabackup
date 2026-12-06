@@ -25,9 +25,16 @@ test('PrismaProcessedTaskStore: concluir 1x, ocupado, falha libera retentativa, 
     assert.deepEqual(retried, { skipped: false, result: 'ok' });
 
     const stale = `${key}-s`;
-    assert.equal(await store.claim('monitor-question-bank-materialization', stale, -1000), 'claimed');
-    assert.equal(await store.claim('monitor-question-bank-materialization', stale, 60_000), 'claimed');
-    assert.equal(await store.claim('monitor-question-bank-materialization', stale, 60_000), 'busy');
+    const old = await store.claim('monitor-question-bank-materialization', stale, -1000);
+    const fresh = await store.claim('monitor-question-bank-materialization', stale, 60_000);
+    assert.equal(old.status, 'claimed'); assert.equal(fresh.status, 'claimed');
+    assert.equal((await store.claim('monitor-question-bank-materialization', stale, 60_000)).status, 'busy');
+    // fencing: dono antigo não renova, não conclui nem falha a execução nova
+    if (old.status !== 'claimed' || fresh.status !== 'claimed') throw new Error('claim');
+    assert.equal(await store.renew('monitor-question-bank-materialization', stale, old.owner, 60_000), false);
+    assert.equal(await store.complete('monitor-question-bank-materialization', stale, old.owner, 'DONE'), false);
+    assert.equal(await store.fail('monitor-question-bank-materialization', stale, old.owner), false);
+    assert.equal(await store.complete('monitor-question-bank-materialization', stale, fresh.owner, 'DONE'), true);
     const rows = await pool.query('SELECT status, attempts FROM processed_tasks WHERE idempotency_key = $1', [failing]);
     assert.deepEqual(rows.rows[0], { status: 'DONE', attempts: 2 });
   } finally {

@@ -1,77 +1,116 @@
+import { randomUUID } from 'node:crypto';
 import type { QueueName } from './task-queue.js';
 
-export type ClaimResult = 'claimed' | 'done' | 'busy';
+export type ClaimResult = { status: 'claimed'; owner: string } | { status: 'done' } | { status: 'busy' };
 
+/** Todas as escritas após o claim exigem o owner (fencing): execução antiga com lease vencido não altera o estado da nova. */
 export interface ProcessedTaskStore {
-  /** Atômico: cria PROCESSING, ou reassume FAILED/PROCESSING com lease vencido. */
   claim(queue: QueueName, key: string, leaseMs: number): Promise<ClaimResult>;
-  complete(queue: QueueName, key: string, status: 'DONE' | 'DISCARDED'): Promise<void>;
-  fail(queue: QueueName, key: string): Promise<void>;
+  renew(queue: QueueName, key: string, owner: string, leaseMs: number): Promise<boolean>;
+  complete(queue: QueueName, key: string, owner: string, status: 'DONE' | 'DISCARDED'): Promise<boolean>;
+  fail(queue: QueueName, key: string, owner: string): Promise<boolean>;
 }
 
 export class TaskInProgressError extends Error {
   constructor() { super('Tarefa em processamento por outra entrega'); this.name = 'TaskInProgressError'; }
 }
+export class TaskLeaseLostError extends Error {
+  constructor() { super('Lease da tarefa perdido para outra entrega'); this.name = 'TaskLeaseLostError'; }
+}
+
+type Db = { $executeRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<number>; $queryRaw: <T>(query: TemplateStringsArray, ...values: unknown[]) => Promise<T> };
 
 export class PrismaProcessedTaskStore implements ProcessedTaskStore {
-  constructor(private readonly db: { $executeRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<number>; $queryRaw: <T>(query: TemplateStringsArray, ...values: unknown[]) => Promise<T> }) {}
+  constructor(private readonly db: Db) {}
 
   async claim(queue: QueueName, key: string, leaseMs: number): Promise<ClaimResult> {
+    const owner = randomUUID();
     const lease = new Date(Date.now() + leaseMs);
     const rows = await this.db.$queryRaw<{ status: string }[]>`
-      INSERT INTO processed_tasks (queue, idempotency_key, status, lease_until)
-      VALUES (${queue}, ${key}, 'PROCESSING', ${lease})
+      INSERT INTO processed_tasks (queue, idempotency_key, status, lease_until, owner)
+      VALUES (${queue}, ${key}, 'PROCESSING', ${lease}, ${owner})
       ON CONFLICT (queue, idempotency_key) DO UPDATE
-        SET status = 'PROCESSING', lease_until = ${lease}, attempts = processed_tasks.attempts + 1, updated_at = now()
+        SET status = 'PROCESSING', lease_until = ${lease}, owner = ${owner}, attempts = processed_tasks.attempts + 1, updated_at = now()
         WHERE processed_tasks.status = 'FAILED'
            OR (processed_tasks.status = 'PROCESSING' AND processed_tasks.lease_until < now())
       RETURNING status`;
-    if (rows.length === 1) return 'claimed';
+    if (rows.length === 1) return { status: 'claimed', owner };
     const current = await this.db.$queryRaw<{ status: string }[]>`
       SELECT status FROM processed_tasks WHERE queue = ${queue} AND idempotency_key = ${key}`;
-    return current[0]?.status === 'PROCESSING' ? 'busy' : 'done';
+    return current[0]?.status === 'PROCESSING' ? { status: 'busy' } : { status: 'done' };
   }
 
-  async complete(queue: QueueName, key: string, status: 'DONE' | 'DISCARDED') {
-    await this.db.$executeRaw`UPDATE processed_tasks SET status = ${status}, processed_at = now(), lease_until = NULL, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key}`;
+  async renew(queue: QueueName, key: string, owner: string, leaseMs: number) {
+    const lease = new Date(Date.now() + leaseMs);
+    return (await this.db.$executeRaw`UPDATE processed_tasks SET lease_until = ${lease}, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key} AND owner = ${owner} AND status = 'PROCESSING'`) === 1;
   }
 
-  async fail(queue: QueueName, key: string) {
-    await this.db.$executeRaw`UPDATE processed_tasks SET status = 'FAILED', lease_until = NULL, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key}`;
+  async complete(queue: QueueName, key: string, owner: string, status: 'DONE' | 'DISCARDED') {
+    return (await this.db.$executeRaw`UPDATE processed_tasks SET status = ${status}, processed_at = now(), lease_until = NULL, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key} AND owner = ${owner} AND status = 'PROCESSING'`) === 1;
+  }
+
+  async fail(queue: QueueName, key: string, owner: string) {
+    return (await this.db.$executeRaw`UPDATE processed_tasks SET status = 'FAILED', lease_until = NULL, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key} AND owner = ${owner} AND status = 'PROCESSING'`) === 1;
   }
 }
 
 export class InMemoryProcessedTaskStore implements ProcessedTaskStore {
-  readonly rows = new Map<string, { status: string; leaseUntil: number }>();
+  readonly rows = new Map<string, { status: string; leaseUntil: number; owner?: string }>();
   async claim(queue: QueueName, key: string, leaseMs: number): Promise<ClaimResult> {
     const id = `${queue}\0${key}`;
     const row = this.rows.get(id);
     if (!row || row.status === 'FAILED' || (row.status === 'PROCESSING' && row.leaseUntil < Date.now())) {
-      this.rows.set(id, { status: 'PROCESSING', leaseUntil: Date.now() + leaseMs });
-      return 'claimed';
+      const owner = randomUUID();
+      this.rows.set(id, { status: 'PROCESSING', leaseUntil: Date.now() + leaseMs, owner });
+      return { status: 'claimed', owner };
     }
-    return row.status === 'PROCESSING' ? 'busy' : 'done';
+    return row.status === 'PROCESSING' ? { status: 'busy' } : { status: 'done' };
   }
-  async complete(queue: QueueName, key: string, status: 'DONE' | 'DISCARDED') { this.rows.set(`${queue}\0${key}`, { status, leaseUntil: 0 }); }
-  async fail(queue: QueueName, key: string) { this.rows.set(`${queue}\0${key}`, { status: 'FAILED', leaseUntil: 0 }); }
+  private owned(queue: QueueName, key: string, owner: string) {
+    const row = this.rows.get(`${queue}\0${key}`);
+    return row && row.owner === owner && row.status === 'PROCESSING' ? row : undefined;
+  }
+  async renew(queue: QueueName, key: string, owner: string, leaseMs: number) {
+    const row = this.owned(queue, key, owner); if (!row) return false; row.leaseUntil = Date.now() + leaseMs; return true;
+  }
+  async complete(queue: QueueName, key: string, owner: string, status: 'DONE' | 'DISCARDED') {
+    const row = this.owned(queue, key, owner); if (!row) return false; Object.assign(row, { status, leaseUntil: 0 }); return true;
+  }
+  async fail(queue: QueueName, key: string, owner: string) {
+    const row = this.owned(queue, key, owner); if (!row) return false; Object.assign(row, { status: 'FAILED', leaseUntil: 0 }); return true;
+  }
 }
+
+/** Lease padrão maior que o prazo máximo de despacho do Cloud Tasks (30 min); renovado enquanto fn executa. */
+export const DEFAULT_TASK_LEASE_MS = 40 * 60_000;
 
 /**
  * R6 — executa fn no máximo uma vez com sucesso por (queue, key).
- * Já concluída → { skipped: true }. Em andamento → TaskInProgressError (transitório, 5xx/retentativa).
- * Erro em fn → FAILED (permite retentativa) e propaga.
+ * Já concluída → { skipped: true }. Em andamento → TaskInProgressError (5xx/retentativa).
+ * O lease é renovado a cada leaseMs/3 enquanto fn roda, então só vence se o processo morrer.
+ * Se o lease for perdido mesmo assim, o resultado não é gravado e TaskLeaseLostError é lançado.
  */
 export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: () => Promise<T>, options: { leaseMs?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
-  const claim = await store.claim(queue, key, options.leaseMs ?? 15 * 60_000);
-  if (claim === 'done') return { skipped: true };
-  if (claim === 'busy') throw new TaskInProgressError();
+  const leaseMs = options.leaseMs ?? DEFAULT_TASK_LEASE_MS;
+  const claim = await store.claim(queue, key, leaseMs);
+  if (claim.status === 'done') return { skipped: true };
+  if (claim.status === 'busy') throw new TaskInProgressError();
+  const { owner } = claim;
+  let leaseLost = false;
+  const heartbeat = setInterval(() => {
+    void store.renew(queue, key, owner, leaseMs).then((ok) => { if (!ok) leaseLost = true; }).catch(() => undefined);
+  }, Math.max(1, Math.floor(leaseMs / 3)));
+  heartbeat.unref?.();
   try {
     const result = await fn();
-    await store.complete(queue, key, 'DONE');
+    clearInterval(heartbeat);
+    if (leaseLost || !(await store.complete(queue, key, owner, 'DONE'))) throw new TaskLeaseLostError();
     return { skipped: false, result };
   } catch (error) {
-    if (options.isPermanent?.(error)) await store.complete(queue, key, 'DISCARDED');
-    else await store.fail(queue, key);
+    clearInterval(heartbeat);
+    if (error instanceof TaskLeaseLostError) throw error;
+    if (options.isPermanent?.(error)) await store.complete(queue, key, owner, 'DISCARDED');
+    else await store.fail(queue, key, owner);
     throw error;
   }
 }
