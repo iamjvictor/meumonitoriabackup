@@ -63,6 +63,25 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
         sync: (accountId) => module.syncAccountWebhook.execute(accountId, environment),
       }) as Job;
     },
+    'question-bank-recovery': async () => {
+      const [{ createQuestionBankRecoveryJob }, { MonitorRepository }, { getTaskQueue }, { enqueueQuestionBank }] = await Promise.all([
+        import('./jobs/question-bank-recovery.job.js'), import('../../repositories/monitor.repository.js'), import('../tasks/index.js'), import('../tasks/producer.js'),
+        import('../tasks/register-queues.js'),
+      ]);
+      const repository = new MonitorRepository();
+      return createQuestionBankRecoveryJob({
+        store,
+        listRecoverable: (limit) => repository.findRecoverableQuestionBankMaterializationRuns(limit),
+        enqueue: (runId, generation) => enqueueQuestionBank(getTaskQueue(), runId, generation),
+      }) as Job;
+    },
+    'daily-challenge': async () => {
+      const [{ createDailyChallengeJob }, { DailyChallengeGenerationService }] = await Promise.all([
+        import('./jobs/daily-challenge.job.js'), import('../../modules/daily_challgens/services/daily-challenge-generation.service.js'),
+      ]);
+      const service = new DailyChallengeGenerationService();
+      return createDailyChallengeJob({ store, generate: (now, options) => service.generateForDate(now, options as never) as never }) as Job;
+    },
   };
 }
 

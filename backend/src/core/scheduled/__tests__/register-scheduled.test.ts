@@ -22,7 +22,7 @@ test('registra e delega para a fábrica da rotina, criando o job uma vez', async
     assert.ok(res.statusCode < 300, res.body);
   }
   assert.equal(built, 1); assert.equal(inputs.length, 2);
-  const missing = await app.inject({ method: 'POST', url: '/internal/scheduled/daily-challenge', headers: { authorization: 'Bearer t' } });
+  const missing = await app.inject({ method: 'POST', url: '/internal/scheduled/question-bank-recovery', headers: { authorization: 'Bearer t' } });
   assert.ok(missing.statusCode >= 500, missing.body);
   await app.close();
 });
