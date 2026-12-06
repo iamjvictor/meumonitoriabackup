@@ -67,3 +67,22 @@ test('worker.ts não importa estaticamente módulos que abrem conexão de fila n
   }
   assert.doesNotMatch(source, /new Worker</);
 });
+
+test('close continua nas demais filas quando um Worker ou closeExtra falha', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const closed: string[] = []; const extra: string[] = [];
+  const Worker = class {
+    constructor(readonly name: string) {}
+    on() { return this; }
+    async close() { if (this.name === 'monitor-weekly-simulations') throw new Error('close falhou'); closed.push(this.name); }
+  } as unknown as WorkerConstructor;
+  const consumers = await startQueueConsumers({
+    Worker, env: {}, connectionFor: () => ({}),
+    handlers: { document: async () => 0, weeklySimulation: async () => 0, paymentWebhook: async () => 0, questionBank: async () => 0 },
+    closeExtra: async (q) => { if (q === 'payments-webhooks') throw new Error('extra falhou'); extra.push(q); },
+  });
+  const result = await consumers.close();
+  assert.deepEqual(closed, ['monitor-documents', 'payments-webhooks', 'monitor-question-bank-materialization']);
+  assert.deepEqual(extra, ['monitor-documents', 'monitor-weekly-simulations', 'monitor-question-bank-materialization']);
+  assert.deepEqual(result.failures, ['monitor-weekly-simulations', 'payments-webhooks']);
+});

@@ -6,7 +6,7 @@ import { markDocumentFailed } from './repositories/document-worker.repository.js
 import { createPrismaDocumentEntityFence, DocumentWorkerService } from './worker/services/document-worker.service.js';
 import { startDailyChallengeScheduler } from './modules/daily_challgens/services/daily-challenge-scheduler.service.js';
 import { WeeklySimulationWorkerService } from './modules/weekly-simulations/services/weekly-simulation-worker.service.js';
-import { getPaymentWebhookQueueConnection } from './modules/payments/jobs/payment-webhook.queue.js';
+import { closePaymentWebhookQueue, getPaymentWebhookQueueConnection } from './modules/payments/jobs/payment-webhook.queue.js';
 import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from './modules/payments/jobs/payment-webhook.processor.js';
 import { PrismaPaymentWebhookRepository } from './modules/payments/infrastructure/persistence/prisma-webhook.repository.js';
 import { PaymentWebhookRecoveryJob } from './modules/payments/jobs/payment-recovery.job.js';
@@ -148,6 +148,7 @@ const queueConsumers = await startQueueConsumers({
   },
   closeExtra: async (queue) => {
     if (queue === 'monitor-question-bank-materialization') await (await import('./queues/question-bank-materialization.queue.js')).closeQuestionBankMaterializationQueue();
+    if (queue === 'payments-webhooks') await closePaymentWebhookQueue();
   },
 });
 

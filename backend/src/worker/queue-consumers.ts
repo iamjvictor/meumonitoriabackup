@@ -88,11 +88,18 @@ export async function startQueueConsumers(deps: {
   console.log('Consumidores BullMQ do worker', { event: 'worker.bullmq_consumers', queues: started.map(({ queue }) => queue) });
   return {
     queues: started.map(({ queue }) => queue),
+    /** Fecha todas as filas mesmo se alguma falhar; erros viram log JSON e o shutdown segue. */
     async close() {
+      const failures: QueueName[] = [];
       for (const { queue, worker } of started) {
-        await worker.close();
-        await deps.closeExtra?.(queue);
+        for (const [step, action] of [['worker', () => worker.close()], ['extra', () => deps.closeExtra?.(queue)]] as const) {
+          try { await action(); } catch (error) {
+            failures.push(queue);
+            console.error(JSON.stringify({ level: 'error', event: 'worker.bullmq_consumer_close_failed', queue, step, error: error instanceof Error ? { name: error.name, message: error.message } : String(error) }));
+          }
+        }
       }
+      return { failures };
     },
   };
 }
