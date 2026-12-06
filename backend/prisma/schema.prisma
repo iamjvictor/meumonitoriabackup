@@ -268,6 +268,8 @@ model QuestionBankMaterializationRun {
   errorMessage  String?                           @map("error_message") @db.Text
   createdAt     DateTime                          @default(now()) @map("created_at")
   updatedAt     DateTime                          @updatedAt @map("updated_at")
+  processingToken   String?   @map("processing_token") @db.Text
+  processingTokenAt DateTime? @map("processing_token_at") @db.Timestamp(3)
 
   monitor Monitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
 
@@ -305,6 +307,8 @@ model MonitorDocument {
   errorMessage      String?        @map("error_message")
   createdAt         DateTime       @default(now()) @map("created_at")
   updatedAt         DateTime       @updatedAt @map("updated_at")
+  processingToken   String?        @map("processing_token") @db.Text
+  processingTokenAt DateTime?      @map("processing_token_at") @db.Timestamp(3)
 
   teacher                   Teacher                       @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   monitor                   Monitor                       @relation(fields: [monitorId], references: [id], onDelete: Cascade)
@@ -1270,6 +1274,8 @@ model WeeklySimulation {
   failureMessage     String?                @map("failure_message")
   createdAt          DateTime               @default(now()) @map("created_at")
   updatedAt          DateTime               @updatedAt @map("updated_at")
+  processingToken   String?                @map("processing_token") @db.Text
+  processingTokenAt DateTime?              @map("processing_token_at") @db.Timestamp(3)
 
   student Student                @relation(fields: [studentId], references: [id], onDelete: Cascade)
   monitor Monitor                @relation(fields: [monitorId], references: [id], onDelete: Cascade)

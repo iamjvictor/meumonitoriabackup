@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { FakeClock } from './helpers/fake-clock.js';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -7,8 +9,11 @@ import { InMemoryProcessedTaskStore, PrismaProcessedTaskStore, runIdempotent, Ta
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+
 /** Cenário do QA 2: renovação falha (banco indisponível) até o lease vencer; segunda entrega readquire. */
-async function scenario(base: ProcessedTaskStore, key: string) {
+/** realLeaseWaitMs: o store Postgres vence o lease por now() do banco, que o relógio falso não controla. */
+async function scenario(base: ProcessedTaskStore, key: string, realLeaseWaitMs = 0) {
+  const clock = new FakeClock();
   let renewFails = true;
   const store: ProcessedTaskStore = {
     claim: (...a) => base.claim(...a),
@@ -19,21 +24,30 @@ async function scenario(base: ProcessedTaskStore, key: string) {
   const LEASE = 300;
   let effects = 0; let firstAbortedAt = 0;
   const handler = async (signal: AbortSignal) => {
-    signal.addEventListener('abort', () => { firstAbortedAt ||= Date.now(); });
-    await sleep(LEASE * 1.5); // trabalho longo; o lease venceria no meio
+    signal.addEventListener('abort', () => { firstAbortedAt ||= clock.now(); });
+    clock.tick(LEASE * 1.5); // trabalho longo; o lease venceria no meio
     signal.throwIfAborted(); // guarda antes do efeito
     effects += 1;
   };
-  const first = runIdempotent(store, 'monitor-documents', key, handler, { leaseMs: LEASE });
-  await sleep(LEASE + 100); // lease já vencido no store
+  const first = runIdempotent(store, 'monitor-documents', key, handler, { leaseMs: LEASE, clock });
+  const firstOutcome = first.then(() => null, (error: unknown) => error); // evita rejeição não tratada durante a espera real
+  await Promise.resolve();
+  await Promise.resolve();
+  clock.tick(LEASE + 100); // lease já vencido no store
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  // O abort da primeira entrega já ocorreu pelo relógio falso; aqui só esperamos o lease vencer no banco.
+  if (realLeaseWaitMs > 0) await new Promise((resolve) => setTimeout(resolve, realLeaseWaitMs));
   renewFails = false;
-  const secondClaimAt = Date.now();
-  const second = await runIdempotent(store, 'monitor-documents', key, async (signal) => { signal.throwIfAborted(); effects += 1; }, { leaseMs: LEASE });
-  await assert.rejects(first, (e) => e instanceof TaskLeaseLostError);
+  const secondClaimAt = clock.now();
+  // Lease longo na segunda entrega: sob carga, um lease de 300 ms em tempo real abortaria a própria execução legítima.
+  const second = await runIdempotent(store, 'monitor-documents', key, async (signal) => { signal.throwIfAborted(); effects += 1; }, { leaseMs: 30_000 });
+  assert.ok((await firstOutcome) instanceof TaskLeaseLostError);
   assert.equal(second.skipped, false);
   assert.ok(firstAbortedAt > 0 && firstAbortedAt < secondClaimAt, 'primeira entrega abortou antes da readquisição');
   assert.equal(effects, 1);
-  const third = await runIdempotent(store, 'monitor-documents', key, async () => { effects += 1; }, { leaseMs: LEASE });
+  const third = await runIdempotent(store, 'monitor-documents', key, async () => { effects += 1; }, { leaseMs: LEASE, clock });
   assert.deepEqual(third, { skipped: true });
   assert.equal(effects, 1);
 }
@@ -58,8 +72,8 @@ test('heartbeat falhando até vencer o lease: efeito aplicado 1x (Postgres real)
   const pool = new pg.Pool({ connectionString: url });
   const db = new PrismaClient({ adapter: new PrismaPg(pool) });
   try {
-    const key = `qa-heartbeat-${Date.now()}`;
-    await scenario(new PrismaProcessedTaskStore(db as never), key);
+    const key = `qa-heartbeat-${randomUUID()}`;
+    await scenario(new PrismaProcessedTaskStore(db as never), key, 500);
     const row = await pool.query('SELECT status, attempts FROM processed_tasks WHERE idempotency_key = $1', [key]);
     assert.deepEqual(row.rows[0], { status: 'DONE', attempts: 2 });
   } finally { await db.$disconnect(); await pool.end(); }
@@ -110,7 +124,7 @@ test('lease calculado pelo relógio do banco: relógio da aplicação adiantado 
   const realNow = Date.now;
   try {
     const store = new PrismaProcessedTaskStore(db as never);
-    const key = `skew-${realNow()}`;
+    const key = `skew-${randomUUID()}`;
     assert.equal((await store.claim('monitor-documents', key, 60_000)).status, 'claimed');
     Date.now = () => realNow() + 10 * 60_000; // aplicação 10 min adiantada
     assert.equal((await store.claim('monitor-documents', key, 60_000)).status, 'busy');

@@ -9,6 +9,7 @@ import { InMemoryProcessedTaskStore, runIdempotent, TaskLeaseLostError } from '.
 import { cloudTaskId, PermanentTaskError, resolveTaskQueueDriver, type QueueName, type TaskHandlers } from '../task-queue.js';
 import { signFakeOidcToken, verifyFakeOidcToken } from './helpers/fake-oidc.js';
 import { makeTaskPayload } from './helpers/payload-factory.js';
+import { FakeClock } from './helpers/fake-clock.js';
 import { ProcessPaymentWebhookUseCase } from '../../../modules/payments/application/commands/process-webhook.use-case.js';
 import { createPaymentWebhookTaskHandler } from '../../../modules/payments/jobs/payment-webhook.processor.js';
 
@@ -169,10 +170,14 @@ test('idempotência: payments-webhooks entregue 2x libera acesso 1x', async () =
 });
 
 test('lease renovado durante execução longa impede segunda execução', async () => {
-  const store = new InMemoryProcessedTaskStore(); let effects = 0;
-  const first = runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; await new Promise((r) => setTimeout(r, 120)); }, { leaseMs: 30 });
-  await new Promise((r) => setTimeout(r, 70));
-  await assert.rejects(runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; }, { leaseMs: 30 }), { name: 'TaskInProgressError' });
+  const clock = new FakeClock();
+  const store = new InMemoryProcessedTaskStore(clock.now); let effects = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const first = runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; await gate; }, { leaseMs: 30, clock });
+  for (let i = 0; i < 12; i += 1) { clock.tick(10); for (let k = 0; k < 5; k += 1) await Promise.resolve(); } // 120 ms > lease, com renovações
+  await assert.rejects(runIdempotent(store, 'monitor-documents', 'longa', async () => { effects += 1; }, { leaseMs: 30, clock }), { name: 'TaskInProgressError' });
+  release();
   await first;
   assert.equal(effects, 1);
 });

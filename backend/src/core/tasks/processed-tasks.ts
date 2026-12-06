@@ -55,13 +55,14 @@ export class PrismaProcessedTaskStore implements ProcessedTaskStore {
 }
 
 export class InMemoryProcessedTaskStore implements ProcessedTaskStore {
+  constructor(private readonly now: () => number = Date.now) {}
   readonly rows = new Map<string, { status: string; leaseUntil: number; owner?: string }>();
   async claim(queue: QueueName, key: string, leaseMs: number): Promise<ClaimResult> {
     const id = `${queue}\0${key}`;
     const row = this.rows.get(id);
-    if (!row || row.status === 'FAILED' || (row.status === 'PROCESSING' && row.leaseUntil < Date.now())) {
+    if (!row || row.status === 'FAILED' || (row.status === 'PROCESSING' && row.leaseUntil < this.now())) {
       const owner = randomUUID();
-      this.rows.set(id, { status: 'PROCESSING', leaseUntil: Date.now() + leaseMs, owner });
+      this.rows.set(id, { status: 'PROCESSING', leaseUntil: this.now() + leaseMs, owner });
       return { status: 'claimed', owner };
     }
     return row.status === 'PROCESSING' ? { status: 'busy' } : { status: 'done' };
@@ -71,7 +72,7 @@ export class InMemoryProcessedTaskStore implements ProcessedTaskStore {
     return row && row.owner === owner && row.status === 'PROCESSING' ? row : undefined;
   }
   async renew(queue: QueueName, key: string, owner: string, leaseMs: number) {
-    const row = this.owned(queue, key, owner); if (!row) return false; row.leaseUntil = Date.now() + leaseMs; return true;
+    const row = this.owned(queue, key, owner); if (!row) return false; row.leaseUntil = this.now() + leaseMs; return true;
   }
   async complete(queue: QueueName, key: string, owner: string, status: 'DONE' | 'DISCARDED') {
     const row = this.owned(queue, key, owner); if (!row) return false; Object.assign(row, { status, leaseUntil: 0 }); return true;
@@ -92,7 +93,9 @@ export const DEFAULT_TASK_LEASE_MS = 40 * 60_000;
  * de modo que uma segunda entrega só readquire a tarefa depois que a primeira já parou de aplicar efeitos.
  * Execução abortada nunca grava DONE e lança TaskLeaseLostError (5xx → nova tentativa).
  */
-export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: (signal: AbortSignal, owner: string) => Promise<T>, options: { leaseMs?: number; safetyRatio?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
+type TaskClock = { now?: () => number; setInterval?: typeof setInterval; clearInterval?: typeof clearInterval; setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout };
+
+export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: (signal: AbortSignal, owner: string) => Promise<T>, options: { leaseMs?: number; safetyRatio?: number; isPermanent?: (error: unknown) => boolean; clock?: TaskClock } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
   const leaseMs = options.leaseMs ?? DEFAULT_TASK_LEASE_MS;
   const safeWindowMs = Math.max(1, Math.floor(leaseMs * (options.safetyRatio ?? 0.5)));
   const claim = await store.claim(queue, key, leaseMs);
@@ -100,17 +103,23 @@ export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueNa
   if (claim.status === 'busy') throw new TaskInProgressError();
   const { owner } = claim;
   const controller = new AbortController();
-  let lastRenewedAt = Date.now();
+  const clock = options.clock ?? {};
+  const now = clock.now ?? Date.now;
+  const scheduleInterval = clock.setInterval ?? setInterval;
+  const cancelInterval = clock.clearInterval ?? clearInterval;
+  const scheduleTimeout = clock.setTimeout ?? setTimeout;
+  const cancelTimeout = clock.clearTimeout ?? clearTimeout;
+  let lastRenewedAt = now();
   const abort = (reason: string) => { if (!controller.signal.aborted) controller.abort(new TaskLeaseLostError()); void reason; };
-  const heartbeat = setInterval(() => {
-    const startedAt = Date.now();
+  const heartbeat = scheduleInterval(() => {
+    const startedAt = now();
     store.renew(queue, key, owner, leaseMs)
       .then((ok) => { if (ok) lastRenewedAt = startedAt; else abort('lease_lost'); })
       .catch(() => undefined);
   }, Math.max(1, Math.floor(leaseMs / 5)));
-  const watchdog = setInterval(() => { if (Date.now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, Math.max(1, Math.floor(safeWindowMs / 4)));
-  const deadline = setTimeout(() => { if (Date.now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, safeWindowMs);
-  const stop = () => { clearInterval(heartbeat); clearInterval(watchdog); clearTimeout(deadline); };
+  const watchdog = scheduleInterval(() => { if (now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, Math.max(1, Math.floor(safeWindowMs / 4)));
+  const deadline = scheduleTimeout(() => { if (now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, safeWindowMs);
+  const stop = () => { cancelInterval(heartbeat); cancelInterval(watchdog); cancelTimeout(deadline); };
   try {
     const result = await fn(controller.signal, owner);
     stop();
