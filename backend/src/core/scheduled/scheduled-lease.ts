@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { ScheduledItemError } from './jobs/item-error.js';
+
+export class ScheduledEffectTimeoutError extends Error {
+  constructor(readonly job: string, readonly timeoutMs: number) { super(`Efeito agendado excedeu ${timeoutMs} ms em ${job}`); this.name = 'ScheduledEffectTimeoutError'; }
+}
 
 export class ScheduledLeaseLostError extends Error {
   constructor() { super('Scheduled job lease lost'); this.name = 'ScheduledLeaseLostError'; }
 }
 
 export class ScheduledLeaseStore {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly effectTimeoutMs = 20_000) {}
 
   async claim(name: string, leaseMs: number): Promise<string | null> {
     const owner = randomUUID();
@@ -36,7 +41,14 @@ export class ScheduledLeaseStore {
       await client.query('BEGIN');
       const lock = await client.query('SELECT name FROM scheduled_job_leases WHERE name = $1 AND owner = $2 AND lease_until > clock_timestamp() FOR UPDATE', [name, owner]);
       if (lock.rowCount !== 1) throw new ScheduledLeaseLostError();
-      const result = await effect(client);
+      // O FOR UPDATE bloqueia o renew do lease: limita o efeito a bem menos que lease/2 (padrão 20 s com lease de 60 s).
+      const running = effect(client);
+      running.catch(() => undefined);
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        running,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ScheduledItemError(new ScheduledEffectTimeoutError(name, this.effectTimeoutMs))), this.effectTimeoutMs); }),
+      ]).finally(() => clearTimeout(timer));
       await client.query('COMMIT');
       return result;
     } catch (error) {

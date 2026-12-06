@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { ensureLeaseTable } from './ensure-lease-table.js';
 import { ScheduledLeaseStore } from '../scheduled-lease.js';
 import { createQuestionBankRecoveryJob } from '../jobs/question-bank-recovery.job.js';
 import { createDailyChallengeJob } from '../jobs/daily-challenge.job.js';
@@ -9,6 +10,8 @@ const url = process.env.SCHEDULED_TEST_DATABASE_URL;
 const input = () => ({ signal: new AbortController().signal, deadlineAt: Date.now() + 20000, batchSize: 10 });
 const setEnv = () => Object.assign(process.env, { NODE_ENV: 'test', DATABASE_URL: url, SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_PUBLISHABLE_KEY: 'test', SUPABASE_SERVICE_ROLE_KEY: 'test', REDIS_URL: 'redis://127.0.0.1:6379', OPENROUTER_EMBEDDING_MODEL: 'test', OPENROUTER_QUESTION_MODEL: 'test', ASAAS_CREDENTIAL_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') });
 
+
+test.before(() => ensureLeaseTable(process.env.SCHEDULED_TEST_DATABASE_URL));
 test('question bank recovery: stable key across runs, per-item failures, overlap skip', { skip: !url }, async () => {
   const pool = new pg.Pool({ connectionString: url }); const store = new ScheduledLeaseStore(pool);
   const { enqueueQuestionBank } = await import('../../tasks/producer.js');

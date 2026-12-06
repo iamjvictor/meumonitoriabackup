@@ -88,7 +88,12 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
 export async function registerScheduledRoutes(app: FastifyInstance, source: NodeJS.ProcessEnv = process.env, deps: { pool?: pg.Pool; factories?: Partial<Record<ScheduledName, () => Promise<Job>>>; verify?: Parameters<typeof scheduledRoutes>[1]['verify'] } = {}) {
   const invokerServiceAccount = source.CLOUD_TASKS_INVOKER_SA?.trim();
   const baseUrl = source.INTERNAL_TASKS_BASE_URL?.trim();
-  if (!invokerServiceAccount || !baseUrl) return false;
+  if (!invokerServiceAccount || !baseUrl) {
+    // Rotina em modo http com o timer do worker desligado e sem rota na API = rotina parada em silêncio. Falha na subida.
+    const httpJobs = (Object.keys(SCHEDULED_BATCH_SIZE) as ScheduledName[]).filter((name) => source[`SCHEDULED_${name.replaceAll('-', '_').toUpperCase()}_MODE`]?.trim() === 'http');
+    if (httpJobs.length) throw new Error(`Rotinas em modo http sem rotas agendadas (defina CLOUD_TASKS_INVOKER_SA e INTERNAL_TASKS_BASE_URL): ${httpJobs.join(', ')}`);
+    return false;
+  }
   let pool = deps.pool;
   const store = new ScheduledLeaseStore(new Proxy({} as pg.Pool, {
     get: (_target, key) => { pool ??= new pg.Pool({ connectionString: source.DATABASE_URL, max: 3 }); const value = (pool as unknown as Record<PropertyKey, unknown>)[key]; return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(pool) : value; },

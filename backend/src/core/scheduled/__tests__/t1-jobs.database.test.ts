@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { ensureLeaseTable } from './ensure-lease-table.js';
 import Fastify from 'fastify';
 import { ScheduledLeaseStore } from '../scheduled-lease.js';
 import { createEmailOutboxJob } from '../jobs/email-outbox.job.js';
@@ -10,6 +11,8 @@ import { signFakeOidcToken, verifyFakeOidcToken } from '../../tasks/__tests__/he
 
 const url = process.env.SCHEDULED_TEST_DATABASE_URL;
 const input = () => ({ signal: new AbortController().signal, deadlineAt: Date.now() + 20000, batchSize: 10 });
+
+test.before(() => ensureLeaseTable(process.env.SCHEDULED_TEST_DATABASE_URL));
 test('jobs are serialized, repeatable and protected by route auth', { skip: !url }, async () => {
   const pool = new pg.Pool({ connectionString: url });
   const store = new ScheduledLeaseStore(pool);

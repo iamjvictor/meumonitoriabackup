@@ -26,3 +26,9 @@ test('registra e delega para a fábrica da rotina, criando o job uma vez', async
   assert.ok(missing.statusCode >= 500, missing.body);
   await app.close();
 });
+
+test('falha na subida se alguma rotina está em modo http sem as variáveis das rotas', async () => {
+  const app = Fastify();
+  await assert.rejects(registerScheduledRoutes(app, { SCHEDULED_EMAIL_OUTBOX_MODE: 'http' }), /email-outbox/);
+  await app.close();
+});

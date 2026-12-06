@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { ensureLeaseTable } from './ensure-lease-table.js';
 import { ScheduledLeaseStore } from '../scheduled-lease.js';
 import { createPaymentWebhooksRecoveryJob } from '../jobs/payment-webhooks-recovery.job.js';
 import { createPaymentAccountSyncJob } from '../jobs/payment-account-webhooks-sync.job.js';
 
 const url = process.env.SCHEDULED_TEST_DATABASE_URL;
 const input = () => ({ signal: new AbortController().signal, deadlineAt: Date.now() + 20000, batchSize: 10 });
+
+test.before(() => ensureLeaseTable(process.env.SCHEDULED_TEST_DATABASE_URL));
 test('payment recovery deduplicates and account synchronization does not overlap', { skip: !url }, async () => {
   const pool = new pg.Pool({ connectionString: url }); const store = new ScheduledLeaseStore(pool); const keys = new Set<string>();
   const recovery = createPaymentWebhooksRecoveryJob({ store, markExhausted: async () => 0, listRecoverable: async () => [{ id: 'event' }], enqueue: async (id) => { keys.add(`${id}:recovery:${Math.floor(Date.now() / 60000)}`); } });
@@ -44,7 +47,7 @@ test('real account claim and fake Asaas synchronize once across repeated runs', 
   const repository = new PaymentAccountRepository(credentials, prisma); let calls = 0;
   const useCase = new SyncPaymentAccountWebhookUseCase(repository, credentials, { ensureAccountStatusWebhook: async () => { calls++; return { webhookId: `fake-${id}` }; } });
   const pool = new pg.Pool({ connectionString: url });
-  const job = createPaymentAccountSyncJob({ store: new ScheduledLeaseStore(pool), markStale: async () => 0, listPending: (limit) => repository.findPendingWebhookSync('SANDBOX', limit), sync: (accountId) => useCase.execute(accountId, 'SANDBOX') });
+  const job = createPaymentAccountSyncJob({ store: new ScheduledLeaseStore(pool), markStale: async () => 0, listPending: async () => (await repository.findPendingWebhookSync('SANDBOX', 10_000)).filter((row) => row.id === account.id), sync: (accountId) => useCase.execute(accountId, 'SANDBOX') });
   assert.equal((await job(input())).processed, 1); assert.equal((await job(input())).processed, 0); assert.equal(calls, 1);
   assert.equal((await prisma.paymentAccount.findUniqueOrThrow({ where: { id: account.id } })).webhookSyncState, 'ACTIVE');
   await pool.end(); await prisma.$disconnect();
@@ -57,7 +60,7 @@ test('real webhook repository and recovery key deduplicate within the same minut
   const { paymentWebhookIdempotencyKey } = await import('../../../modules/payments/jobs/payment-webhook.queue.js');
   const event = await prisma.paymentWebhookEvent.create({ data: { environment: 'SANDBOX', providerEventId: randomUUID(), eventType: 'TEST', payload: {}, state: 'RECEIVED' } });
   const repository = new PrismaPaymentWebhookRepository('SANDBOX'); const pool = new pg.Pool({ connectionString: url }); const keys = new Set<string>(); const now = Date.now();
-  const job = createPaymentWebhooksRecoveryJob({ store: new ScheduledLeaseStore(pool), markExhausted: (limit) => repository.markExhaustedForAttention(limit), listRecoverable: async (limit) => (await repository.findRecoverable(limit)).filter((row) => row.id === event.id), enqueue: async (id) => { keys.add(paymentWebhookIdempotencyKey(id, { recovery: true, now })); } });
+  const job = createPaymentWebhooksRecoveryJob({ store: new ScheduledLeaseStore(pool), markExhausted: (limit) => repository.markExhaustedForAttention(limit), listRecoverable: async () => (await repository.findRecoverable(10_000)).filter((row) => row.id === event.id), enqueue: async (id) => { keys.add(paymentWebhookIdempotencyKey(id, { recovery: true, now })); } });
   assert.equal((await job(input())).processed, 1); assert.equal((await job(input())).processed, 1); assert.equal(keys.size, 1);
   await pool.end(); await prisma.$disconnect();
 });
