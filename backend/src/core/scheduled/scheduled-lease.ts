@@ -10,6 +10,9 @@ export class ScheduledLeaseStore {
 
   async claim(name: string, leaseMs: number): Promise<string | null> {
     const owner = randomUUID();
+    // Avoid waiting behind the in-flight effect while its lease is still live.
+    const active = await this.pool.query('SELECT 1 FROM scheduled_job_leases WHERE name = $1 AND lease_until > clock_timestamp()', [name]);
+    if (active.rowCount) return null;
     const result = await this.pool.query(`INSERT INTO scheduled_job_leases (name, owner, lease_until)
       VALUES ($1, $2, clock_timestamp() + ($3::double precision * interval '1 millisecond'))
       ON CONFLICT (name) DO UPDATE SET owner = EXCLUDED.owner, lease_until = EXCLUDED.lease_until
