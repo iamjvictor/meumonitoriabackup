@@ -227,7 +227,7 @@ export class MonitorRepository {
     });
   }
 
-  async findRecoverableQuestionBankMaterializationRuns() {
+  async findRecoverableQuestionBankMaterializationRuns(limit?: number) {
     return prisma.questionBankMaterializationRun.findMany({
       where: {
         OR: [
@@ -236,6 +236,7 @@ export class MonitorRepository {
         ],
       },
       orderBy: { createdAt: 'asc' },
+      ...(limit ? { take: limit } : {}),
       select: { id: true, attempts: true },
     });
   }
