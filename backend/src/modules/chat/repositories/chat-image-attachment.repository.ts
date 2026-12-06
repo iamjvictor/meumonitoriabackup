@@ -92,18 +92,24 @@ export class ChatImageAttachmentRepository {
     return { attachment, bytes };
   }
 
-  async deleteExpiredBatch(now = new Date(), limit = 100) {
-    const rows = await this.database.chatImageAttachment.findMany({
+  async listExpired(now = new Date(), limit = 100): Promise<Array<{ id: string; storagePath: string }>> {
+    return this.database.chatImageAttachment.findMany({
       where: { expiresAt: { lte: now } }, orderBy: { expiresAt: 'asc' }, take: limit,
       select: { id: true, storagePath: true },
     });
+  }
+
+  async deleteExpiredItem(item: { id: string; storagePath: string }): Promise<boolean> {
+    const removed = await this.storage.remove([item.storagePath]);
+    if (removed.error) return false;
+    await this.database.chatImageAttachment.delete({ where: { id: item.id } });
+    return true;
+  }
+
+  async deleteExpiredBatch(now = new Date(), limit = 100) {
+    const rows = await this.listExpired(now, limit);
     let deleted = 0;
-    for (const row of rows) {
-      const removed = await this.storage.remove([row.storagePath]);
-      if (removed.error) continue;
-      await this.database.chatImageAttachment.delete({ where: { id: row.id } });
-      deleted += 1;
-    }
+    for (const row of rows) if (await this.deleteExpiredItem(row)) deleted++;
     return { selected: rows.length, deleted };
   }
 }

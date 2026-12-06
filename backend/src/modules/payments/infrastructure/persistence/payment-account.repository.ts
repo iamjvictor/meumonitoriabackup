@@ -125,12 +125,14 @@ export class PaymentAccountRepository {
       data: { status, providerAccountId: options.providerAccountId, failureCode: options.failureCode?.slice(0, 80) ?? null },
     });
   }
-  async markStaleSubaccountCreations(olderThanMs = 5 * 60_000) {
+  async markStaleSubaccountCreations(olderThanMs = 5 * 60_000, limit = 100) {
+    const cutoff = new Date(Date.now() - olderThanMs);
+    const candidates = await this.database.paymentAccountCreationOperation.findMany({
+      where: { status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
+      orderBy: { updatedAt: 'asc' }, take: limit, select: { id: true },
+    });
     const result = await this.database.paymentAccountCreationOperation.updateMany({
-      where: {
-        status: { in: ['STARTED', 'REMOTE_CREATED'] },
-        updatedAt: { lt: new Date(Date.now() - olderThanMs) },
-      },
+      where: { id: { in: candidates.map(({ id }) => id) }, status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
       data: { status: 'RECONCILIATION_REQUIRED', failureCode: 'CREATION_OPERATION_STALE' },
     });
     if (result.count > 0) console.error('Criações de subconta sem conclusão exigem reconciliação', { event: 'payments.asaas_subaccount_creation_stale', count: result.count });

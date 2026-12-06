@@ -111,3 +111,36 @@ test('aborted jobs do not start and route returns 500 on database failure', { sk
   assert.equal(response.statusCode, 500);
   await app.close(); await pool.end();
 });
+
+test('email item errors are counted without dropping the rest of the batch', { skip: !url }, async () => {
+  const pool = new pg.Pool({ connectionString: url }); const store = new ScheduledLeaseStore(pool); const seen: string[] = [];
+  const job = createEmailOutboxJob({ store, listPending: async () => [{ id: 'bad' }, { id: 'good' }], process: async (id) => { seen.push(id); if (id === 'bad') throw new Error('invalid item'); return { claimed: true, status: 'ACCEPTED' }; } });
+  assert.deepEqual(await job(input()), { processed: 1, skipped: 0, failed: 1 });
+  assert.deepEqual(seen, ['bad', 'good']); await pool.end();
+});
+
+test('expired image row is deleted once in PostgreSQL with fake storage', { skip: !url }, async () => {
+  const { randomUUID } = await import('node:crypto');
+  Object.assign(process.env, { NODE_ENV: 'test', DATABASE_URL: url, SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_PUBLISHABLE_KEY: 'test', SUPABASE_SERVICE_ROLE_KEY: 'test', REDIS_URL: 'redis://127.0.0.1:6379', OPENROUTER_EMBEDDING_MODEL: 'test', OPENROUTER_QUESTION_MODEL: 'test', ASAAS_CREDENTIAL_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') });
+  const { prisma } = await import('../../../lib/prisma.js');
+  const { ChatImageAttachmentRepository } = await import('../../../modules/chat/repositories/chat-image-attachment.repository.js');
+  const { ChatImageCleanupService } = await import('../../../modules/chat/services/chat-image-cleanup.service.js');
+  const uuid = randomUUID();
+  const teacher = await prisma.teacher.create({ data: { userId: randomUUID(), fullName: 'Test', email: `${uuid}@example.test`, username: uuid, area: 'test', pageSlug: uuid, termsAcceptedAt: new Date() } });
+  const student = await prisma.student.create({ data: { userId: randomUUID(), fullName: 'Test', email: `${randomUUID()}@example.test` } });
+  const monitor = await prisma.monitor.create({ data: { teacherId: teacher.id, name: 'Test' } });
+  const subject = await prisma.monitorSubject.create({ data: { monitorId: monitor.id, name: 'Test', position: 1 } });
+  const image = await prisma.chatImageAttachment.create({ data: { userId: student.userId, studentId: student.id, monitorId: monitor.id, subjectId: subject.id, storagePath: uuid, mimeType: 'image/png', sizeBytes: 1, width: 1, height: 1, checksum: 'a'.repeat(64), expiresAt: new Date(0) } });
+  let removals = 0; const storage = { remove: async () => { removals++; return { error: null }; }, upload: async () => ({ error: null }), download: async () => ({ data: null, error: null }) };
+  const service = new ChatImageCleanupService(new ChatImageAttachmentRepository(prisma, storage));
+  const pool = new pg.Pool({ connectionString: url }); const job = createChatImagesCleanupJob({ store: new ScheduledLeaseStore(pool), deleteExpired: (now, limit) => service.deleteExpired(now, limit) });
+  assert.equal((await job(input())).processed, 1); assert.equal((await job(input())).processed, 0); assert.equal(removals, 1);
+  assert.equal(await prisma.chatImageAttachment.findUnique({ where: { id: image.id } }), null);
+  await pool.end(); await prisma.$disconnect();
+});
+
+test('image cleanup continues past an item failure when item operations are provided', { skip: !url }, async () => {
+  const pool = new pg.Pool({ connectionString: url }); const store = new ScheduledLeaseStore(pool); const seen: string[] = [];
+  const job = createChatImagesCleanupJob({ store, deleteExpired: async () => ({ selected: 0, deleted: 0 }), listExpired: async () => [{ id: 'bad', storagePath: 'bad' }, { id: 'good', storagePath: 'good' }], deleteItem: async (item) => { seen.push(item.id); if (item.id === 'bad') throw new Error('storage item failure'); return true; } });
+  assert.deepEqual(await job(input()), { processed: 1, skipped: 0, failed: 1 }); assert.deepEqual(seen, ['bad', 'good']); await pool.end();
+});

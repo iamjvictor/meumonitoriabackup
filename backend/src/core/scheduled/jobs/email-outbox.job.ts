@@ -1,4 +1,5 @@
 import { runScheduledLease, type ScheduledLeaseStore } from '../scheduled-lease.js';
+import { asItemError, ScheduledItemError } from './item-error.js';
 import type { ScheduledSummary } from '../scheduled-routes.js';
 
 type Input = { signal: AbortSignal; deadlineAt?: number; batchSize?: number };
@@ -15,13 +16,19 @@ export function createEmailOutboxJob(deps: Dependencies) {
       for (const item of items) {
         input.signal.throwIfAborted(); leaseSignal.throwIfAborted();
         if (Date.now() >= deadline) { summary.skipped++; continue; }
-        const result = await deps.store.withFence('email-outbox', owner, async () => {
-          input.signal.throwIfAborted(); leaseSignal.throwIfAborted();
-          return deps.process(item.id);
-        });
-        if (!result.claimed) summary.skipped++;
-        else if (result.status === 'ACCEPTED') summary.processed++;
-        else { summary.failed++; console.error({ event: 'scheduled.email_item_failed', status: result.status }); }
+        try {
+          const result = await deps.store.withFence('email-outbox', owner, async () => {
+            input.signal.throwIfAborted(); leaseSignal.throwIfAborted();
+            try { return await deps.process(item.id); } catch (error) { throw asItemError(error); }
+          });
+          if (!result.claimed) summary.skipped++;
+          else if (result.status === 'ACCEPTED') summary.processed++;
+          else { summary.failed++; console.error({ event: 'scheduled.email_item_failed', status: result.status }); }
+        } catch (error) {
+          if (!(error instanceof ScheduledItemError)) throw error;
+          summary.failed++;
+          console.error({ event: 'scheduled.email_item_failed', errorType: error.cause instanceof Error ? error.cause.name : 'UnknownError' });
+        }
       }
       return summary;
     });
