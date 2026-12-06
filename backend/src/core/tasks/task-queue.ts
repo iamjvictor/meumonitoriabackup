@@ -1,0 +1,74 @@
+/**
+ * Contrato R1 — fila de tarefas com driver por fila (bullmq | cloudtasks).
+ * Seleção: TASK_QUEUE_DRIVER_<FILA> (ex.: TASK_QUEUE_DRIVER_PAYMENTS_WEBHOOKS=cloudtasks). Padrão: bullmq.
+ */
+import { createHash } from 'node:crypto';
+
+export const TASK_QUEUES = {
+  'payments-webhooks': { route: 'payments-webhook', envSuffix: 'PAYMENTS_WEBHOOKS' },
+  'monitor-documents': { route: 'document', envSuffix: 'MONITOR_DOCUMENTS' },
+  'monitor-question-bank-materialization': { route: 'question-bank', envSuffix: 'MONITOR_QUESTION_BANK_MATERIALIZATION' },
+  'monitor-weekly-simulations': { route: 'weekly-simulation', envSuffix: 'MONITOR_WEEKLY_SIMULATIONS' },
+} as const;
+
+export type QueueName = keyof typeof TASK_QUEUES;
+
+export type TaskPayloads = {
+  'payments-webhooks': { eventId: string };
+  'monitor-documents': { documentId: string };
+  'monitor-question-bank-materialization': { runId: string };
+  'monitor-weekly-simulations': { simulationId: string };
+};
+
+export type EnqueueOptions = {
+  /** Chave estável de deduplicação (R6/R7). Vira jobId no BullMQ e nome da tarefa no Cloud Tasks. */
+  idempotencyKey: string;
+  delaySeconds?: number;
+};
+
+export interface TaskQueue {
+  enqueue<Q extends QueueName>(queue: Q, payload: TaskPayloads[Q], opts: EnqueueOptions): Promise<void>;
+}
+
+export type TaskQueueDriverName = 'bullmq' | 'cloudtasks';
+
+export const INTERNAL_TASKS_PREFIX = '/internal/tasks';
+
+export function internalTaskPath(queue: QueueName): string {
+  return `${INTERNAL_TASKS_PREFIX}/${TASK_QUEUES[queue].route}`;
+}
+
+export function queueFromRoute(route: string): QueueName | null {
+  const entry = (Object.entries(TASK_QUEUES) as [QueueName, (typeof TASK_QUEUES)[QueueName]][]).find(([, value]) => value.route === route);
+  return entry ? entry[0] : null;
+}
+
+export function resolveTaskQueueDriver(queue: QueueName, source: NodeJS.ProcessEnv = process.env): TaskQueueDriverName {
+  const raw = source[`TASK_QUEUE_DRIVER_${TASK_QUEUES[queue].envSuffix}`]?.trim().toLowerCase();
+  if (!raw || raw === 'bullmq') return 'bullmq';
+  if (raw === 'cloudtasks') return 'cloudtasks';
+  throw new Error(`TASK_QUEUE_DRIVER_${TASK_QUEUES[queue].envSuffix} inválido: ${raw}`);
+}
+
+/**
+ * R7 — nome de tarefa permitido pelo Cloud Tasks: [A-Za-z0-9_-]{1,500}.
+ * Inclui hash para evitar colisão entre chaves que diferem só em caracteres substituídos.
+ */
+export function cloudTaskId(queue: QueueName, idempotencyKey: string): string {
+  if (!idempotencyKey.trim()) throw new Error('idempotencyKey obrigatória');
+  const safe = idempotencyKey.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 400);
+  const digest = createHash('sha256').update(`${queue}\0${idempotencyKey}`).digest('hex').slice(0, 16);
+  return `${safe}-${digest}`;
+}
+
+/** R5 — erro permanente: rota responde 2xx e registra descarte. Qualquer outro erro é transitório (5xx). */
+export class PermanentTaskError extends Error {
+  constructor(message: string, readonly reason = 'permanent') {
+    super(message);
+    this.name = 'PermanentTaskError';
+  }
+}
+
+export type TaskContext = { attempt: number; maxAttempts?: number; taskName?: string };
+export type TaskHandler<Q extends QueueName> = (payload: TaskPayloads[Q], context: TaskContext) => Promise<unknown>;
+export type TaskHandlers = { [Q in QueueName]?: TaskHandler<Q> };
