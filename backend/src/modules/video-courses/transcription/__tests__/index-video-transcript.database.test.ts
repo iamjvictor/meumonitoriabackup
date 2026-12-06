@@ -194,3 +194,35 @@ test('processVideoTranscription: NO_AUDIO_TRACK and provider failures are stored
   assert.equal((await loadVideoTranscript(prisma, { videoId: ok.id, version: 3 }))?.status, 'READY'); // abort never rewrites a good transcript
   await prisma.videoCourse.delete({ where: { id: course.id } }); await prisma.$disconnect();
 });
+
+test('with the real resolveVideoKnowledgeScope: module subject wins, missing subject/monitor ends NOT_INDEXED_MISSING_SCOPE', { skip: !url }, async () => {
+  process.env.DATABASE_URL = url;
+  const { prisma } = await import('../../../../lib/prisma.js');
+  const { saveVideoTranscript, loadVideoTranscript } = await import('../transcript-repository.js');
+  const { indexVideoTranscript } = await import('../index-video-transcript.js');
+  const { resolveVideoKnowledgeScope } = await import('../../resolve-video-knowledge-scope.js');
+  const id = randomUUID();
+  const teacher = await prisma.teacher.create({ data: { userId: randomUUID(), fullName: 'T', email: `${id}@example.test`, username: id, area: 'x', pageSlug: id, termsAcceptedAt: new Date() } });
+  const monitor = await prisma.monitor.create({ data: { teacherId: teacher.id, name: 'M', status: 'PUBLISHED' } });
+  const courseSubject = await prisma.monitorSubject.create({ data: { monitorId: monitor.id, name: `C${id}`, position: 1 } });
+  const moduleSubject = await prisma.monitorSubject.create({ data: { monitorId: monitor.id, name: `M${id}`, position: 2 } });
+  const course = await prisma.videoCourse.create({ data: { teacherId: teacher.id } }); // no monitor yet
+  const module = await prisma.videoCourseModule.create({ data: { courseId: course.id, title: 'M', position: 1 } });
+  const lesson = await prisma.videoCourseLesson.create({ data: { moduleId: module.id, title: 'L', position: 1 } });
+  const video = await prisma.videoCourseVideo.create({ data: { lessonId: lesson.id, version: 1, storageKey: `k-${id}`, contentType: 'video/mp4', fileName: 'a.mp4', uploadExpiresAt: new Date(Date.now() + 1e6) } });
+  await saveVideoTranscript(prisma, { videoId: video.id, version: 1, result: result() });
+  const deps = { embeddings: embeddings(), scope: resolveVideoKnowledgeScope as never };
+  const statusOf = async () => (await loadVideoTranscript(prisma, { videoId: video.id, version: 1 }))?.indexStatus;
+  const docSubject = async () => (await prisma.$queryRaw<Array<{ subject_id: string }>>`SELECT subject_id::text FROM monitor_documents WHERE source_video_id = ${video.id}::uuid`)[0]?.subject_id;
+
+  assert.equal((await indexVideoTranscript(prisma, { videoId: video.id, version: 1 }, deps)).indexStatus, 'NOT_INDEXED_MISSING_SCOPE'); // missing monitor
+  await prisma.$executeRaw`UPDATE video_courses SET monitor_id = ${monitor.id}::uuid WHERE id = ${course.id}::uuid`;
+  assert.equal((await indexVideoTranscript(prisma, { videoId: video.id, version: 1 }, deps)).indexStatus, 'NOT_INDEXED_MISSING_SCOPE'); // missing subject
+  await prisma.$executeRaw`UPDATE video_courses SET subject_id = ${courseSubject.id}::uuid WHERE id = ${course.id}::uuid`;
+  assert.equal((await indexVideoTranscript(prisma, { videoId: video.id, version: 1 }, deps)).indexStatus, 'INDEXED'); assert.equal(await docSubject(), courseSubject.id);
+  await prisma.$executeRaw`UPDATE video_course_modules SET subject_id = ${moduleSubject.id}::uuid WHERE id = ${module.id}::uuid`;
+  await indexVideoTranscript(prisma, { videoId: video.id, version: 1 }, deps); assert.equal(await docSubject(), moduleSubject.id); assert.equal(await statusOf(), 'INDEXED');
+  const chunkSubjects = await prisma.$queryRaw<Array<{ s: string }>>`SELECT DISTINCT c.subject_id::text AS s FROM document_chunks c JOIN monitor_documents d ON d.id = c.document_id WHERE d.source_video_id = ${video.id}::uuid`;
+  assert.deepEqual(chunkSubjects.map((r) => r.s), [moduleSubject.id]);
+  await prisma.videoCourse.delete({ where: { id: course.id } }); await prisma.$disconnect();
+});
