@@ -132,6 +132,21 @@ test('reconciliador: vídeo PROCESSING sem prova de vida vira FAILED; com renova
   assert.equal((await row(alive.prisma, alive.video)).processing_status, 'PROCESSING');
 });
 
+test('reconciliador: vídeo QUEUED sem disparo há mais de 1 h vira FAILED VIDEO_DISPATCH_LOST só no modo cloudtasks; recente fica', { skip }, async () => {
+  const { reconcileStaleVideos } = await import('../video-reconciler.js');
+  const lost = await seedVideo(1); const recent = await seedVideo(1);
+  await lost.prisma.$executeRawUnsafe(`UPDATE video_course_videos SET updated_at = now() - interval '2 hours' WHERE id = $1::uuid`, lost.video);
+  await recent.prisma.$executeRawUnsafe(`UPDATE video_course_videos SET updated_at = now() - interval '20 minutes' WHERE id = $1::uuid`, recent.video);
+  const ids = [lost.video, recent.video];
+  assert.deepEqual((await reconcileStaleVideos(lost.prisma as never, { videoIds: ids })).videos, []);
+  assert.deepEqual((await reconcileStaleVideos(lost.prisma as never, { videoIds: ids, includeQueued: true })).videos, [lost.video]);
+  const r = await row(lost.prisma, lost.video);
+  assert.equal(r.processing_status, 'FAILED'); assert.equal(r.error_code, 'VIDEO_DISPATCH_LOST');
+  const job = await lost.prisma.$queryRawUnsafe<Array<{ status: string; error_code: string }>>(`SELECT status, error_code FROM video_course_processing_jobs WHERE video_id = $1::uuid`, lost.video);
+  assert.deepEqual({ ...job[0] }, { status: 'FAILED', error_code: 'VIDEO_DISPATCH_LOST' });
+  assert.equal((await row(recent.prisma, recent.video)).processing_status, 'QUEUED');
+});
+
 test('job de versão antiga não sobrescreve a duração da aula definida pela versão nova', { skip }, async () => {
   const { createVideoProcessingHandler } = await import('../video-dispatch.js');
   const { runVideoJob } = await import('../video-job.js');

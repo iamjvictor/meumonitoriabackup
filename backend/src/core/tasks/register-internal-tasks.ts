@@ -50,7 +50,12 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
     reconcileDocuments: async () => {
       const result = await reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) });
       const { reconcileStaleVideos } = await import('../../modules/video-courses/job/video-reconciler.js');
-      const videos = await reconcileStaleVideos(prisma as never, { staleMinutes: Number(source.VIDEO_RECONCILE_STALE_MINUTES) || undefined });
+      const { videoPollingWorkerEnabled } = await import('../../modules/video-courses/services/video-worker-mode.js');
+      const videos = await reconcileStaleVideos(prisma as never, {
+        staleMinutes: Number(source.VIDEO_RECONCILE_STALE_MINUTES) || undefined,
+        queuedMinutes: Number(source.VIDEO_RECONCILE_QUEUED_MINUTES) || undefined,
+        includeQueued: !videoPollingWorkerEnabled(source),
+      });
       if (videos.videos.length) console.warn(JSON.stringify({ level: 'warn', event: 'video_job.reconciled_stale', videos: videos.videos }));
       return result;
     },
