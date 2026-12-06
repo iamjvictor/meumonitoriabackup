@@ -405,15 +405,21 @@ export class DocumentWorkerService {
     context.signal?.throwIfAborted();
     if (!(await this.entityFence.acquire(documentId, token))) return runWithFinalFailure();
     const fence = this.entityFence;
+    // Se outro dono assumiu (renew=false), aborta o processamento para cortar também os efeitos externos.
+    const lost = new AbortController();
     const heartbeat = fence.renew ? setInterval(() => {
-      void fence.renew!(documentId, token).catch(() => undefined);
+      void fence.renew!(documentId, token).then((alive) => {
+        if (alive === false && !lost.signal.aborted) lost.abort(new FenceLostError('monitor_documents', documentId));
+      }).catch(() => undefined);
     }, fence.renewIntervalMs ?? 5 * 60_000) : undefined;
+    const signal = context.signal ? AbortSignal.any([context.signal, lost.signal]) : lost.signal;
     try {
       return await runWithEntityFence('monitor_documents', documentId, token, async () => {
         try {
-          return await this.processUnfenced(documentId, { ...context, fenceToken: token });
+          return await this.processUnfenced(documentId, { ...context, signal, fenceToken: token });
         } catch (error) {
           // Dentro do fence: markDocumentFailed passa por fencedWrite e falha com FenceLostError se outro dono assumiu.
+          if (lost.signal.aborted) throw lost.signal.reason;
           if (context.onFinalFailure && !context.signal?.aborted && !(error instanceof FenceLostError)) await context.onFinalFailure(error);
           throw error;
         }

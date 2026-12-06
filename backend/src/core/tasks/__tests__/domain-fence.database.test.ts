@@ -165,3 +165,27 @@ test('documento: prova de vida do dono impede o reconciliador mesmo com document
   const row = await one<{ status: string; processing_token: string | null }>('SELECT status, processing_token FROM monitor_documents WHERE id = $1', [id]);
   assert.deepEqual(row, { status: 'PROCESSING', processing_token: null }); // liberado ao terminar, não reconciliado
 });
+
+test('documento: renew=false (outro dono) aborta o signal com FenceLostError e não chama onFinalFailure', { skip }, async () => {
+  const { DocumentWorkerService, createPrismaDocumentEntityFence } = await import('../../../worker/services/document-worker.service.js');
+  const { FenceLostError } = await import('../domain-fence.js');
+  const { prisma } = await import('../../../lib/prisma.js');
+  const id = randomUUID();
+  await seed(`INSERT INTO monitor_documents (id, teacher_id, monitor_id, subject_id, tag, original_name, storage_path, mime_type, size_bytes, status, updated_at)
+    VALUES ($1, $2, $3, $4, 'KNOWLEDGE_BASE', 'x.pdf', 'p/x.pdf', 'application/pdf', 10, 'PROCESSING', now())`, [id, randomUUID(), randomUUID(), randomUUID()]);
+  const fence = { ...createPrismaDocumentEntityFence(prisma), renewIntervalMs: 30 };
+  const service = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: fence });
+  let finalFailures = 0;
+  (service as unknown as { processUnfenced: (id: string, ctx: { signal: AbortSignal }) => Promise<unknown> }).processUnfenced = async (_id, ctx) => {
+    await seed(`UPDATE monitor_documents SET processing_token = 'NOVO', processing_token_at = now() WHERE id = $1`, [id]);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('signal não abortou')), 2000);
+      ctx.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    ctx.signal.throwIfAborted();
+    return { ok: true };
+  };
+  await assert.rejects(service.process(id, { attempt: 1, fenceToken: 'ANTIGO', onFinalFailure: async () => { finalFailures++; } }), FenceLostError);
+  assert.equal(finalFailures, 0);
+  assert.equal((await one<{ processing_token: string }>('SELECT processing_token FROM monitor_documents WHERE id = $1', [id])).processing_token, 'NOVO');
+});
