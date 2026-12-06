@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FenceLostError, newFenceToken, runWithEntityFence, acquireEntityFence, releaseEntityFence, renewEntityFence } from '../../core/tasks/domain-fence.js';
-import { Prisma } from '@prisma/client';
+import { Prisma, type DocumentTag } from '@prisma/client';
 import { logHeartbeatError } from '../../core/tasks/heartbeat-log.js';
 import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
@@ -64,7 +64,7 @@ const BUCKET = 'monitor-documents';
 export const DOC_CHUNKER_V2_FORMULA_EVIDENCE_VERSION = 'hybrid-v2-formula-evidence-geometry-v2';
 export const KNOWLEDGE_PARSER_VERSION = '2.122.0';
 
-export function shouldUseKnowledgeBatchProcessing(tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS', enabled: boolean) {
+export function shouldUseKnowledgeBatchProcessing(tag: DocumentTag, enabled: boolean) {
   return tag === 'KNOWLEDGE_BASE' && enabled;
 }
 
@@ -211,19 +211,19 @@ export function resolveTrackedOperationStatus(result: unknown) {
 }
 
 export function shouldProcessDocumentContent(
-  tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS',
+  tag: DocumentTag,
 ) {
   return tag === 'KNOWLEDGE_BASE' || tag === 'QUESTIONS' || tag === 'FLASHCARDS';
 }
 
 export function shouldExtractQuestionsForDocument(
-  tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS',
+  tag: DocumentTag,
 ) {
   return tag === 'QUESTIONS';
 }
 
 export function shouldGenerateTopicProfile(
-  tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS',
+  tag: DocumentTag,
   topicId: string | null,
 ) {
   return tag === 'KNOWLEDGE_BASE' && Boolean(topicId);
@@ -239,7 +239,7 @@ export function resolveDocumentStatus(
 }
 
 export function shouldGenerateFlashcardsAfterEmbeddings(
-  tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS',
+  tag: DocumentTag,
   embeddingsSucceeded: boolean,
   readyChunkCount: number,
 ) {
@@ -1571,7 +1571,7 @@ export function isEligibleDocChunkerFallback(error: unknown): boolean {
   ].includes(error.code);
 }
 
-export function shouldUseDocChunker(tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS', source: 'pdfjs' | 'docling' | 'auto') {
+export function shouldUseDocChunker(tag: DocumentTag, source: 'pdfjs' | 'docling' | 'auto') {
   return tag === 'QUESTIONS' || (tag === 'KNOWLEDGE_BASE' && source !== 'pdfjs');
 }
 
@@ -1664,7 +1664,7 @@ export function resolveReusableQuestionCoverage(
   return { coverage, warnings } as const;
 }
 
-export function shouldParseVisualAssets(tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS', enabled: boolean) {
+export function shouldParseVisualAssets(tag: DocumentTag, enabled: boolean) {
   return tag === 'QUESTIONS' || (enabled && tag === 'KNOWLEDGE_BASE');
 }
 
