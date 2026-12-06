@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import type { FlashcardReviewInput, ManualFlashcardInput, QuestionReviewInput } from '../models/content-review.model.js';
 import { prisma } from '../lib/prisma.js';
+import { env } from '../config/env.js';
+import { mapDocumentError } from '../modules/documents/document-error-message.js';
 import { supabaseAdmin } from '../lib/supabase.js';
 import { computeFlashcardFrontHash } from '../services/flashcard-front-hash.js';
 
@@ -361,13 +363,27 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
   const teacher = await prisma.teacher.findUnique({ where: { userId }, select: { id: true } });
   if (!teacher) return [];
 
-  return prisma.monitorDocument.findMany({
+  const documents = await prisma.monitorDocument.findMany({
     where: { monitorId, teacherId: teacher.id },
     include: {
       subject: { select: { id: true, name: true } },
       topic: { select: { id: true, name: true } },
     },
     orderBy: { createdAt: 'desc' },
+  });
+  if (!documents.length) return [];
+  const counts = await prisma.$queryRaw<Array<{ id: string; reprocess_count: number }>>`SELECT id, reprocess_count FROM monitor_documents WHERE id = ANY(${documents.map((document) => document.id)}::uuid[])`;
+  const countById = new Map(counts.map((row) => [row.id, Number(row.reprocess_count)]));
+  return documents.map((document) => {
+    const failed = document.status === 'FAILED';
+    const mapped = failed ? mapDocumentError(document.errorMessage) : null;
+    return {
+      ...document,
+      reprocessCount: countById.get(document.id) ?? 0,
+      reprocessLimit: env.DOCUMENT_REPROCESS_LIMIT,
+      errorCode: mapped?.errorCode ?? null,
+      errorMessage: mapped ? mapped.errorMessage : document.errorMessage,
+    };
   });
 }
 

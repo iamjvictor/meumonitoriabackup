@@ -1,3 +1,4 @@
+import { AppError } from '../core/errors/app-error.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { uploadDocumentSchema } from '../models/document.model.js';
 import { DocumentRepositoryError } from '../repositories/document.repository.js';
@@ -210,15 +211,18 @@ export class DocumentController {
     request: FastifyRequest<{ Params: ProcessingParams }>,
     reply: FastifyReply,
   ) {
-    if (!request.user) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessao de usuario obrigatoria.' });
-    if (request.user.role !== 'teacher') return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem reprocessar documentos.' });
+    if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de usuário obrigatória.' });
+    if (request.user.role !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem reprocessar documentos.' });
 
     const result = await this.service.reprocess(
       request.user.id,
       request.params.monitorId,
       request.params.documentId,
     );
-    if (!result) return reply.code(404).send({ error: 'DOCUMENT_NOT_FOUND', message: 'Documento nao encontrado.' });
-    return reply.code(202).send({ data: result });
+    if (result.kind === 'NOT_FOUND') throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
+    if (result.kind === 'ALREADY_ACTIVE') throw new AppError({ code: 'DOCUMENT_ALREADY_PROCESSING', statusCode: 409, publicMessage: 'Este documento já está na fila ou sendo processado.' });
+    if (result.kind === 'LIMIT_REACHED') throw new AppError({ code: 'REPROCESS_LIMIT_REACHED', statusCode: 409, publicMessage: 'Limite de tentativas atingido. Envie o arquivo novamente ou fale com o suporte.' });
+    const { kind: _kind, ...data } = result;
+    return reply.code(202).send({ data });
   }
 }

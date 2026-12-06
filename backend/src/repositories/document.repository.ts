@@ -135,19 +135,39 @@ export class DocumentRepository {
     }
   }
 
-  async prepareForReprocessing(userId: string, monitorId: string, documentId: string) {
-    const document = await prisma.monitorDocument.findFirst({
-      where: { id: documentId, monitorId, monitor: { teacher: { userId } } },
-      select: { id: true, status: true },
-    });
-    if (!document) return null;
+  /**
+   * Reprocesso manual: UMA instrução atômica verifica dono, status ativo e limite, e incrementa reprocess_count.
+   * Cliques simultâneos: só um UPDATE casa (o status vira QUEUED), nunca ultrapassa o limite nem gera 2 processamentos ativos.
+   */
+  async prepareForReprocessing(userId: string, monitorId: string, documentId: string, limit: number) {
+    const claimed = await prisma.$queryRaw<Array<{ id: string; reprocess_count: number }>>`
+      UPDATE monitor_documents d
+      SET status = 'QUEUED'::"DocumentStatus", error_message = NULL, processing_version = ${DOCUMENT_PROCESSING_VERSION},
+          reprocess_count = d.reprocess_count + 1, updated_at = now()
+      FROM monitors m JOIN teachers t ON t.id = m.teacher_id
+      WHERE d.id = ${documentId}::uuid AND d.monitor_id = ${monitorId}::uuid AND m.id = d.monitor_id AND t.user_id = ${userId}::uuid
+        AND d.status NOT IN ('QUEUED'::"DocumentStatus", 'PROCESSING'::"DocumentStatus")
+        AND d.reprocess_count < ${limit}
+      RETURNING d.id, d.reprocess_count`;
+    if (claimed.length === 1) {
+      return { kind: 'OK' as const, id: claimed[0]!.id, processingVersion: DOCUMENT_PROCESSING_VERSION, reprocessCount: Number(claimed[0]!.reprocess_count), reprocessLimit: limit };
+    }
+    const current = await prisma.$queryRaw<Array<{ status: string; reprocess_count: number }>>`
+      SELECT d.status::text AS status, d.reprocess_count
+      FROM monitor_documents d JOIN monitors m ON m.id = d.monitor_id JOIN teachers t ON t.id = m.teacher_id
+      WHERE d.id = ${documentId}::uuid AND d.monitor_id = ${monitorId}::uuid AND t.user_id = ${userId}::uuid`;
+    const row = current[0];
+    if (!row) return { kind: 'NOT_FOUND' as const };
+    if (row.status === 'QUEUED' || row.status === 'PROCESSING') return { kind: 'ALREADY_ACTIVE' as const };
+    return { kind: 'LIMIT_REACHED' as const, reprocessCount: Number(row.reprocess_count), reprocessLimit: limit };
+  }
 
-    await prisma.monitorDocument.update({
-      where: { id: document.id },
-      data: { status: 'QUEUED', errorMessage: null, processingVersion: DOCUMENT_PROCESSING_VERSION },
-    });
-    await ensureDocumentProcessingJobs(document.id);
-    return { id: document.id, processingVersion: DOCUMENT_PROCESSING_VERSION };
+  /** Enfileiramento falhou depois do claim: devolve a tentativa e marca o documento como falho (não fica preso em QUEUED). */
+  async revertReprocessingClaim(documentId: string) {
+    await prisma.$executeRaw`
+      UPDATE monitor_documents
+      SET status = 'FAILED'::"DocumentStatus", error_message = 'REPROCESS_ENQUEUE_FAILED', reprocess_count = GREATEST(reprocess_count - 1, 0), updated_at = now()
+      WHERE id = ${documentId}::uuid AND status = 'QUEUED'::"DocumentStatus"`;
   }
 }
 

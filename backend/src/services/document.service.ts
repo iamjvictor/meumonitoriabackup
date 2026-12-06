@@ -3,7 +3,8 @@ import '../core/tasks/register-queues.js';
 import { getTaskQueue } from '../core/tasks/index.js';
 import { enqueueDocument } from '../core/tasks/producer.js';
 import { DocumentRepository } from '../repositories/document.repository.js';
-import { findDocumentProcessingStatus } from '../repositories/document-processing-job.repository.js';
+import { env } from '../config/env.js';
+import { ensureDocumentProcessingJobs, findDocumentProcessingStatus } from '../repositories/document-processing-job.repository.js';
 
 export class DocumentService {
   constructor(private readonly repository: DocumentRepository) {}
@@ -35,14 +36,20 @@ export class DocumentService {
     return findDocumentProcessingStatus(userId, monitorId, documentId);
   }
 
-  async reprocess(userId: string, monitorId: string, documentId: string) {
-    const document = await this.repository.prepareForReprocessing(userId, monitorId, documentId);
-    if (!document) return null;
+  async reprocess(userId: string, monitorId: string, documentId: string, limit = env.DOCUMENT_REPROCESS_LIMIT) {
+    const claim = await this.repository.prepareForReprocessing(userId, monitorId, documentId, limit);
+    if (claim.kind !== 'OK') return claim;
 
     const generation = `reprocess-${Date.now()}`;
-    const jobId = `${document.id}:process:${generation}`;
-    await enqueueDocument(getTaskQueue(), document.id, generation);
-    return { ...document, jobId };
+    const jobId = `${claim.id}:process:${generation}`;
+    try {
+      await ensureDocumentProcessingJobs(claim.id);
+      await enqueueDocument(getTaskQueue(), claim.id, generation);
+    } catch (error) {
+      await this.repository.revertReprocessingClaim(claim.id);
+      throw error;
+    }
+    return { kind: 'OK' as const, id: claim.id, processingVersion: claim.processingVersion, jobId, status: 'QUEUED' as const, reprocessCount: claim.reprocessCount, reprocessLimit: claim.reprocessLimit };
   }
 }
 
