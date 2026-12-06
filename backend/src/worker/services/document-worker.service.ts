@@ -247,6 +247,8 @@ export function shouldGenerateFlashcardsAfterEmbeddings(
 export type DocumentWorkerContext = {
   jobId?: string;
   attempt?: number;
+  /** Abortado quando o lease da entrega (Cloud Tasks) deixa de estar garantido; checado antes de cada gravação. */
+  signal?: AbortSignal;
 };
 
 type KnowledgeWorkerOutcome = Omit<KnowledgeBatchProcessingResult, 'status'> & {
@@ -375,6 +377,7 @@ export class DocumentWorkerService {
     try {
       document = await findDocumentForProcessing(documentId);
     } catch (error) {
+      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
       console.log('Falha ao buscar documento para processamento', {
         event: 'monitor.document_lookup_failed',
         documentId,
@@ -400,8 +403,10 @@ export class DocumentWorkerService {
       inputSnapshot?: Prisma.InputJsonValue,
     ) => this.runTrackedOperation(document.id, operation, action, inputSnapshot, context);
     try {
+      context.signal?.throwIfAborted();
       await markDocumentProcessing(document.id);
     } catch (error) {
+      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
       console.log('Falha ao marcar documento como PROCESSING', {
         event: 'monitor.document_processing_status_failed',
         documentId: document.id,
@@ -513,6 +518,7 @@ export class DocumentWorkerService {
         }
 
         await this.skipOperations(document.id, ['EXTRACT_TEXT', 'NORMALIZE_TEXT', 'DETECT_BLOCKS'], 'knowledge_generation_published');
+        context.signal?.throwIfAborted();
         await completeDocumentProcessingJob(document.id, 'GENERATE_CHUNK_EMBEDDINGS', {
           status: 'READY', source: 'knowledge_generation', runId: outcome.runId,
           generationId: outcome.generationId ?? null,
@@ -528,11 +534,13 @@ export class DocumentWorkerService {
             await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
               () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
           } catch (error) {
+            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
             console.warn('Perfil do tópico não foi gerado; processamento continuará', {
               event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
             });
           }
         }
+        context.signal?.throwIfAborted();
         await markDocumentReady(document.id);
         await track('READY_FOR_REVIEW', async () => undefined, {
           documentStatus: 'READY', knowledgeRunId: outcome.runId,
@@ -687,6 +695,7 @@ export class DocumentWorkerService {
               })),
             });
             await updateDocumentProcessingStage(document.id, 'CREATE_RETRIEVAL_CHUNKS', 'PERSIST_DOC_CHUNKS', requestId, 30_000);
+            context.signal?.throwIfAborted();
             const saved = await this.saveDoclingChunks(document.id, {
               expectedHash: parsed.doc_hash, engine: parsed.engine, tokenizerId: parsed.tokenizer_id,
               chunkerVersion: parsed.chunker_version, pageCount: parsed.page_count,
@@ -747,6 +756,7 @@ export class DocumentWorkerService {
                   status: visualResult.warnings.length ? 'COMPLETED_WITH_WARNINGS' : 'COMPLETED',
                 });
               } catch (error) {
+                if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
                 await activeParseRunStore.update(parseRun.parseRunId, {
                   status: 'FAILED', errorCode: 'VISUAL_ASSET_PERSIST_FAILED',
                 }).catch(() => undefined);
@@ -781,6 +791,7 @@ export class DocumentWorkerService {
             engine: 'docling', sourceMode: env.DOCUMENT_TEXT_SOURCE,
           });
         } catch (error) {
+          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
           if (env.DOCUMENT_TEXT_SOURCE !== 'auto' || !isEligibleDocChunkerFallback(error)) throw error;
           console.warn('Doc-chunker falhou; usando PDF.js para esta tentativa', {
             event: 'document_chunker.fallback_started', documentId: document.id,
@@ -797,6 +808,7 @@ export class DocumentWorkerService {
             embeddingModel: 'configured-openrouter-model', source: 'docling',
           });
         } catch (error) {
+          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
           console.warn('Embeddings Docling pendentes; retry continuará pelos chunks persistidos', {
             event: 'document_embeddings.failed', documentId: document.id,
             engine: 'docling', retryable: true,
@@ -808,6 +820,7 @@ export class DocumentWorkerService {
             await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
               () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
           } catch (error) {
+            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
             console.warn('Perfil do tópico não foi gerado; processamento continuará', {
               event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
             });
@@ -821,6 +834,7 @@ export class DocumentWorkerService {
               { documentTag: document.tag, source: 'docling_chunks_with_embeddings' },
             );
           } catch (error) {
+            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
             nonBlockingFailures.push({ operation: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', error });
             console.warn('Extração estruturada de QUESTIONS pendente para revisão/retry', {
               event: 'monitor.question_extraction_failed_non_blocking', documentId: document.id, error,
@@ -874,6 +888,7 @@ export class DocumentWorkerService {
             throw new Error(v3Result.fallbackReason ?? 'Docling solicitou fallback.');
           }
         } catch (error) {
+          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
           const errorMessage = error instanceof Error ? error.message : String(error);
           await markDocumentFailed(document.id, `Docling falhou; extração legada desativada: ${errorMessage}`);
           console.log('Docling falhou; processamento interrompido sem fallback legado', {
@@ -963,6 +978,7 @@ export class DocumentWorkerService {
           { extractionVersion: 'pdf-layout-v2-column-aware' },
         );
 
+        context.signal?.throwIfAborted();
         await completeDocumentProcessingJob(document.id, 'EXTRACT_TEXT', {
           textChars: parsedPdf.text.length,
           pageCount: parsedPdf.total,
@@ -973,6 +989,7 @@ export class DocumentWorkerService {
         }
 
         if (textExtraction.quality === 'NEEDS_OCR') {
+          context.signal?.throwIfAborted();
           await markDocumentNeedsOcr(document.id);
           await this.skipOperations(document.id, [
             'DETECT_BLOCKS',
@@ -1015,6 +1032,7 @@ export class DocumentWorkerService {
             if (result.uncoveredPages.length) {
               throw new Error(`Cobertura de texto incompleta: páginas sem texto reconhecido: ${result.uncoveredPages.join(', ')}.`);
             }
+            context.signal?.throwIfAborted();
             const saved = await this.saveDoclingChunks(document.id, {
               expectedHash: contentHash, engine: 'pdfjs-full-text', tokenizerId: 'gpt-tokenizer-cl100k',
               chunkerVersion: 'questions-full-page-text-v1', pageCount: parsedPdf.total, chunks: result.chunks,
@@ -1069,6 +1087,7 @@ export class DocumentWorkerService {
             embeddingStatus: 'READY',
           });
         } catch (error) {
+          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
           nonBlockingFailures.push({ operation: 'GENERATE_CHUNK_EMBEDDINGS', error });
           console.log('Embeddings indisponiveis; processamento textual e questoes continuarao', {
             event: 'monitor.document_embeddings_failed_non_blocking',
@@ -1090,6 +1109,7 @@ export class DocumentWorkerService {
               { profileScope: 'TOPIC' },
             );
           } catch (error) {
+            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
             console.log('Perfil do topico nao foi gerado; processamento continuara', {
               event: 'monitor.topic_profile_generation_failed_non_blocking',
               documentId: document.id,
@@ -1113,6 +1133,7 @@ export class DocumentWorkerService {
               { integratedInto: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', questionResult: 'completed' },
             );
           } catch (error) {
+            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
             nonBlockingFailures.push({ operation: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', error });
             await skipDocumentProcessingJob(
               document.id,
@@ -1181,6 +1202,7 @@ export class DocumentWorkerService {
           [`Operacoes pendentes: ${failedOperations.join(', ')}`, `Avisos: ${processingWarnings.join(', ')}`].filter(Boolean).join('; '),
         );
       } else {
+        context.signal?.throwIfAborted();
         await markDocumentReady(document.id);
       }
       await track(
@@ -1208,6 +1230,7 @@ export class DocumentWorkerService {
         `- Falhas nao bloqueantes: ${nonBlockingFailures.length}`,
       ].join('\n'));
     } catch (error) {
+      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
       await markDocumentFailed(
         document.id,
         error instanceof Error ? error.message : String(error),

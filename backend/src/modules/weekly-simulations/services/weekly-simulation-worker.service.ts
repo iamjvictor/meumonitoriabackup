@@ -9,7 +9,7 @@ export class WeeklySimulationWorkerService {
     private readonly diagnostic = new WeeklySimulationDiagnosticService(new StudentPerformanceRepository()),
   ) {}
 
-  async process(simulationId: string) {
+  async process(simulationId: string, signal?: AbortSignal) {
     const startedAt = Date.now();
     console.info('[weekly-simulation]', { event: 'weekly_simulation.worker_started', simulationId });
     await this.repository.markProcessing(simulationId);
@@ -35,11 +35,13 @@ export class WeeklySimulationWorkerService {
       console.info('[weekly-simulation]', { event: 'weekly_simulation.question_distribution_calculated', simulationId, targetCount: 30, selectedQuestionCount: selected.length });
       selected.forEach((item, index) => console.info('[weekly-simulation]', { event: 'weekly_simulation.questions_selected', simulationId, position: index + 1, questionId: item.id, subjectId: item.subjectId, topicId: item.topicId, difficultyScore: item.difficultyScore, selectionPriority: item.selectionPriority, selectionReason: item.selectionReason }));
       const snapshot = { version: 1, cycleStartDate: startDate, analysisStartedAt: new Date(`${startDate}T23:59:00.000-03:00`).toISOString(), analysisEndedAt: new Date().toISOString(), timezone: 'America/Sao_Paulo', diagnostic, selectedQuestionCount: selected.length };
+      signal?.throwIfAborted();
       await this.repository.saveGenerated({ simulationId, items: selected.map((item, index) => ({ questionId: item.id, position: index + 1, subjectId: item.subjectId, topicId: item.topicId, difficultyScore: item.difficultyScore, selectionPriority: item.selectionPriority, selectionReason: item.selectionReason })), snapshot });
       console.info('[weekly-simulation]', { event: 'weekly_simulation.persisted', simulationId, questionCount: selected.length, durationMs: Date.now() - startedAt });
       return { simulationId, questionCount: selected.length };
     } catch (error) {
       console.error('[weekly-simulation]', { event: 'weekly_simulation.failed', simulationId, durationMs: Date.now() - startedAt, errorCode: error instanceof Error ? error.message : 'UNKNOWN_ERROR' });
+      if (signal?.aborted) throw error; // execução sem lease não altera o estado da entrega atual
       await this.repository.markFailed(simulationId, error);
       throw error;
     }

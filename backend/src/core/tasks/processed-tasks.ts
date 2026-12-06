@@ -25,12 +25,12 @@ export class PrismaProcessedTaskStore implements ProcessedTaskStore {
 
   async claim(queue: QueueName, key: string, leaseMs: number): Promise<ClaimResult> {
     const owner = randomUUID();
-    const lease = new Date(Date.now() + leaseMs);
+    const lease = Math.round(leaseMs) / 1000; // segundos; vencimento calculado pelo relógio do banco
     const rows = await this.db.$queryRaw<{ status: string }[]>`
       INSERT INTO processed_tasks (queue, idempotency_key, status, lease_until, owner)
-      VALUES (${queue}, ${key}, 'PROCESSING', ${lease}, ${owner})
+      VALUES (${queue}, ${key}, 'PROCESSING', now() + make_interval(secs => ${lease}::double precision), ${owner})
       ON CONFLICT (queue, idempotency_key) DO UPDATE
-        SET status = 'PROCESSING', lease_until = ${lease}, owner = ${owner}, attempts = processed_tasks.attempts + 1, updated_at = now()
+        SET status = 'PROCESSING', lease_until = now() + make_interval(secs => ${lease}::double precision), owner = ${owner}, attempts = processed_tasks.attempts + 1, updated_at = now()
         WHERE processed_tasks.status = 'FAILED'
            OR (processed_tasks.status = 'PROCESSING' AND processed_tasks.lease_until < now())
       RETURNING status`;
@@ -41,8 +41,8 @@ export class PrismaProcessedTaskStore implements ProcessedTaskStore {
   }
 
   async renew(queue: QueueName, key: string, owner: string, leaseMs: number) {
-    const lease = new Date(Date.now() + leaseMs);
-    return (await this.db.$executeRaw`UPDATE processed_tasks SET lease_until = ${lease}, updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key} AND owner = ${owner} AND status = 'PROCESSING'`) === 1;
+    const lease = Math.round(leaseMs) / 1000;
+    return (await this.db.$executeRaw`UPDATE processed_tasks SET lease_until = now() + make_interval(secs => ${lease}::double precision), updated_at = now() WHERE queue = ${queue} AND idempotency_key = ${key} AND owner = ${owner} AND status = 'PROCESSING'`) === 1;
   }
 
   async complete(queue: QueueName, key: string, owner: string, status: 'DONE' | 'DISCARDED') {

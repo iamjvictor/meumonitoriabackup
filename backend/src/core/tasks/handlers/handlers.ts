@@ -6,12 +6,14 @@ function requiredId(payload: unknown, field: string): string {
   return value;
 }
 
-export function createDocumentHandler(service: { process(id: string, context: { jobId?: string; attempt: number }): Promise<unknown> }, markFailed: (id: string, message: string) => Promise<unknown>): TaskHandler<'monitor-documents'> {
+export function createDocumentHandler(service: { process(id: string, context: { jobId?: string; attempt: number; signal?: AbortSignal }): Promise<unknown> }, markFailed: (id: string, message: string) => Promise<unknown>): TaskHandler<'monitor-documents'> {
   return async (payload, context) => {
     const id = requiredId(payload, 'documentId');
     try {
       context.signal?.throwIfAborted();
-      return await service.process(id, { jobId: context.taskName, attempt: context.attempt });
+      const result = await service.process(id, { jobId: context.taskName, attempt: context.attempt, signal: context.signal });
+      context.signal?.throwIfAborted();
+      return result;
     } catch (error) {
       if (!context.signal?.aborted && context.maxAttempts !== undefined && context.attempt >= context.maxAttempts) {
         await markFailed(id, error instanceof Error ? error.message : String(error));
@@ -25,6 +27,6 @@ export function createQuestionBankHandler(service: { process(id: string, attempt
   return async (payload, context) => { const id = requiredId(payload, 'runId'); context.signal?.throwIfAborted(); return service.process(id, context.attempt, context.maxAttempts ?? 3); };
 }
 
-export function createWeeklySimulationHandler(service: { process(id: string): Promise<unknown> }): TaskHandler<'monitor-weekly-simulations'> {
-  return async (payload, context) => { const id = requiredId(payload, 'simulationId'); context.signal?.throwIfAborted(); return service.process(id); };
+export function createWeeklySimulationHandler(service: { process(id: string, signal?: AbortSignal): Promise<unknown> }): TaskHandler<'monitor-weekly-simulations'> {
+  return async (payload, context) => { const id = requiredId(payload, 'simulationId'); context.signal?.throwIfAborted(); return service.process(id, context.signal); };
 }

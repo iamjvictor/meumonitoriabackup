@@ -64,3 +64,55 @@ test('heartbeat falhando até vencer o lease: efeito aplicado 1x (Postgres real)
     assert.deepEqual(row.rows[0], { status: 'DONE', attempts: 2 });
   } finally { await db.$disconnect(); await pool.end(); }
 });
+
+import { createDocumentHandler, createWeeklySimulationHandler } from '../handlers/handlers.js';
+import { WeeklySimulationWorkerService } from '../../../modules/weekly-simulations/services/weekly-simulation-worker.service.js';
+
+/** Cenário do QA 2 com o handler real de documento: serviço longo grava após o trabalho (checkpoint antes da gravação, como DocumentWorkerService). */
+test('handler real de documento: heartbeat falhando, serviço longo → 1 efeito e sem markFailed da execução abortada', async () => {
+  const base = new InMemoryProcessedTaskStore(); let renewFails = true; let writes = 0; let markFailed = 0;
+  const store: ProcessedTaskStore = { claim: (...a) => base.claim(...a), renew: async (...a) => { if (renewFails) throw new Error('db'); return base.renew(...a); }, complete: (...a) => base.complete(...a), fail: (...a) => base.fail(...a) };
+  const service = { async process(_id: string, ctx: { signal?: AbortSignal }) { await sleep(450); ctx.signal?.throwIfAborted(); writes += 1; } };
+  const handler = createDocumentHandler(service, async () => { markFailed += 1; });
+  const LEASE = 300;
+  const first = runIdempotent(store, 'monitor-documents', 'doc-1', (signal) => handler({ documentId: 'doc-1' }, { attempt: 5, maxAttempts: 5, signal }), { leaseMs: LEASE });
+  await sleep(LEASE + 100); renewFails = false;
+  const fast = { async process(_id: string, ctx: { signal?: AbortSignal }) { ctx.signal?.throwIfAborted(); writes += 1; } };
+  await runIdempotent(store, 'monitor-documents', 'doc-1', (signal) => createDocumentHandler(fast, async () => { markFailed += 1; })({ documentId: 'doc-1' }, { attempt: 1, signal }), { leaseMs: LEASE });
+  await assert.rejects(first, (e) => e instanceof TaskLeaseLostError);
+  assert.equal(writes, 1); assert.equal(markFailed, 0);
+});
+
+test('handler de documento: abort depois do serviço retornar não grava DONE', async () => {
+  const controller = new AbortController();
+  const handler = createDocumentHandler({ async process() { controller.abort(new TaskLeaseLostError()); } }, async () => {});
+  await assert.rejects(handler({ documentId: 'd' }, { attempt: 1, signal: controller.signal }), (e) => e instanceof TaskLeaseLostError);
+});
+
+test('simulado real: execução abortada não grava nem marca FAILED', async () => {
+  const calls: string[] = [];
+  const repository = {
+    markProcessing: async () => { calls.push('markProcessing'); },
+    getGenerationContext: async () => { throw new Error('não deveria chegar aqui'); },
+    saveGenerated: async () => { calls.push('saveGenerated'); },
+    markFailed: async () => { calls.push('markFailed'); },
+  };
+  const service = new WeeklySimulationWorkerService(repository as never, {} as never);
+  const controller = new AbortController();
+  repository.getGenerationContext = async () => { controller.abort(new TaskLeaseLostError()); throw new Error('falha qualquer'); };
+  await assert.rejects(createWeeklySimulationHandler(service)({ simulationId: 's' }, { attempt: 1, signal: controller.signal }));
+  assert.deepEqual(calls, ['markProcessing']);
+});
+
+test('lease calculado pelo relógio do banco: relógio da aplicação adiantado não readquire (Postgres real)', { skip: !url && 'defina PROCESSED_TASKS_TEST_DATABASE_URL' }, async () => {
+  const pool = new pg.Pool({ connectionString: url });
+  const db = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const realNow = Date.now;
+  try {
+    const store = new PrismaProcessedTaskStore(db as never);
+    const key = `skew-${realNow()}`;
+    assert.equal((await store.claim('monitor-documents', key, 60_000)).status, 'claimed');
+    Date.now = () => realNow() + 10 * 60_000; // aplicação 10 min adiantada
+    assert.equal((await store.claim('monitor-documents', key, 60_000)).status, 'busy');
+  } finally { Date.now = realNow; await db.$disconnect(); await pool.end(); }
+});
