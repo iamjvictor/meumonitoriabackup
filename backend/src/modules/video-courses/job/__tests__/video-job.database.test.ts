@@ -43,8 +43,9 @@ test('CA1: rota interna → disparo único do job sob fence; reentrega da mesma 
   const SA = 'invoker@test.iam.gserviceaccount.com'; const BASE = 'https://api.test';
   await app.register(internalTaskRoutes, { handlers: { 'video-processing': createVideoProcessingHandler({ db: s.prisma as never, runner }) }, invokerServiceAccount: SA, baseUrl: BASE, store: new PrismaProcessedTaskStore(s.prisma), verify: verifyFakeOidcToken as never });
   const dispatchKey = videoDispatchKey(s.video, 2, 'req-a');
+  const run = randomUUID().slice(0, 8);
   const post = (taskName: string, retry = '0') => app.inject({ method: 'POST', url: '/internal/tasks/video-processing', payload: { videoId: s.video, version: 2, dispatchKey },
-    headers: { authorization: `Bearer ${signFakeOidcToken({ email: SA, aud: `${BASE}/internal/tasks/video-processing` })}`, 'x-cloudtasks-taskname': taskName, 'x-cloudtasks-taskretrycount': retry } });
+    headers: { authorization: `Bearer ${signFakeOidcToken({ email: SA, aud: `${BASE}/internal/tasks/video-processing` })}`, 'x-cloudtasks-taskname': `${taskName}-${run}`, 'x-cloudtasks-taskretrycount': retry } });
   const first = await post('video-task-a');
   assert.ok(first.statusCode < 300, first.body);
   const again = await post('video-task-a', '1');
@@ -59,7 +60,7 @@ test('CA1: rota interna → disparo único do job sob fence; reentrega da mesma 
   assert.equal(runs.length, 1);
   // Versão superada: descarte permanente (2xx) sem disparo.
   const stale = await app.inject({ method: 'POST', url: '/internal/tasks/video-processing', payload: { videoId: s.video, version: 1, dispatchKey: videoDispatchKey(s.video, 1, 'old') },
-    headers: { authorization: `Bearer ${signFakeOidcToken({ email: SA, aud: `${BASE}/internal/tasks/video-processing` })}`, 'x-cloudtasks-taskname': 'video-task-old', 'x-cloudtasks-taskretrycount': '0' } });
+    headers: { authorization: `Bearer ${signFakeOidcToken({ email: SA, aud: `${BASE}/internal/tasks/video-processing` })}`, 'x-cloudtasks-taskname': `video-task-old-${run}`, 'x-cloudtasks-taskretrycount': '0' } });
   assert.ok(stale.statusCode < 300, stale.body);
   assert.equal(runs.length, 1);
   await app.close();
