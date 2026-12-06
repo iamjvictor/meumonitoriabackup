@@ -9,7 +9,9 @@
  * - Toda gravação de efeito roda em transação que começa com assertEntityFence (SELECT ... FOR UPDATE com o token).
  *   O lock da linha faz um novo acquire esperar o commit; depois dele, o dono antigo recebe FenceLostError e não grava.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import type { Prisma, PrismaClient } from '@prisma/client';
 
 export const FENCED_TABLES = ['monitor_documents', 'weekly_simulations', 'question_bank_materialization_runs'] as const;
 export type FencedTable = (typeof FENCED_TABLES)[number];
@@ -73,5 +75,37 @@ export async function withEntityFence<T, Tx extends RawDb>(
   return db.$transaction(async (tx) => {
     await assertEntityFence(tx, table, id, token);
     return fn(tx);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Contexto assíncrono: permite que repositórios existentes (funções sem parâmetro de token) gravem sob o fence
+// da execução corrente sem mudar as assinaturas públicas. Sem contexto ativo, o comportamento legado é mantido.
+
+type ActiveFence = { table: FencedTable; id: string; token: string };
+const fenceContext = new AsyncLocalStorage<ActiveFence[]>();
+
+export function runWithEntityFence<T>(table: FencedTable, id: string, token: string, fn: () => Promise<T>): Promise<T> {
+  const current = fenceContext.getStore() ?? [];
+  return fenceContext.run([...current, { table, id, token }], fn);
+}
+
+export function activeEntityFence(table: FencedTable, id: string): ActiveFence | undefined {
+  return fenceContext.getStore()?.find((fence) => fence.table === table && fence.id === id);
+}
+
+/** Primeira instrução de uma transação existente: confere o fence ativo (no-op sem contexto). */
+export async function assertActiveEntityFence(tx: RawDb, table: FencedTable, id: string): Promise<void> {
+  const fence = activeEntityFence(table, id);
+  if (fence) await assertEntityFence(tx, table, id, fence.token);
+}
+
+/** Executa uma gravação isolada sob o fence ativo (transação com SELECT ... FOR UPDATE); sem contexto, executa direto. */
+export async function fencedWrite<T>(db: PrismaClient, table: FencedTable, id: string, write: (db: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  const fence = activeEntityFence(table, id);
+  if (!fence) return write(db);
+  return db.$transaction(async (tx) => {
+    await assertEntityFence(tx, table, id, fence.token);
+    return write(tx);
   });
 }

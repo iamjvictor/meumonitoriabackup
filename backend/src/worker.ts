@@ -5,7 +5,7 @@ import { env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
 import { DOCUMENT_QUEUE_NAME, type DocumentJob } from './queues/document.queue.js';
 import { markDocumentFailed } from './repositories/document-worker.repository.js';
-import { DocumentWorkerService } from './worker/services/document-worker.service.js';
+import { createPrismaDocumentEntityFence, DocumentWorkerService } from './worker/services/document-worker.service.js';
 import { startDailyChallengeScheduler } from './modules/daily_challgens/services/daily-challenge-scheduler.service.js';
 import { WEEKLY_SIMULATION_QUEUE_NAME, type WeeklySimulationJob } from './queues/weekly-simulation.queue.js';
 import { WeeklySimulationWorkerService } from './modules/weekly-simulations/services/weekly-simulation-worker.service.js';
@@ -52,7 +52,7 @@ if (!questionGenerationEnumState?.hasCorrection || !questionGenerationEnumState.
 
 const redisConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const stopWorkerHeartbeat = startWorkerHeartbeat(redisConnection);
-const workerService = new DocumentWorkerService();
+const workerService = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: createPrismaDocumentEntityFence(prisma) });
 const chatImageCleanup = new ChatImageCleanupService();
 const cleanExpiredChatImages = () => {
   void chatImageCleanup.deleteExpired().catch((error) => console.error('Falha na limpeza de imagens temporárias do chat', {

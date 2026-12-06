@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { acquireDocumentAdvisoryLocks } from './document-advisory-lock.js';
 import { prisma } from '../lib/prisma.js';
+import { assertActiveEntityFence, fencedWrite } from '../core/tasks/domain-fence.js';
 
 const DOCUMENT_TEXT_TRANSACTION_TIMEOUT_MS = 15_000;
 
@@ -100,6 +101,7 @@ export async function saveDoclingChunks(documentId: string, input: SaveDoclingCh
   });
 
   return prisma.$transaction(async (transaction) => {
+    await assertActiveEntityFence(transaction, 'monitor_documents', documentId);
     await acquireDocumentAdvisoryLocks(transaction, [documentId]);
     const existing = await transaction.documentChunk.findMany({
       where: { documentId },
@@ -213,6 +215,7 @@ export async function saveDocumentTextExtraction(input: {
   });
 
   const extraction = await prisma.$transaction(async (transaction) => {
+    await assertActiveEntityFence(transaction, 'monitor_documents', input.documentId);
     const existing = await transaction.documentText.findUnique({
       where: { documentId_extractionVersion: { documentId: input.documentId, extractionVersion: input.extractionVersion } },
       select: { id: true, documentId: true, extractionVersion: true, pageCount: true, quality: true, rawContent: true },
@@ -438,6 +441,7 @@ export async function saveExtractedChunks(documentId: string, chunks: DocumentCh
   });
 
   await prisma.$transaction(async (transaction) => {
+    await assertActiveEntityFence(transaction, 'monitor_documents', documentId);
     // Serialize replacement per document, then re-check the source immediately
     // before the destructive operation. The check outside this transaction is
     // intentionally not trusted for concurrency safety.
@@ -522,10 +526,10 @@ export async function markDocumentProcessing(documentId: string) {
     status: 'PROCESSING',
   });
 
-  await prisma.monitorDocument.update({
+  await fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.monitorDocument.update({
     where: { id: documentId },
     data: { status: 'PROCESSING', errorMessage: null },
-  });
+  }));
 
   console.log('Documento atualizado para PROCESSING', {
     event: 'monitor.document_status_update_completed',
@@ -541,10 +545,10 @@ export async function markDocumentNeedsOcr(documentId: string) {
     status: 'NEEDS_OCR',
   });
 
-  await prisma.monitorDocument.update({
+  await fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.monitorDocument.update({
     where: { id: documentId },
     data: { status: 'NEEDS_OCR', errorMessage: null },
-  });
+  }));
 
   console.log('Documento atualizado para NEEDS_OCR', {
     event: 'monitor.document_status_update_completed',
@@ -560,10 +564,10 @@ export async function markDocumentReady(documentId: string) {
     status: 'READY',
   });
 
-  await prisma.monitorDocument.update({
+  await fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.monitorDocument.update({
     where: { id: documentId },
     data: { status: 'READY', errorMessage: null },
-  });
+  }));
 
   console.log('Documento atualizado para READY', {
     event: 'monitor.document_status_update_completed',
@@ -580,10 +584,10 @@ export async function markDocumentPartialSuccess(documentId: string, errorMessag
     errorMessage: errorMessage.slice(0, 300),
   });
 
-  await prisma.monitorDocument.update({
+  await fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.monitorDocument.update({
     where: { id: documentId },
     data: { status: 'PARTIAL_SUCCESS', errorMessage: errorMessage.slice(0, 1000) },
-  });
+  }));
 
   console.log('Documento atualizado para PARTIAL_SUCCESS', {
     event: 'monitor.document_status_update_completed',
@@ -600,10 +604,10 @@ export async function markDocumentFailed(documentId: string, errorMessage: strin
     errorMessage: errorMessage.slice(0, 300),
   });
 
-  await prisma.monitorDocument.update({
+  await fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.monitorDocument.update({
     where: { id: documentId },
     data: { status: 'FAILED', errorMessage: errorMessage.slice(0, 1000) },
-  });
+  }));
 
   console.log('Documento atualizado para FAILED', {
     event: 'monitor.document_status_update_completed',

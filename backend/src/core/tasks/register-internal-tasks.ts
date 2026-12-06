@@ -16,8 +16,8 @@ function lazy<Q extends QueueName>(build: () => Promise<TaskHandler<Q>>): TaskHa
 export function createDefaultQueueHandlers(): TaskHandlers {
   return {
     'monitor-documents': lazy(async () => {
-      const [{ DocumentWorkerService }, { markDocumentFailed }] = await Promise.all([import('../../worker/services/document-worker.service.js'), import('../../repositories/document-worker.repository.js')]);
-      return createDocumentHandler(new DocumentWorkerService(), markDocumentFailed);
+      const [{ DocumentWorkerService, createPrismaDocumentEntityFence }, { markDocumentFailed }] = await Promise.all([import('../../worker/services/document-worker.service.js'), import('../../repositories/document-worker.repository.js')]);
+      return createDocumentHandler(new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: createPrismaDocumentEntityFence(prisma) }), markDocumentFailed);
     }),
     'monitor-question-bank-materialization': lazy(async () => {
       const { QuestionBankMaterializationWorkerService } = await import('../../modules/question-bank/services/question-bank-materialization-worker.service.js');

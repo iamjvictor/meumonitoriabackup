@@ -231,3 +231,32 @@ test('emite total elegível e checkpoints por item', async () => {
     { totalEligible: 2, processed: 2, created: 2 },
   ]);
 });
+
+test('fencing: FenceLostError no upsert interrompe a materialização sem contar falha e repassa o token', async () => {
+  const { FenceLostError } = await import('../../../../core/tasks/domain-fence.js');
+  const fences: unknown[] = [];
+  const repo: QuestionBankMaterializationRepository = {
+    async findItems() { return [item()]; },
+    async findBySourceKey() { return null; },
+    async upsertQuestion(_data, fence) { fences.push(fence); throw new FenceLostError('question_bank_materialization_runs', 'run-1'); },
+  };
+  const progress: unknown[] = [];
+  await assert.rejects(
+    new QuestionBankMaterializationService(repo).materialize({ fence: { runId: 'run-1', token: 'A' }, teacherId: 'teacher-1', monitorId: 'monitor-1', selections: [{ monitorTopicId: 'topic-1', monitorSubjectId: 'subject-1', selection }] } as never, (p) => { progress.push(p); }),
+    (e) => e instanceof FenceLostError,
+  );
+  assert.deepEqual(fences, [{ runId: 'run-1', token: 'A' }]);
+  assert.equal(progress.length, 1); // só o progresso inicial; nenhuma falha contabilizada
+});
+
+test('fencing: signal abortado entre leitura e escrita impede o upsert', async () => {
+  const controller = new AbortController();
+  let upserts = 0;
+  const repo: QuestionBankMaterializationRepository = {
+    async findItems() { return [item()]; },
+    async findBySourceKey() { controller.abort(new Error('lease')); return null; },
+    async upsertQuestion() { upserts += 1; return { id: 'q', created: true }; },
+  };
+  await assert.rejects(new QuestionBankMaterializationService(repo).materialize({ fence: { runId: 'run-1', token: 'A', signal: controller.signal }, teacherId: 'teacher-1', monitorId: 'monitor-1', selections: [{ monitorTopicId: 'topic-1', monitorSubjectId: 'subject-1', selection }] } as never));
+  assert.equal(upserts, 0);
+});

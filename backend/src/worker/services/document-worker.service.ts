@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { FenceLostError, newFenceToken, runWithEntityFence, acquireEntityFence, releaseEntityFence } from '../../core/tasks/domain-fence.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
@@ -244,11 +245,22 @@ export function shouldGenerateFlashcardsAfterEmbeddings(
   return tag === 'FLASHCARDS' && embeddingsSucceeded && readyChunkCount > 0;
 }
 
+/**
+ * R3 (fencing): ID estável por documento + etapa + conteúdo. Uma reentrega reutiliza a mesma chave de
+ * idempotência do disparo do parser (ledger/Cloud Run Job) em vez de criar uma execução nova.
+ */
+export function stableParserRequestId(documentId: string, stage: string, contentHash: string): string {
+  const hex = createHash('sha256').update(`${documentId}\0${stage}\0${contentHash}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export type DocumentWorkerContext = {
   jobId?: string;
   attempt?: number;
   /** Abortado quando o lease da entrega (Cloud Tasks) deixa de estar garantido; checado antes de cada gravação. */
   signal?: AbortSignal;
+  /** Token de fencing de domínio (ver core/tasks/domain-fence.ts). */
+  fenceToken?: string;
 };
 
 type KnowledgeWorkerOutcome = Omit<KnowledgeBatchProcessingResult, 'status'> & {
@@ -273,9 +285,17 @@ export type DocumentWorkerServiceDependencies = {
   knowledgeGenerationMaterializer?: Pick<KnowledgeGenerationMaterializerService, 'materializeAndPublish'>;
   countPdfPages?: (pdfBytes: Uint8Array) => Promise<number>;
   knowledgeBatchProcessingEnabled?: boolean;
+  /** Fencing de domínio. Injetado pelas raízes de composição (worker.ts e rotas internas); ausente = comportamento legado. */
+  entityFence?: DocumentEntityFence;
+};
+
+export type DocumentEntityFence = {
+  acquire(documentId: string, token: string): Promise<boolean>;
+  release(documentId: string, token: string): Promise<unknown>;
 };
 
 export class DocumentWorkerService {
+  private readonly entityFence?: DocumentEntityFence;
   private readonly documentIngestionV3Service: DocumentIngestionV3Service | null;
   private readonly flashcardGenerationService: Pick<FlashcardGenerationService, 'processDocument'>;
   private readonly flashcardConcurrency: number;
@@ -359,9 +379,23 @@ export class DocumentWorkerService {
     this.knowledgeGenerationMaterializer = dependencies.knowledgeGenerationMaterializer;
     this.countPdfPages = dependencies.countPdfPages ?? getPdfPageCount;
     this.knowledgeBatchProcessingEnabled = dependencies.knowledgeBatchProcessingEnabled ?? env.KNOWLEDGE_BATCH_PROCESSING_ENABLED;
+    this.entityFence = dependencies.entityFence;
   }
 
+  /** R1: adquire o token do documento e executa todas as gravações dos repositórios sob o fence (contexto assíncrono). */
   async process(documentId: string, context: DocumentWorkerContext = {}) {
+    if (!this.entityFence) return this.processUnfenced(documentId, context);
+    const token = context.fenceToken ?? newFenceToken();
+    context.signal?.throwIfAborted();
+    if (!(await this.entityFence.acquire(documentId, token))) return this.processUnfenced(documentId, context);
+    try {
+      return await runWithEntityFence('monitor_documents', documentId, token, () => this.processUnfenced(documentId, { ...context, fenceToken: token }));
+    } finally {
+      await this.entityFence.release(documentId, token).catch(() => undefined);
+    }
+  }
+
+  private async processUnfenced(documentId: string, context: DocumentWorkerContext = {}) {
     const startedAt = Date.now();
     const nonBlockingFailures: Array<{ operation: DocumentProcessingOperation; error: unknown }> = [];
     const processingWarnings: string[] = [];
@@ -377,7 +411,7 @@ export class DocumentWorkerService {
     try {
       document = await findDocumentForProcessing(documentId);
     } catch (error) {
-      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+      if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
       console.log('Falha ao buscar documento para processamento', {
         event: 'monitor.document_lookup_failed',
         documentId,
@@ -406,7 +440,7 @@ export class DocumentWorkerService {
       context.signal?.throwIfAborted();
       await markDocumentProcessing(document.id);
     } catch (error) {
-      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+      if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
       console.log('Falha ao marcar documento como PROCESSING', {
         event: 'monitor.document_processing_status_failed',
         documentId: document.id,
@@ -535,7 +569,7 @@ export class DocumentWorkerService {
             await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
               () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
           } catch (error) {
-            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
             console.warn('Perfil do tópico não foi gerado; processamento continuará', {
               event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
             });
@@ -613,7 +647,7 @@ export class DocumentWorkerService {
               }
               return { chunkCount: reusable.chunkCount, reused: true };
             }
-            const requestId = randomUUID();
+            const requestId = stableParserRequestId(document.id, 'CREATE_RETRIEVAL_CHUNKS', contentHash);
             context.signal?.throwIfAborted();
             await updateDocumentProcessingStage(document.id, 'CREATE_RETRIEVAL_CHUNKS', 'DOC_CHUNKER_HTTP', requestId, env.DOCUMENT_CHUNKER_REQUEST_TIMEOUT_MS);
             const input = {
@@ -761,7 +795,7 @@ export class DocumentWorkerService {
                   status: visualResult.warnings.length ? 'COMPLETED_WITH_WARNINGS' : 'COMPLETED',
                 });
               } catch (error) {
-                if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+                if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
                 await activeParseRunStore.update(parseRun.parseRunId, {
                   status: 'FAILED', errorCode: 'VISUAL_ASSET_PERSIST_FAILED',
                 }).catch(() => undefined);
@@ -796,7 +830,7 @@ export class DocumentWorkerService {
             engine: 'docling', sourceMode: env.DOCUMENT_TEXT_SOURCE,
           });
         } catch (error) {
-          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+          if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
           if (env.DOCUMENT_TEXT_SOURCE !== 'auto' || !isEligibleDocChunkerFallback(error)) throw error;
           console.warn('Doc-chunker falhou; usando PDF.js para esta tentativa', {
             event: 'document_chunker.fallback_started', documentId: document.id,
@@ -813,7 +847,7 @@ export class DocumentWorkerService {
             embeddingModel: 'configured-openrouter-model', source: 'docling',
           });
         } catch (error) {
-          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+          if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
           console.warn('Embeddings Docling pendentes; retry continuará pelos chunks persistidos', {
             event: 'document_embeddings.failed', documentId: document.id,
             engine: 'docling', retryable: true,
@@ -825,7 +859,7 @@ export class DocumentWorkerService {
             await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
               () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
           } catch (error) {
-            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
             console.warn('Perfil do tópico não foi gerado; processamento continuará', {
               event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
             });
@@ -839,7 +873,7 @@ export class DocumentWorkerService {
               { documentTag: document.tag, source: 'docling_chunks_with_embeddings' },
             );
           } catch (error) {
-            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
             nonBlockingFailures.push({ operation: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', error });
             console.warn('Extração estruturada de QUESTIONS pendente para revisão/retry', {
               event: 'monitor.question_extraction_failed_non_blocking', documentId: document.id, error,
@@ -893,7 +927,7 @@ export class DocumentWorkerService {
             throw new Error(v3Result.fallbackReason ?? 'Docling solicitou fallback.');
           }
         } catch (error) {
-          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+          if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
           const errorMessage = error instanceof Error ? error.message : String(error);
           context.signal?.throwIfAborted();
           await markDocumentFailed(document.id, `Docling falhou; extração legada desativada: ${errorMessage}`);
@@ -1093,7 +1127,7 @@ export class DocumentWorkerService {
             embeddingStatus: 'READY',
           });
         } catch (error) {
-          if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+          if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
           nonBlockingFailures.push({ operation: 'GENERATE_CHUNK_EMBEDDINGS', error });
           console.log('Embeddings indisponiveis; processamento textual e questoes continuarao', {
             event: 'monitor.document_embeddings_failed_non_blocking',
@@ -1115,7 +1149,7 @@ export class DocumentWorkerService {
               { profileScope: 'TOPIC' },
             );
           } catch (error) {
-            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
             console.log('Perfil do topico nao foi gerado; processamento continuara', {
               event: 'monitor.topic_profile_generation_failed_non_blocking',
               documentId: document.id,
@@ -1139,7 +1173,7 @@ export class DocumentWorkerService {
               { integratedInto: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', questionResult: 'completed' },
             );
           } catch (error) {
-            if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
             nonBlockingFailures.push({ operation: 'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', error });
             await skipDocumentProcessingJob(
               document.id,
@@ -1237,7 +1271,7 @@ export class DocumentWorkerService {
         `- Falhas nao bloqueantes: ${nonBlockingFailures.length}`,
       ].join('\n'));
     } catch (error) {
-      if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+      if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
       context.signal?.throwIfAborted();
       await markDocumentFailed(
         document.id,
@@ -1277,7 +1311,7 @@ export class DocumentWorkerService {
       return { parseRunId: existing.parseRunId, assetCount: 0, warningCount: 0, reused: true };
     }
 
-    const requestId = randomUUID();
+    const requestId = stableParserRequestId(document.id, 'VISUAL_ASSETS', contentHash);
     const visual = await this.docChunkerV2Client.chunkWithAssets({
       documentId: document.id, expectedSha256: contentHash, fileName: document.originalName,
       mimeType: document.mimeType, fileBytes, requestId,
@@ -1611,4 +1645,13 @@ function normalizeVisualProvenance(value: unknown) {
         ? { bbox: source.bbox as number[] } : {}),
     }];
   });
+}
+
+
+/** Implementação Prisma do fence de documento (usar nas raízes de composição). */
+export function createPrismaDocumentEntityFence(db: Parameters<typeof acquireEntityFence>[0]): DocumentEntityFence {
+  return {
+    acquire: (documentId, token) => acquireEntityFence(db, 'monitor_documents', documentId, token),
+    release: (documentId, token) => releaseEntityFence(db, 'monitor_documents', documentId, token),
+  };
 }

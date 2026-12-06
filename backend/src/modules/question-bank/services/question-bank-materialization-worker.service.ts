@@ -1,6 +1,7 @@
 import { normalizeQuestionBankSelection } from './question-bank-selection.service.js';
 import { QuestionBankMaterializationService, type MaterializationProgress } from './question-bank-materialization.service.js';
 import { MonitorRepository } from '../../../repositories/monitor.repository.js';
+import { FenceLostError, newFenceToken } from '../../../core/tasks/domain-fence.js';
 
 type RunStatus = 'QUEUED' | 'PROCESSING' | 'RETRYING' | 'COMPLETED' | 'COMPLETED_WITH_WARNINGS' | 'FAILED';
 type Work = {
@@ -31,12 +32,14 @@ type Work = {
 export type QuestionBankMaterializationWorkerRepository = {
   findQuestionBankMaterializationWork(runId: string): Promise<Work | null>;
   markQuestionBankMaterializationProcessing(runId: string): Promise<{ count: number }>;
-  updateQuestionBankMaterializationProgress(runId: string, progress: MaterializationProgress): Promise<unknown>;
+  /** Fencing de domínio; quando ausente (repositórios de teste antigos) usa markQuestionBankMaterializationProcessing. */
+  claimQuestionBankMaterialization?(runId: string, token: string): Promise<{ count: number }>;
+  updateQuestionBankMaterializationProgress(runId: string, progress: MaterializationProgress, fenceToken?: string): Promise<unknown>;
   finishQuestionBankMaterialization(runId: string, data: {
     status: 'COMPLETED' | 'COMPLETED_WITH_WARNINGS' | 'FAILED';
     processed?: number; created?: number; updated?: number; skipped?: number; failed?: number; errorMessage?: string | null;
-  }): Promise<unknown>;
-  markQuestionBankMaterializationRetrying(runId: string, errorMessage: string): Promise<unknown>;
+  }, fenceToken?: string): Promise<unknown>;
+  markQuestionBankMaterializationRetrying(runId: string, errorMessage: string, fenceToken?: string): Promise<unknown>;
 };
 
 export class QuestionBankMaterializationWorkerService {
@@ -45,12 +48,14 @@ export class QuestionBankMaterializationWorkerService {
     private readonly materializer: QuestionBankMaterializationService = new QuestionBankMaterializationService(),
   ) {}
 
-  async process(runId: string, attemptsMade: number, maxAttempts: number, signal?: AbortSignal) {
+  async process(runId: string, attemptsMade: number, maxAttempts: number, signal?: AbortSignal, fenceToken: string = newFenceToken()) {
     const run = await this.repository.findQuestionBankMaterializationWork(runId);
     if (!run || ['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'FAILED'].includes(run.status)) return;
 
     signal?.throwIfAborted();
-    const claimed = await this.repository.markQuestionBankMaterializationProcessing(runId);
+    const claimed = this.repository.claimQuestionBankMaterialization
+      ? await this.repository.claimQuestionBankMaterialization(runId, fenceToken)
+      : await this.repository.markQuestionBankMaterializationProcessing(runId);
     if (claimed.count !== 1) return;
 
     const selections = run.monitor.subjects.flatMap((subject) => subject.topics.flatMap((topic) => topic.questionBankSelections.map((selection) => {
@@ -73,10 +78,11 @@ export class QuestionBankMaterializationWorkerService {
 
     try {
       const result = await this.materializer.materialize({
+        fence: { runId, token: fenceToken, signal },
         teacherId: run.monitor.teacherId,
         monitorId: run.monitor.id,
         selections,
-      }, async (progress) => { signal?.throwIfAborted(); await this.repository.updateQuestionBankMaterializationProgress(runId, progress); });
+      }, async (progress) => { signal?.throwIfAborted(); await this.repository.updateQuestionBankMaterializationProgress(runId, progress, fenceToken); });
       const failed = result.failures.filter(({ reason }) => reason.startsWith('QUESTION_MATERIALIZATION_FAILED')).length;
       const status = result.failures.length > 0 ? 'COMPLETED_WITH_WARNINGS' : 'COMPLETED';
       signal?.throwIfAborted();
@@ -88,13 +94,13 @@ export class QuestionBankMaterializationWorkerService {
         skipped: result.skipped - failed,
         failed,
         errorMessage: result.failures.length ? `${result.failures.length} questão(ões) não foram importadas.` : null,
-      });
+      }, fenceToken);
       return { status, processed: result.processed };
     } catch (error) {
-      if (signal?.aborted) throw error; // sem lease: não altera o estado da execução atual
+      if (signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não altera o estado da execução atual
       const message = error instanceof Error ? error.message : String(error);
-      if (attemptsMade < maxAttempts) await this.repository.markQuestionBankMaterializationRetrying(runId, message);
-      else await this.repository.finishQuestionBankMaterialization(runId, { status: 'FAILED', errorMessage: message });
+      if (attemptsMade < maxAttempts) await this.repository.markQuestionBankMaterializationRetrying(runId, message, fenceToken);
+      else await this.repository.finishQuestionBankMaterialization(runId, { status: 'FAILED', errorMessage: message }, fenceToken);
       throw error;
     }
   }

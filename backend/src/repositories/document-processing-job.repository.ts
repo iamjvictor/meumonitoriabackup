@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
+import { fencedWrite } from '../core/tasks/domain-fence.js';
 
 export const DOCUMENT_PROCESSING_VERSION = 4;
 
@@ -158,10 +159,10 @@ export async function completeDocumentProcessingJob(
   outputSummary?: Prisma.InputJsonValue,
   status: 'READY' | 'PARTIAL_SUCCESS' = 'READY',
 ) {
-  return prisma.documentProcessingJob.update({
+  return fencedWrite(prisma, 'monitor_documents', documentId, (db) => db.documentProcessingJob.update({
     where: { idempotencyKey: idempotencyKey(documentId, operation) },
     data: { status, outputSummary, errorMessage: null, finishedAt: new Date() },
-  });
+  }));
 }
 
 export async function failDocumentProcessingJob(

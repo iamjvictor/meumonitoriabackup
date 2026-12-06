@@ -1,3 +1,4 @@
+import { assertEntityFence, FenceLostError } from '../../../core/tasks/domain-fence.js';
 import { prisma } from '../../../lib/prisma.js';
 import type { Prisma } from '@prisma/client';
 import type { NormalizedQuestionBankSelection } from './question-bank-selection.service.js';
@@ -5,6 +6,8 @@ import { buildSelectionWhere, normalizeTaxonomyName } from './question-bank-sele
 import { computeQuestionContentHash, normalizeDifficulty } from './question-bank-content.service.js';
 
 export type MaterializeMonitorQuestionsInput = {
+  /** Fencing de domínio: cada upsert roda em transação que confere o token do run. */
+  fence?: { runId: string; token: string; signal?: AbortSignal };
   teacherId: string;
   monitorId: string;
   selections: Array<{
@@ -96,7 +99,7 @@ export type MaterializedQuestionData = {
 export type QuestionBankMaterializationRepository = {
   findItems(selections: NormalizedQuestionBankSelection[]): Promise<QuestionBankMaterializationItem[]>;
   findBySourceKey(sourceKey: string): Promise<{ id: string } | null>;
-  upsertQuestion(data: MaterializedQuestionData): Promise<{ id: string; created: boolean }>;
+  upsertQuestion(data: MaterializedQuestionData, fence?: { runId: string; token: string }): Promise<{ id: string; created: boolean }>;
 };
 
 class PrismaQuestionBankMaterializationRepository implements QuestionBankMaterializationRepository {
@@ -119,12 +122,20 @@ class PrismaQuestionBankMaterializationRepository implements QuestionBankMateria
     return prisma.question.findUnique({ where: { sourceKey }, select: { id: true } });
   }
 
-  async upsertQuestion(data: MaterializedQuestionData) {
-    const existing = await this.findBySourceKey(data.sourceKey);
+  async upsertQuestion(data: MaterializedQuestionData, fence?: { runId: string; token: string }) {
     const databaseData = {
       ...data,
       metadata: data.metadata as Prisma.InputJsonValue,
     };
+    if (fence) {
+      return prisma.$transaction(async (tx) => {
+        await assertEntityFence(tx, 'question_bank_materialization_runs', fence.runId, fence.token);
+        const existing = await tx.question.findUnique({ where: { sourceKey: data.sourceKey }, select: { id: true } });
+        const question = await tx.question.upsert({ where: { sourceKey: data.sourceKey }, create: databaseData, update: databaseData, select: { id: true } });
+        return { id: question.id, created: !existing };
+      });
+    }
+    const existing = await this.findBySourceKey(data.sourceKey);
     const question = await prisma.question.upsert({
       where: { sourceKey: data.sourceKey },
       create: databaseData,
@@ -207,8 +218,10 @@ export class QuestionBankMaterializationService {
 
       const data = buildMaterializedQuestionData(input, target, item);
       try {
+        input.fence?.signal?.throwIfAborted();
         const existing = await this.repository.findBySourceKey(data.sourceKey);
-        await this.repository.upsertQuestion(data);
+        input.fence?.signal?.throwIfAborted();
+        await this.repository.upsertQuestion(data, input.fence ? { runId: input.fence.runId, token: input.fence.token } : undefined);
         console.log('Questão do acervo materializada', {
           event: 'question_bank.materialization_item_persisted',
           monitorId: input.monitorId,
@@ -222,6 +235,7 @@ export class QuestionBankMaterializationService {
         else result.created += 1;
         await reportProgress();
       } catch (error) {
+        if (error instanceof FenceLostError || input.fence?.signal?.aborted) throw error; // dono substituído: interrompe sem contabilizar falha
         console.log('Falha ao persistir questão do acervo', {
           event: 'question_bank.materialization_item_failed',
           monitorId: input.monitorId,

@@ -1,3 +1,4 @@
+import { acquireEntityFence, assertEntityFence, withEntityFence } from '../../../core/tasks/domain-fence.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../../lib/prisma.js';
 import type { WeeklySimulationTopicPool } from '../services/weekly-simulation-distribution.service.js';
@@ -77,6 +78,13 @@ export class WeeklySimulationRepository {
     return prisma.weeklySimulation.findUniqueOrThrow({ where: { id: simulationId }, select: { id: true, studentId: true, monitorId: true, cycleStartDate: true } });
   }
 
+  /** Fencing (R1): adquire o token só em status elegível e marca PROCESSING sob o token. false = não elegível. */
+  async claimProcessing(simulationId: string, token: string): Promise<boolean> {
+    if (!(await acquireEntityFence(prisma, 'weekly_simulations', simulationId, token, ['PENDING', 'PROCESSING', 'FAILED']))) return false;
+    await withEntityFence(prisma, 'weekly_simulations', simulationId, token, (tx) => tx.weeklySimulation.update({ where: { id: simulationId }, data: { status: 'PROCESSING', startedAt: new Date(), failureCode: null, failureMessage: null } }));
+    return true;
+  }
+
   async markProcessing(simulationId: string) {
     return prisma.weeklySimulation.update({ where: { id: simulationId }, data: { status: 'PROCESSING', startedAt: new Date(), failureCode: null, failureMessage: null } });
   }
@@ -98,15 +106,17 @@ export class WeeklySimulationRepository {
     return { pools: Array.from(pools.values()), history };
   }
 
-  async saveGenerated(input: { simulationId: string; items: Array<{ questionId: string; position: number; subjectId: string; topicId: string | null; difficultyScore: number; selectionPriority: 'NEVER_ANSWERED' | 'PREVIOUSLY_INCORRECT' | 'PREVIOUSLY_CORRECT'; selectionReason: string }>; snapshot: Prisma.InputJsonValue }) {
+  async saveGenerated(input: { simulationId: string; fenceToken?: string; items: Array<{ questionId: string; position: number; subjectId: string; topicId: string | null; difficultyScore: number; selectionPriority: 'NEVER_ANSWERED' | 'PREVIOUSLY_INCORRECT' | 'PREVIOUSLY_CORRECT'; selectionReason: string }>; snapshot: Prisma.InputJsonValue }) {
     return prisma.$transaction(async (tx) => {
+      if (input.fenceToken) await assertEntityFence(tx, 'weekly_simulations', input.simulationId, input.fenceToken);
       await tx.weeklySimulationItem.deleteMany({ where: { simulationId: input.simulationId } });
       await tx.weeklySimulationItem.createMany({ data: input.items.map((item) => ({ ...item, simulationId: input.simulationId })) });
       return tx.weeklySimulation.update({ where: { id: input.simulationId }, data: { status: 'READY', questionCount: input.items.length, diagnosticSnapshot: input.snapshot } });
     });
   }
 
-  markFailed(simulationId: string, error: unknown) {
+  markFailed(simulationId: string, error: unknown, fenceToken?: string) {
+    if (fenceToken) return withEntityFence(prisma, 'weekly_simulations', simulationId, fenceToken, (tx) => tx.weeklySimulation.update({ where: { id: simulationId }, data: { status: 'FAILED', failedAt: new Date(), failureCode: error instanceof Error ? error.message : 'GENERATION_FAILED', failureMessage: error instanceof Error ? error.message : String(error) } }));
     return prisma.weeklySimulation.update({ where: { id: simulationId }, data: { status: 'FAILED', failedAt: new Date(), failureCode: error instanceof Error ? error.message : 'GENERATION_FAILED', failureMessage: error instanceof Error ? error.message : String(error) } });
   }
 

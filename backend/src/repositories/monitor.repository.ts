@@ -8,6 +8,7 @@ import {
   normalizeTaxonomyName,
 } from '../modules/question-bank/services/question-bank-selection.service.js';
 import { canPublishMonitor } from '../modules/payments/application/queries/get-payout-eligibility.use-case.js';
+import { acquireEntityFence, withEntityFence } from '../core/tasks/domain-fence.js';
 
 export class MonitorPublicationBlockedError extends Error {
   constructor() {
@@ -239,6 +240,14 @@ export class MonitorRepository {
     });
   }
 
+  /** Fencing (R1): adquire o token em status elegível e marca PROCESSING sob o token. */
+  async claimQuestionBankMaterialization(runId: string, token: string): Promise<{ count: number }> {
+    if (!(await acquireEntityFence(prisma, 'question_bank_materialization_runs', runId, token, ['QUEUED', 'RETRYING', 'PROCESSING']))) return { count: 0 };
+    return withEntityFence(prisma, 'question_bank_materialization_runs', runId, token, (tx) => tx.questionBankMaterializationRun.updateMany({
+      where: { id: runId }, data: { status: 'PROCESSING', attempts: { increment: 1 }, startedAt: new Date(), completedAt: null, errorMessage: null },
+    }));
+  }
+
   async markQuestionBankMaterializationProcessing(runId: string) {
     return prisma.questionBankMaterializationRun.updateMany({
       where: { id: runId, status: { in: ['QUEUED', 'RETRYING', 'PROCESSING'] } },
@@ -269,21 +278,24 @@ export class MonitorRepository {
 
   async updateQuestionBankMaterializationProgress(runId: string, data: {
     totalEligible?: number; processed?: number; created?: number; updated?: number; skipped?: number; failed?: number;
-  }) {
+  }, fenceToken?: string) {
+    if (fenceToken) return withEntityFence(prisma, 'question_bank_materialization_runs', runId, fenceToken, (tx) => tx.questionBankMaterializationRun.update({ where: { id: runId }, data }));
     return prisma.questionBankMaterializationRun.update({ where: { id: runId }, data });
   }
 
   async finishQuestionBankMaterialization(runId: string, data: {
     status: 'COMPLETED' | 'COMPLETED_WITH_WARNINGS' | 'FAILED';
     processed?: number; created?: number; updated?: number; skipped?: number; failed?: number; errorMessage?: string | null;
-  }) {
+  }, fenceToken?: string) {
+    if (fenceToken) return withEntityFence(prisma, 'question_bank_materialization_runs', runId, fenceToken, (tx) => tx.questionBankMaterializationRun.update({ where: { id: runId }, data: { ...data, completedAt: new Date() } }));
     return prisma.questionBankMaterializationRun.update({
       where: { id: runId },
       data: { ...data, completedAt: new Date() },
     });
   }
 
-  async markQuestionBankMaterializationRetrying(runId: string, errorMessage: string) {
+  async markQuestionBankMaterializationRetrying(runId: string, errorMessage: string, fenceToken?: string) {
+    if (fenceToken) return withEntityFence(prisma, 'question_bank_materialization_runs', runId, fenceToken, (tx) => tx.questionBankMaterializationRun.update({ where: { id: runId }, data: { status: 'RETRYING', errorMessage } }));
     return prisma.questionBankMaterializationRun.update({
       where: { id: runId },
       data: { status: 'RETRYING', errorMessage },
