@@ -178,7 +178,7 @@ if (env.PAYMENTS_PROVIDER === 'ASAAS') {
       if (studentId) await entitlementService.invalidate(studentId, 'sponsored_seat_claimed');
     },
   });
-  await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController), { prefix: '/api/v1' });
+  await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController, paymentsModule.monitorClassController), { prefix: '/api/v1' });
 }
 
 

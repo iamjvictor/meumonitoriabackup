@@ -5,8 +5,9 @@ import type { PaymentSubscriptionController } from './payment-subscription.contr
 import type { TeacherPayoutController } from './teacher-payout.controller.js';
 import type { SponsoredSeatController } from './sponsored-seat.controller.js';
 import type { SponsoredSeatInvitationController } from './sponsored-seat-invitation.controller.js';
+import type { MonitorClassController } from './monitor-class.controller.js';
 
-export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsController, subscriptionController?: PaymentSubscriptionController, teacherPayoutController?: TeacherPayoutController, sponsoredSeatController?: SponsoredSeatController, sponsoredSeatInvitationController?: SponsoredSeatInvitationController) {
+export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsController, subscriptionController?: PaymentSubscriptionController, teacherPayoutController?: TeacherPayoutController, sponsoredSeatController?: SponsoredSeatController, sponsoredSeatInvitationController?: SponsoredSeatInvitationController, monitorClassController?: MonitorClassController) {
   app.post('/payments/checkout', { onRequest: authMiddleware }, controller.create.bind(controller));
   if (sponsoredSeatController) {
     app.post('/payments/teacher-sponsored-batches/quote', { onRequest: authMiddleware }, sponsoredSeatController.quote.bind(sponsoredSeatController));
@@ -21,6 +22,14 @@ export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsC
     app.get('/student/sponsored-seat-invitations/resolve', { config: { rateLimit: { max: 30, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.resolve.bind(sponsoredSeatInvitationController));
     app.post('/student/sponsored-seat-invitations/activate', { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.activate.bind(sponsoredSeatInvitationController));
     app.post('/student/sponsored-seat-invitations/redeem', { onRequest: authMiddleware, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.redeemExisting.bind(sponsoredSeatInvitationController));
+  }
+  if (monitorClassController) {
+    app.get('/teachers/me/monitors/:monitorId/classes', { onRequest: authMiddleware }, monitorClassController.list.bind(monitorClassController));
+    app.post('/teachers/me/monitors/:monitorId/classes', { onRequest: authMiddleware }, monitorClassController.create.bind(monitorClassController));
+    app.patch('/teachers/me/monitors/:monitorId/classes/:classId', { onRequest: authMiddleware }, monitorClassController.update.bind(monitorClassController));
+    app.delete('/teachers/me/monitors/:monitorId/classes/:classId', { onRequest: authMiddleware }, monitorClassController.archive.bind(monitorClassController));
+    app.put('/teachers/me/monitors/:monitorId/classes/:classId/members', { onRequest: authMiddleware }, monitorClassController.assign.bind(monitorClassController));
+    app.delete('/teachers/me/monitors/:monitorId/classes/:classId/members/:email', { onRequest: authMiddleware }, monitorClassController.remove.bind(monitorClassController));
   }
   if (subscriptionController) {
     app.get('/student/subscriptions', { onRequest: authMiddleware }, subscriptionController.list.bind(subscriptionController));
