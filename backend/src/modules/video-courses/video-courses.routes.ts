@@ -13,6 +13,7 @@ import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from '.
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
 import { validateCourseCover } from './services/cover-validation.js';
 import { COURSE_MATERIAL_MAX_BYTES, courseMaterialContentDisposition, sanitizeCourseMaterialFileName, validateCourseMaterial } from './services/course-material-validation.js';
+import { loadTranscriptStatuses, NO_TRANSCRIPT } from './transcription/transcript-repository.js';
 import { playbackAssetPath, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
 
 export { rewriteHlsManifest } from './services/hls-playback.js';
@@ -141,6 +142,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
   async function shapeCourse(userId: string, courseId: string) {
     const course = await ownedCourse(userId, courseId, true);
     const ready = readiness(course);
+    const transcripts = await loadTranscriptStatuses(db as never, course.modules.flatMap((module: any) => module.lessons.flatMap((lesson: any) => lesson.videos.slice(0, 1).map((video: any) => ({ id: video.id, version: video.version ?? 1 })))), (error) => console.error({ event: 'video_courses.transcript_status_unavailable', errorType: error instanceof Error ? error.name : 'UnknownError' }));
     const modules = await Promise.all(course.modules.map(async (module: any) => ({
       id: module.id, title: module.title, position: module.position, parentId: module.parentId ?? null,
       lessons: await Promise.all(module.lessons.map(async (lesson: any) => {
@@ -155,6 +157,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
           failureStage: status === 'FAILED' ? (video.uploadStatus === 'FAILED' || video.uploadStatus === 'EXPIRED' || uploadExpired ? 'UPLOAD' : 'PROCESSING') : null,
           failureReason: status === 'FAILED' ? (uploadExpired ? 'UPLOAD_EXPIRED' : video.errorCode) : null,
           hasCaptions: false,
+          transcript: video ? (transcripts.get(video.id) ?? NO_TRANSCRIPT) : NO_TRANSCRIPT,
         } };
       })),
     })));

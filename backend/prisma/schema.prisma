@@ -2174,6 +2174,32 @@ model MonitorClassMember {
   @@map("monitor_class_members")
 }
 
+/// Transcrição do áudio de um vídeo de aula (Speech-to-Text v2). Única por (video_id, version).
+model VideoCourseTranscript {
+  id            String   @id @default(uuid()) @db.Uuid
+  videoId       String   @map("video_id") @db.Uuid
+  version       Int
+  language      String   @default("pt-BR")
+  /// PROCESSING | READY | FAILED (NONE = ausência de linha)
+  status        String   @default("PROCESSING")
+  /// PENDING | INDEXED | NOT_INDEXED_MISSING_SCOPE | FAILED
+  indexStatus   String   @default("PENDING") @map("index_status")
+  provider      String?
+  model         String?
+  fullText      String?  @map("full_text") @db.Text
+  segments      Json?
+  durationSec   Float?   @map("duration_sec")
+  costEstimate  Float?   @map("cost_estimate")
+  errorCode     String?  @map("error_code")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  video VideoCourseVideo @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@unique([videoId, version])
+  @@map("video_course_transcripts")
+}
+
 model VideoCourse {
   id          String   @id @default(uuid()) @db.Uuid
   teacherId   String   @map("teacher_id") @db.Uuid
@@ -2297,6 +2323,7 @@ model VideoCourseVideo {
   lesson VideoCourseLesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   jobs   VideoCourseProcessingJob[]
   transcriptDocument MonitorDocument?
+  transcripts        VideoCourseTranscript[]
 
   @@unique([lessonId, version])
   @@index([lessonId, createdAt])
