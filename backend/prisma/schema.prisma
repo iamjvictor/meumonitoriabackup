@@ -329,6 +329,11 @@ model MonitorDocument {
   knowledgeGenerations      KnowledgeDocumentGeneration[] @relation("DocumentKnowledgeGenerations")
   activeKnowledgeGeneration KnowledgeDocumentGeneration?  @relation("ActiveKnowledgeGeneration", fields: [activeGenerationId, id], references: [id, documentId], onDelete: NoAction)
   activeGenerationId        String?                       @map("active_generation_id") @db.Uuid
+  sourceCourseId            String?                       @map("source_course_id") @db.Uuid
+  sourceVideoId             String?                       @unique @map("source_video_id") @db.Uuid
+  sourceCourse              VideoCourse?                  @relation(fields: [sourceCourseId], references: [id], onDelete: Cascade)
+  sourceVideo               VideoCourseVideo?             @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  generationSnapshots       DocumentGenerationSnapshot[]
 
   @@unique([id, teacherId, monitorId])
   @@unique([activeGenerationId, id])
@@ -337,8 +342,8 @@ model MonitorDocument {
   @@index([subjectId, tag])
   @@index([topicId, tag])
   @@index([processingVersion, status])
+  @@index([sourceCourseId])
   @@map("monitor_documents")
-  generationSnapshots DocumentGenerationSnapshot[]
 }
 
 model KnowledgeDocumentGeneration {
@@ -1424,6 +1429,7 @@ enum DocumentTag {
   KNOWLEDGE_BASE
   QUESTIONS
   FLASHCARDS
+  VIDEO_TRANSCRIPT
 }
 
 enum DocumentStatus {
@@ -2186,6 +2192,7 @@ model VideoCourse {
   modules     VideoCourseModule[]
   enrollments VideoCourseEnrollment[]
   materials   VideoCourseMaterial[]
+  transcriptDocuments MonitorDocument[]
 
   @@index([teacherId, status, updatedAt])
   @@index([monitorId])
@@ -2284,8 +2291,12 @@ model VideoCourseVideo {
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
+  processingToken   String?   @map("processing_token") @db.Text
+  processingTokenAt DateTime? @map("processing_token_at") @db.Timestamp(3)
+
   lesson VideoCourseLesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   jobs   VideoCourseProcessingJob[]
+  transcriptDocument MonitorDocument?
 
   @@unique([lessonId, version])
   @@index([lessonId, createdAt])
