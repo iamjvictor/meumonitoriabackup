@@ -53,7 +53,7 @@ const FLASHCARD_RESPONSE_SCHEMA: Record<string, unknown> = {
 };
 
 type GenerationChunk = {
-  id: string; content: string; status: string; block: { type: string } | null;
+  id: string; documentId?: string | null; content: string; status: string; block: { type: string } | null;
   document: { teacherId: string; monitorId: string; subjectId: string };
   topicLinks: Array<{ topicId: string }>;
 };
@@ -148,7 +148,7 @@ export class FlashcardGenerationService {
     const topicIds = [...allowedTopicIds].sort();
     // Reentrega do mesmo chunk/conteúdo reutiliza a resposta já gravada: mesmos fronts => mesmo (topicId, frontHash).
     const contentHash = createHash('sha256').update(JSON.stringify([context.content, topicIds, this.models.primary])).digest('hex');
-    const { value: response } = await this.memo({ stage: 'FLASHCARDS', unitKey: chunkId, contentHash }, async () => {
+    const { value: response } = await this.memo({ stage: 'FLASHCARDS', unitKey: chunkId, contentHash, documentId: context.documentId ?? null }, async () => {
       let raw: z.infer<typeof responseSchema>;
       try {
         raw = await this.requestCandidates(context, topicIds);

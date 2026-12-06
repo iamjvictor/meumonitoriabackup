@@ -338,6 +338,7 @@ model MonitorDocument {
   @@index([topicId, tag])
   @@index([processingVersion, status])
   @@map("monitor_documents")
+  generationSnapshots DocumentGenerationSnapshot[]
 }
 
 model KnowledgeDocumentGeneration {
@@ -2832,10 +2833,12 @@ model DocumentGenerationSnapshot {
   unitKey     String   @map("unit_key")
   contentHash String   @map("content_hash")
   documentId  String?  @map("document_id") @db.Uuid
+  document    MonitorDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
   payload     Json
   createdAt   DateTime @default(now()) @map("created_at")
 
   @@id([stage, unitKey, contentHash])
   @@index([documentId])
+  @@index([createdAt])
   @@map("document_generation_snapshots")
 }

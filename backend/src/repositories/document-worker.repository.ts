@@ -651,6 +651,7 @@ export async function findChunkForFlashcardGeneration(chunkId: string) {
     where: { id: chunkId },
     select: {
       id: true,
+      documentId: true,
       content: true,
       status: true,
       block: { select: { type: true } },

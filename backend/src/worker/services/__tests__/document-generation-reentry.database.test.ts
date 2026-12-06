@@ -121,3 +121,35 @@ test('questões: duas entregas simultâneas com saídas diferentes convergem par
   ]);
   assert.equal(await s.prisma.question.count({ where: { sources: { some: { documentId: s.documentId } } } }), 1);
 });
+
+test('snapshot expira após o TTL (reprocessamento gera de novo) e é apagado com o documento', { skip }, async () => {
+  const { createPrismaGenerationMemo } = await import('../../../repositories/document-generation-snapshot.repository.js');
+  const s = await seed('THEORY');
+  const unit = { stage: 'FLASHCARDS' as const, unitKey: s.chunkId, contentHash: 'h', documentId: s.documentId };
+  const memo = createPrismaGenerationMemo(s.prisma);
+  assert.deepEqual((await memo(unit, async () => 'v1')).value, 'v1');
+  assert.deepEqual(await memo(unit, async () => 'v2'), { value: 'v1', reused: true });
+  await s.prisma.$executeRaw`UPDATE document_generation_snapshots SET created_at = now() - interval '25 hours' WHERE unit_key = ${s.chunkId}`;
+  assert.deepEqual(await memo(unit, async () => 'v3'), { value: 'v3', reused: false });
+  assert.deepEqual(await memo(unit, async () => 'v4'), { value: 'v3', reused: true });
+  await s.prisma.$executeRaw`DELETE FROM document_chunk_topics WHERE chunk_id = ${s.chunkId}::uuid`;
+  await s.prisma.$executeRaw`DELETE FROM document_chunks WHERE document_id = ${s.documentId}::uuid`;
+  await s.prisma.$executeRaw`DELETE FROM document_blocks WHERE document_id = ${s.documentId}::uuid`;
+  await s.prisma.$executeRaw`DELETE FROM document_texts WHERE document_id = ${s.documentId}::uuid`;
+  await s.prisma.$executeRaw`DELETE FROM monitor_documents WHERE id = ${s.documentId}::uuid`;
+  const left = await s.prisma.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM document_generation_snapshots WHERE unit_key = ${s.chunkId}`;
+  assert.equal(left[0]!.n, 0);
+});
+
+test('flashcards gravam document_id no snapshot', { skip }, async () => {
+  const s = await seed('THEORY');
+  const { FlashcardGenerationService } = await import('../flashcard/flashcard-generation.service.js');
+  const { findChunkForFlashcardGeneration, findFlashcardGenerationChunkIds } = await import('../../../repositories/document-worker.repository.js');
+  const { saveGeneratedFlashcards } = await import('../../../repositories/flashcard.repository.js');
+  const { createPrismaGenerationMemo } = await import('../../../repositories/document-generation-snapshot.repository.js');
+  await new FlashcardGenerationService({ client: { createStructuredChatCompletion: async () => ({ eligible: false, reason: 'NO_STUDY_VALUE', flashcards: [] }) } as never,
+    repository: { findChunkForFlashcardGeneration, findFlashcardGenerationChunkIds, persistFlashcards: saveGeneratedFlashcards } as never,
+    models: { primary: 'm', fallback: null }, memo: createPrismaGenerationMemo(s.prisma) }).processDocument(s.documentId, 1);
+  const rows = await s.prisma.$queryRaw<Array<{ document_id: string }>>`SELECT document_id::text FROM document_generation_snapshots WHERE unit_key = ${s.chunkId}`;
+  assert.deepEqual(rows.map((r) => r.document_id), [s.documentId]);
+});
