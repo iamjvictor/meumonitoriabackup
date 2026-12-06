@@ -1,23 +1,19 @@
-import { Worker } from 'bullmq';
 import { createDocumentHandler, createQuestionBankHandler, createWeeklySimulationHandler } from './core/tasks/handlers/handlers.js';
 import { Redis } from 'ioredis';
 import { env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
-import { DOCUMENT_QUEUE_NAME, type DocumentJob } from './queues/document.queue.js';
 import { markDocumentFailed } from './repositories/document-worker.repository.js';
 import { createPrismaDocumentEntityFence, DocumentWorkerService } from './worker/services/document-worker.service.js';
 import { startDailyChallengeScheduler } from './modules/daily_challgens/services/daily-challenge-scheduler.service.js';
-import { WEEKLY_SIMULATION_QUEUE_NAME, type WeeklySimulationJob } from './queues/weekly-simulation.queue.js';
 import { WeeklySimulationWorkerService } from './modules/weekly-simulations/services/weekly-simulation-worker.service.js';
-import { PAYMENT_WEBHOOK_QUEUE_NAME, getPaymentWebhookQueueConnection, type PaymentWebhookJob } from './modules/payments/jobs/payment-webhook.queue.js';
+import { getPaymentWebhookQueueConnection } from './modules/payments/jobs/payment-webhook.queue.js';
 import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from './modules/payments/jobs/payment-webhook.processor.js';
 import { PrismaPaymentWebhookRepository } from './modules/payments/infrastructure/persistence/prisma-webhook.repository.js';
 import { PaymentWebhookRecoveryJob } from './modules/payments/jobs/payment-recovery.job.js';
 import { PaymentAccountRepository } from './modules/payments/infrastructure/persistence/payment-account.repository.js';
 import { startWorkerHeartbeat } from './health/worker-health.js';
 import { loadQuestionGenerationEnumState } from './worker/services/worker-database-bootstrap.js';
-import { createQueueWorkerOptions } from './worker/worker-options.js';
-import { QUESTION_BANK_MATERIALIZATION_QUEUE_NAME, questionBankMaterializationQueueConnection, type QuestionBankMaterializationJob, closeQuestionBankMaterializationQueue } from './queues/question-bank-materialization.queue.js';
+import { startQueueConsumers, type WorkerConstructor } from './worker/queue-consumers.js';
 import { QuestionBankMaterializationWorkerService } from './modules/question-bank/services/question-bank-materialization-worker.service.js';
 import { QuestionBankMaterializationRecoveryService } from './modules/question-bank/services/question-bank-materialization-recovery.service.js';
 import { claimDocumentProcessingStallEvent, listProcessingJobsForStageWatchdog } from './repositories/document-processing-job.repository.js';
@@ -136,88 +132,24 @@ const documentHandler = createDocumentHandler(workerService, markDocumentFailed)
 const weeklySimulationHandler = createWeeklySimulationHandler(weeklySimulationWorkerService);
 const questionBankHandler = createQuestionBankHandler(questionBankMaterializationWorkerService);
 
-const worker = new Worker<DocumentJob>(
-  DOCUMENT_QUEUE_NAME,
-  async (job) => documentHandler(job.data, { taskName: job.id, attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 1 }),
-  createQueueWorkerOptions(redisConnection, 2, 'documents'),
-);
-
-const weeklySimulationWorker = new Worker<WeeklySimulationJob>(
-  WEEKLY_SIMULATION_QUEUE_NAME,
-  async (job) => weeklySimulationHandler(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 1, taskName: job.id }),
-  createQueueWorkerOptions(redisConnection, 2, 'weeklySimulation'),
-);
-
-const paymentWebhookWorker = new Worker<PaymentWebhookJob>(
-  PAYMENT_WEBHOOK_QUEUE_NAME,
-  async (job) => handlePaymentWebhookTask(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts }),
-  createQueueWorkerOptions(getPaymentWebhookQueueConnection(), 4, 'paymentWebhook'),
-);
-
-const questionBankMaterializationWorker = new Worker<QuestionBankMaterializationJob>(
-  QUESTION_BANK_MATERIALIZATION_QUEUE_NAME,
-  async (job) => questionBankHandler(job.data, { attempt: job.attemptsMade + 1, maxAttempts: job.opts.attempts ?? 3, taskName: job.id }),
-  createQueueWorkerOptions(questionBankMaterializationQueueConnection, 2, 'questionBankMaterialization'),
-);
-
-weeklySimulationWorker.on('active', (job) => console.info('[weekly-simulation]', { event: 'weekly_simulation.worker_job_active', jobId: job.id, simulationId: job.data.simulationId }));
-weeklySimulationWorker.on('stalled', (jobId) => console.warn('[weekly-simulation]', { event: 'weekly_simulation.worker_job_stalled', jobId }));
-
-worker.on('ready', () => {
-  console.log('Worker de documentos conectado ao Redis', {
-    event: 'monitor.document_worker_ready',
-    queue: DOCUMENT_QUEUE_NAME,
-    concurrency: 2,
-  });
+// Só filas com TASK_QUEUE_DRIVER_<FILA>=bullmq ganham consumidor; em cloudtasks, nenhum Worker nem conexão de fila.
+const queueConsumers = await startQueueConsumers({
+  Worker: (await import('bullmq')).Worker as unknown as WorkerConstructor,
+  handlers: {
+    document: (data, ctx) => documentHandler(data, ctx),
+    weeklySimulation: (data, ctx) => weeklySimulationHandler(data, ctx),
+    paymentWebhook: (data, ctx) => handlePaymentWebhookTask(data, ctx),
+    questionBank: (data, ctx) => questionBankHandler(data, ctx),
+  },
+  connectionFor: async (queue) => {
+    if (queue === 'payments-webhooks') return getPaymentWebhookQueueConnection();
+    if (queue === 'monitor-question-bank-materialization') return (await import('./queues/question-bank-materialization.queue.js')).questionBankMaterializationQueueConnection;
+    return redisConnection;
+  },
+  closeExtra: async (queue) => {
+    if (queue === 'monitor-question-bank-materialization') await (await import('./queues/question-bank-materialization.queue.js')).closeQuestionBankMaterializationQueue();
+  },
 });
-
-worker.on('completed', (job) => {
-  console.log('Job de documento concluido', {
-    event: 'monitor.document_job_completed',
-    jobId: job.id,
-    documentId: job.data.documentId,
-  });
-});
-
-worker.on('failed', (job, error) => {
-  console.log('Job de documento falhou', {
-    event: 'monitor.document_job_failed',
-    jobId: job?.id,
-    documentId: job?.data.documentId,
-    attemptsMade: job?.attemptsMade,
-    error,
-  });
-
-});
-
-worker.on('error', (error) => {
-  console.log('Erro no worker de documentos', { event: 'monitor.document_worker_error', error });
-});
-
-weeklySimulationWorker.on('ready', () => {
-  console.log('Worker de simulados semanais conectado ao Redis', { event: 'monitor.weekly_simulation_worker_ready', queue: WEEKLY_SIMULATION_QUEUE_NAME, concurrency: 2 });
-});
-
-weeklySimulationWorker.on('completed', (job) => {
-  console.log('Job de simulado semanal concluído', { event: 'monitor.weekly_simulation_job_completed', jobId: job.id, simulationId: job.data.simulationId });
-});
-
-weeklySimulationWorker.on('failed', (job, error) => {
-  console.log('Job de simulado semanal falhou', { event: 'monitor.weekly_simulation_job_failed', jobId: job?.id, simulationId: job?.data.simulationId, attemptsMade: job?.attemptsMade, error: error.message });
-});
-
-weeklySimulationWorker.on('error', (error) => {
-  console.log('Erro no worker de simulados semanais', { event: 'monitor.weekly_simulation_worker_error', error: error.message });
-});
-
-paymentWebhookWorker.on('ready', () => console.log('Worker de webhooks de pagamentos conectado ao Redis', { event: 'payments.webhook_worker_ready', queue: PAYMENT_WEBHOOK_QUEUE_NAME }));
-paymentWebhookWorker.on('active', (job) => console.log('Job de webhook Asaas iniciado', { event: 'payments.webhook_job_active', jobId: job.id, eventId: job.data.eventId }));
-paymentWebhookWorker.on('completed', (job, result) => console.log('Job de webhook Asaas concluído', { event: 'payments.webhook_job_completed', jobId: job.id, eventId: job.data.eventId, result }));
-paymentWebhookWorker.on('failed', (job, error) => console.error('Falha no processamento de webhook de pagamento', { event: 'payments.webhook_job_failed', jobId: job?.id, eventId: job?.data.eventId, errorType: error.name }));
-
-questionBankMaterializationWorker.on('active', (job) => console.info('Importação do acervo iniciada', { event: 'question_bank.materialization_worker_started', jobId: job.id, runId: job.data.runId, attemptsMade: job.attemptsMade }));
-questionBankMaterializationWorker.on('completed', (job, result) => console.info('Importação do acervo finalizada', { event: 'question_bank.materialization_worker_completed', jobId: job.id, runId: job.data.runId, result }));
-questionBankMaterializationWorker.on('failed', (job, error) => console.error('Falha na tentativa de importação do acervo', { event: 'question_bank.materialization_worker_failed', jobId: job?.id, runId: job?.data.runId, attemptsMade: job?.attemptsMade, error: error.message }));
 
 const shutdown = async (signal: string) => {
   console.log('Encerramento do worker solicitado', { event: 'monitor.document_worker_shutdown', signal });
@@ -230,11 +162,7 @@ const shutdown = async (signal: string) => {
   while (emailPollRunning) await new Promise((resolve) => setTimeout(resolve, 50));
   clearInterval(documentStageWatchdogTimer);
   if (chatImageCleanupTimer) clearInterval(chatImageCleanupTimer);
-  await worker.close();
-  await weeklySimulationWorker.close();
-  await paymentWebhookWorker.close();
-  await questionBankMaterializationWorker.close();
-  await closeQuestionBankMaterializationQueue();
+  await queueConsumers.close();
   await redisConnection.quit();
   await prisma.$disconnect();
   process.exit(0);
