@@ -63,6 +63,8 @@ test('student materials: only the monitor owner lists, uploads and deletes; inva
     assert.equal((await upload(as(owner.userId), [{ name: 'file', value: '%PDF-1.4', filename: 'a.txt', type: 'text/plain' }])).statusCode, 400);
     assert.equal((await upload(as(owner.userId), [{ name: 'title', value: 'x' }])).statusCode, 400);
     assert.equal(stored.size, writes);
+    const big = await upload(as(owner.userId), [{ name: 'file', value: '%PDF-1.4' + 'x'.repeat(51 * 1024 * 1024), filename: 'big.pdf', type: 'application/pdf' }]);
+    assert.equal(big.statusCode, 413, big.body); assert.equal(stored.size, writes);
 
     // delete: another teacher and other monitors cannot touch it; storage failure keeps the row
     assert.equal((await app.inject({ method: 'DELETE', url: `${base}/${item.id}`, headers: as(other.userId) })).statusCode, 404);

@@ -159,6 +159,16 @@ export class WeeklySimulationRepository {
   }
 
   async saveAnswer(input: { studentId: string; simulationId: string; itemId: string; selectedAnswer: string; isCorrect: boolean; responseTimeMs?: number }) {
+    for (let attempt = 1; ; attempt += 1) {
+      try { return await this.saveAnswerOnce(input); } catch (error) {
+        const retryable = error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2034' || error.code === '40001');
+        if (!retryable || attempt >= 12) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 15 * attempt + Math.floor(Math.random() * 40)));
+      }
+    }
+  }
+
+  private async saveAnswerOnce(input: { studentId: string; simulationId: string; itemId: string; selectedAnswer: string; isCorrect: boolean; responseTimeMs?: number }) {
     return prisma.$transaction(async (tx) => {
       const item = await tx.weeklySimulationItem.findUniqueOrThrow({ where: { id: input.itemId }, include: { simulation: true, question: true } });
       if (item.simulationId !== input.simulationId) throw new Error('SIMULATION_ITEM_NOT_FOUND');

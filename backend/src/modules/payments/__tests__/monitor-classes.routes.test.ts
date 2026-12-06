@@ -92,6 +92,8 @@ test('repository with Postgres: assign requires a seat, is idempotent, moves bet
     const a = await repo.create(user, monitor.id, 'A'); const b = await repo.create(user, monitor.id, 'B');
     assert.equal((await repo.assign(user, monitor.id, a!.id, `sem-vaga-${id}@example.test`)).kind, 'SEAT_NOT_FOUND');
     assert.equal((await repo.assign(randomUUID(), monitor.id, a!.id, email)).kind, 'CLASS_NOT_FOUND');
+    await prisma.sponsoredSeat.create({ data: { batchId: paid.id, emailNormalized: `revogado-${id}@example.test`, status: 'REVOKED' } as never });
+    assert.equal((await repo.assign(user, monitor.id, a!.id, `revogado-${id}@example.test`)).kind, 'SEAT_NOT_FOUND'); // revoked seat cannot be assigned
     const ok = await repo.assign(user, monitor.id, a!.id, email); assert.equal(ok.kind, 'OK');
     await repo.assign(user, monitor.id, a!.id, email); // idempotent
     assert.equal((await repo.list(user, monitor.id))!.find((c) => c.id === a!.id)!.memberCount, 1);

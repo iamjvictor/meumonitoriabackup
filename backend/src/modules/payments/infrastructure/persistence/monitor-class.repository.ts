@@ -42,7 +42,7 @@ export class MonitorClassRepository {
     return this.database.$transaction(async (tx) => {
       const target = await tx.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT mc.archived_at FROM monitor_classes mc JOIN monitors m ON m.id = mc.monitor_id JOIN teachers t ON t.id = m.teacher_id WHERE mc.id = ${classId}::uuid AND mc.monitor_id = ${monitorId}::uuid AND t.user_id = ${teacherUserId}::uuid FOR UPDATE OF mc`;
       if (!target.length || target[0]!.archived_at !== null) return { kind: 'CLASS_NOT_FOUND' as const };
-      const hasSeat = await tx.sponsoredSeat.findFirst({ where: { emailNormalized, batch: { monitorId } }, select: { id: true } });
+      const hasSeat = await tx.sponsoredSeat.findFirst({ where: { emailNormalized, status: { not: 'REVOKED' }, batch: { monitorId } }, select: { id: true } });
       if (!hasSeat) return { kind: 'SEAT_NOT_FOUND' as const };
       const student = await tx.student.findFirst({ where: { email: { equals: emailNormalized, mode: 'insensitive' } }, select: { id: true } });
       await tx.monitorClassMember.upsert({ where: { monitorId_emailNormalized: { monitorId, emailNormalized } }, create: { id: randomUUID(), monitorId, classId, emailNormalized, studentId: student?.id ?? null }, update: { classId } });

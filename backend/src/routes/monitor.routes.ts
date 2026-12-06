@@ -15,7 +15,7 @@ export async function monitorRoutes(app: FastifyInstance) {
 
   const requireStructureEditor = (request: FastifyRequest<{ Params: { monitorId: string } }>) => {
     if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão obrigatória.' });
-    if (request.user.role !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem reorganizar.' });
+    if (request.user.role?.toLowerCase() !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem reorganizar.' });
     if (!z.string().uuid().safeParse(request.params.monitorId).success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 400, publicMessage: 'Monitor inválido.' });
     return request.user.id as string;
   };

@@ -33,11 +33,11 @@ test('POST /student/weekly-simulations/:id/items/:itemId/answer: own simulation 
   };
   const monitor = await prisma.monitor.create({ data: { teacherId: teacher.id, name: 'M', status: 'PUBLISHED' } });
   const subject = await prisma.monitorSubject.create({ data: { monitorId: monitor.id, name: `S${tid}`, position: 0 } });
-  const questions = await Promise.all([0, 1, 2].map((i) => prisma.question.create({ data: { teacherId: teacher.id, monitorId: monitor.id, subjectId: subject.id, text: `q${i}`, alternatives: [], textHash: `${tid}${i}`, sourceKey: `${tid}-${i}`, status: 'APPROVED', correctAnswer: 'B' } as never })));
+  const questions = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => prisma.question.create({ data: { teacherId: teacher.id, monitorId: monitor.id, subjectId: subject.id, text: `q${i}`, alternatives: [], textHash: `${tid}${i}`, sourceKey: `${tid}-${i}`, status: 'APPROVED', correctAnswer: 'B' } as never })));
   const owner = await mkStudent(true, monitor.id); const sameAccess = await mkStudent(true, monitor.id); const noAccess = await mkStudent(false, monitor.id);
-  async function simulation(studentId: string, extra: Record<string, unknown> = {}) {
-    const sim = await prisma.weeklySimulation.create({ data: { studentId, monitorId: monitor.id, cycleStartDate: new Date(), status: 'IN_PROGRESS', questionCount: 3, solvingStartedAt: new Date(), deadlineAt: new Date(Date.now() + 3_600_000), ...extra } as never });
-    const items = await Promise.all(questions.map((q, position) => prisma.weeklySimulationItem.create({ data: { simulationId: sim.id, questionId: q.id, position, subjectId: subject.id, difficultyScore: 0.5, selectionPriority: 'NEVER_ANSWERED', selectionReason: 'test' } as never })));
+  async function simulation(studentId: string, extra: Record<string, unknown> = {}, size = 3) {
+    const sim = await prisma.weeklySimulation.create({ data: { studentId, monitorId: monitor.id, cycleStartDate: new Date(), status: 'IN_PROGRESS', questionCount: size, solvingStartedAt: new Date(), deadlineAt: new Date(Date.now() + 3_600_000), ...extra } as never });
+    const items = await Promise.all(questions.slice(0, size).map((q, position) => prisma.weeklySimulationItem.create({ data: { simulationId: sim.id, questionId: q.id, position, subjectId: subject.id, difficultyScore: 0.5, selectionPriority: 'NEVER_ANSWERED', selectionReason: 'test' } as never })));
     return { sim, items };
   }
   const { sim, items } = await simulation(owner.id);
@@ -88,6 +88,13 @@ test('POST /student/weekly-simulations/:id/items/:itemId/answer: own simulation 
     const results = await Promise.all([1, 2, 3].map(() => answer(as(owner.userId), race.sim.id, race.items[0]!.id, { selectedAnswer: 'B' })));
     assert.ok(results.some((r) => r.statusCode === 200), JSON.stringify(results.map((r) => r.statusCode)));
     assert.equal((await prisma.weeklySimulation.findUniqueOrThrow({ where: { id: race.sim.id } })).answeredCount, 1);
+
+    // simultaneous answers to DIFFERENT items of one simulation: serialization conflicts are retried, none is lost
+    const multi = await simulation(owner.id, { cycleStartDate: new Date(Date.now() - 86_400_000 * 90) }, 10); created.push(multi.sim.id);
+    const multiResults = await Promise.all(multi.items.map((item) => answer(as(owner.userId), multi.sim.id, item.id, { selectedAnswer: 'B' })));
+    assert.deepEqual(multiResults.map((r) => r.statusCode), Array(10).fill(200), JSON.stringify(multiResults.map((r) => r.body)));
+    const multiAfter = await prisma.weeklySimulation.findUniqueOrThrow({ where: { id: multi.sim.id } });
+    assert.equal(multiAfter.answeredCount, 10); assert.equal(await prisma.weeklySimulationItem.count({ where: { simulationId: multi.sim.id, answeredAt: { not: null } } }), 10); assert.equal(multiAfter.status, 'COMPLETED');
   } finally {
     await app.close();
     await prisma.weeklySimulation.deleteMany({ where: { id: { in: created } } });
