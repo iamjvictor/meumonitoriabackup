@@ -17,8 +17,10 @@ Copie `api.env.example` para seu arquivo de ambiente seguro e substitua todos os
 | `TASK_QUEUE_DRIVER_MONITOR_DOCUMENTS` | Driver de `monitor-documents`. |
 | `TASK_QUEUE_DRIVER_MONITOR_QUESTION_BANK_MATERIALIZATION` | Driver de `monitor-question-bank-materialization`. |
 | `TASK_QUEUE_DRIVER_MONITOR_WEEKLY_SIMULATIONS` | Driver de `monitor-weekly-simulations`. |
+| `TASK_QUEUE_DRIVER_DOCUMENT_STAGE_CHECK` | Driver de `document-stage-check`: `bullmq` (padrão, legado: watchdog por polling no worker, nenhuma tarefa criada) ou `cloudtasks` (tarefa por etapa; o worker não registra o `setInterval`). |
+| `WORKER_HEARTBEAT_REQUIRED` | `false` = modo sob demanda (sem worker contínuo): `/health/worker` responde 200 `{"worker":"on-demand"}` e o heartbeat do Redis não é publicado nem exigido. Padrão `true` (comportamento atual: 503 sem heartbeat). |
 
-Os quatro drivers usam `bullmq` por padrão. Configure cada fila separadamente para permitir migração e reversão graduais.
+Os drivers usam `bullmq` por padrão. Configure cada fila separadamente para permitir migração e reversão graduais.
 
 ## Provisionamento
 
@@ -65,3 +67,13 @@ Configure `SCHEDULED_EMAIL_OUTBOX_MODE`, `SCHEDULED_PAYMENT_WEBHOOKS_RECOVERY_MO
 
 - `monitor-documents` migra **por último** para `cloudtasks` (`TASK_QUEUE_DRIVER_MONITOR_DOCUMENTS`). Motivo: as gravações de questões e flashcards ainda não estão sob o fence do documento (`processing_token`). Só mudar essa fila depois que elas entrarem no fence.
 - Antes dela, migrar uma por vez as outras filas (pagamentos, simulados, banco de questões), observando os logs `tasks.processed_task_renew_failed`, `documents.fence_renew_failed` e `scheduled.lease_renew_failed` (JSON estruturado).
+
+## Verificação de etapas de documento por evento (`document-stage-check`)
+
+Substitui o `setInterval` de 30 s do `DocumentProcessingStageWatchdog` (worker) para permitir escalar a API/worker a zero.
+
+1. Crie a fila (`provision-cloud-tasks.sh` já inclui `document-stage-check`: 5 tentativas, concorrência 5, backoff 5s–300s).
+2. Ao iniciar/avançar uma etapa (`updateDocumentProcessingStage`), com `TASK_QUEUE_DRIVER_DOCUMENT_STAGE_CHECK=cloudtasks`, é agendada uma tarefa com atraso `timeoutMs + 30 s` e chave `jobId:attempts:stage`.
+3. `POST /internal/tasks/document-stage-check` (OIDC): se o job ainda está `PROCESSING` na mesma tentativa/etapa e passou do prazo, emite `document_stage.stalled` uma única vez (mesmo `claimStallEvent` do watchdog); se avançou/terminou, responde 2xx sem efeito; se a mesma etapa foi reiniciada e ainda não venceu, reagenda para o novo prazo.
+4. Rollout: ligar `cloudtasks` só depois de `INVOKER_SA`/`INTERNAL_TASKS_BASE_URL` e a fila existirem. Reversão: voltar o driver para `bullmq` e reiniciar o worker (o watchdog por polling volta a rodar). Etapas em curso durante a troca não têm tarefa agendada; o watchdog legado ou o reconciliador (`reconcile-documents`) cobre esse intervalo.
+5. Sem worker contínuo, defina `WORKER_HEARTBEAT_REQUIRED=false` para o health check não depender do heartbeat.

@@ -32,7 +32,7 @@ run() {
   if [[ "$MODE" == "apply" ]]; then gcloud "$@"; fi
 }
 
-queues=(payments-webhooks monitor-documents monitor-question-bank-materialization monitor-weekly-simulations video-processing)
+queues=(payments-webhooks monitor-documents monitor-question-bank-materialization monitor-weekly-simulations document-stage-check video-processing)
 for queue in "${queues[@]}"; do
   policy="$(node -e 'const p=JSON.parse(process.argv[1]);const q=p[process.argv[2]];if(!q)process.exit(2);process.stdout.write(`${q.maxAttempts} ${q.minBackoffSeconds}s ${q.maxBackoffSeconds}s ${q.maxConcurrentDispatches}`)' "$POLICY_JSON" "$queue")"
   read -r attempts min_backoff max_backoff concurrency <<< "$policy"
