@@ -20,6 +20,10 @@ if [[ -z "$INVOKER_SA" || -z "$CALLER_SA" ]]; then
 fi
 
 command -v gcloud >/dev/null 2>&1 || { echo "gcloud não encontrado no PATH" >&2; exit 127; }
+command -v node >/dev/null 2>&1 || { echo "node não encontrado no PATH" >&2; exit 127; }
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+POLICY_JSON="$(cd "$ROOT/backend" && node --import tsx src/scripts/print-task-queue-policy.ts)"
 
 run() {
   printf 'gcloud'
@@ -30,29 +34,27 @@ run() {
 
 queues=(payments-webhooks monitor-documents monitor-question-bank-materialization monitor-weekly-simulations)
 for queue in "${queues[@]}"; do
-  attempts=5 concurrency=2 max_backoff=300s
-  if [[ "$queue" == "payments-webhooks" ]]; then
-    attempts=10 concurrency=5 max_backoff=600s
-  fi
+  policy="$(node -e 'const p=JSON.parse(process.argv[1]);const q=p[process.argv[2]];if(!q)process.exit(2);process.stdout.write(`${q.maxAttempts} ${q.minBackoffSeconds}s ${q.maxBackoffSeconds}s ${q.maxConcurrentDispatches}`)' "$POLICY_JSON" "$queue")"
+  read -r attempts min_backoff max_backoff concurrency <<< "$policy"
   describe=(tasks queues describe "$queue" --project "$PROJECT" --location "$LOCATION" --format='value(name)')
   printf 'gcloud'; printf ' %q' "${describe[@]}"; printf '\n'
   if [[ "$MODE" == "apply" ]]; then
     if gcloud "${describe[@]}" >/dev/null 2>&1; then
       run tasks queues update "$queue" --project "$PROJECT" --location "$LOCATION" \
-        --max-attempts "$attempts" --min-backoff 5s --max-backoff "$max_backoff" \
+        --max-attempts "$attempts" --min-backoff "$min_backoff" --max-backoff "$max_backoff" \
         --max-concurrent-dispatches "$concurrency"
     else
       run tasks queues create "$queue" --project "$PROJECT" --location "$LOCATION" \
-        --max-attempts "$attempts" --min-backoff 5s --max-backoff "$max_backoff" \
+        --max-attempts "$attempts" --min-backoff "$min_backoff" --max-backoff "$max_backoff" \
         --max-concurrent-dispatches "$concurrency"
     fi
   else
     printf '# Se a fila existir: update; caso contrário: create\n'
     run tasks queues create "$queue" --project "$PROJECT" --location "$LOCATION" \
-      --max-attempts "$attempts" --min-backoff 5s --max-backoff "$max_backoff" \
+      --max-attempts "$attempts" --min-backoff "$min_backoff" --max-backoff "$max_backoff" \
       --max-concurrent-dispatches "$concurrency"
     run tasks queues update "$queue" --project "$PROJECT" --location "$LOCATION" \
-      --max-attempts "$attempts" --min-backoff 5s --max-backoff "$max_backoff" \
+      --max-attempts "$attempts" --min-backoff "$min_backoff" --max-backoff "$max_backoff" \
       --max-concurrent-dispatches "$concurrency"
   fi
 done

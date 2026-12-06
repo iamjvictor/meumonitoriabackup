@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { TASK_QUEUE_RETRY_POLICY, retryWindowSeconds, type QueueName } from '../../task-queue.js';
 
 test('provision script defaults to dry-run and prints every queue and IAM command', async () => {
   const root = path.resolve(import.meta.dirname, '../../../../../..');
@@ -41,6 +42,11 @@ test('provision script defaults to dry-run and prints every queue and IAM comman
     assert.match(result.stdout, /--max-concurrent-dispatches 2/);
     assert.match(result.stdout, /roles\/cloudtasks\.enqueuer/);
     assert.match(result.stdout, /roles\/iam\.serviceAccountUser/);
+    for (const queue of Object.keys(TASK_QUEUE_RETRY_POLICY) as QueueName[]) {
+      const policy = TASK_QUEUE_RETRY_POLICY[queue];
+      assert.match(result.stdout, new RegExp(`tasks\\ queues\\ create ${queue} .*--max-attempts ${policy.maxAttempts} --min-backoff ${policy.minBackoffSeconds}s --max-backoff ${policy.maxBackoffSeconds}s --max-concurrent-dispatches ${policy.maxConcurrentDispatches}`));
+      assert.equal(retryWindowSeconds(queue), policy.maxBackoffSeconds * policy.maxAttempts);
+    }
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

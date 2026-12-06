@@ -13,6 +13,18 @@ export const TASK_QUEUES = {
 
 export type QueueName = keyof typeof TASK_QUEUES;
 
+export const TASK_QUEUE_RETRY_POLICY = {
+  'payments-webhooks': { maxAttempts: 10, minBackoffSeconds: 5, maxBackoffSeconds: 600, maxConcurrentDispatches: 5 },
+  'monitor-documents': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
+  'monitor-question-bank-materialization': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
+  'monitor-weekly-simulations': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
+} as const satisfies Record<QueueName, { maxAttempts: number; minBackoffSeconds: number; maxBackoffSeconds: number; maxConcurrentDispatches: number }>;
+
+export function retryWindowSeconds(queue: QueueName): number {
+  const policy = TASK_QUEUE_RETRY_POLICY[queue];
+  return policy.maxBackoffSeconds * policy.maxAttempts;
+}
+
 export type TaskPayloads = {
   'payments-webhooks': { eventId: string };
   'monitor-documents': { documentId: string };

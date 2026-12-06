@@ -5,7 +5,7 @@ import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from '
 import { internalTaskRoutes } from './internal-task-routes.js';
 import { documentStaleMsFromEnv, reconcileStaleDocuments } from './document-reconciler.js';
 import { PrismaProcessedTaskStore } from './processed-tasks.js';
-import type { TaskHandler, TaskHandlers, QueueName } from './task-queue.js';
+import { TASK_QUEUE_RETRY_POLICY, type TaskHandler, type TaskHandlers, type QueueName } from './task-queue.js';
 import { createDocumentHandler, createQuestionBankHandler, createWeeklySimulationHandler } from './handlers/handlers.js';
 
 /** Instancia o service só na primeira entrega (evita custo de inicialização no cold start da API). */
@@ -44,7 +44,7 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
     audience: source.CLOUD_TASKS_AUDIENCE?.trim() || undefined,
     store: new PrismaProcessedTaskStore(prisma),
     reconcileDocuments: () => reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) }),
-    maxAttempts: { 'payments-webhooks': 10, 'monitor-documents': 5, 'monitor-question-bank-materialization': 5, 'monitor-weekly-simulations': 5 },
+    maxAttempts: Object.fromEntries(Object.entries(TASK_QUEUE_RETRY_POLICY).map(([queue, policy]) => [queue, policy.maxAttempts])) as Record<QueueName, number>,
   });
   return true;
 }
