@@ -92,7 +92,7 @@ export const DEFAULT_TASK_LEASE_MS = 40 * 60_000;
  * de modo que uma segunda entrega só readquire a tarefa depois que a primeira já parou de aplicar efeitos.
  * Execução abortada nunca grava DONE e lança TaskLeaseLostError (5xx → nova tentativa).
  */
-export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: (signal: AbortSignal) => Promise<T>, options: { leaseMs?: number; safetyRatio?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
+export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueName, key: string, fn: (signal: AbortSignal, owner: string) => Promise<T>, options: { leaseMs?: number; safetyRatio?: number; isPermanent?: (error: unknown) => boolean } = {}): Promise<{ skipped: true } | { skipped: false; result: T }> {
   const leaseMs = options.leaseMs ?? DEFAULT_TASK_LEASE_MS;
   const safeWindowMs = Math.max(1, Math.floor(leaseMs * (options.safetyRatio ?? 0.5)));
   const claim = await store.claim(queue, key, leaseMs);
@@ -112,7 +112,7 @@ export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueNa
   const deadline = setTimeout(() => { if (Date.now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, safeWindowMs);
   const stop = () => { clearInterval(heartbeat); clearInterval(watchdog); clearTimeout(deadline); };
   try {
-    const result = await fn(controller.signal);
+    const result = await fn(controller.signal, owner);
     stop();
     if (controller.signal.aborted || !(await store.complete(queue, key, owner, 'DONE'))) throw new TaskLeaseLostError();
     return { skipped: false, result };

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticateCloudTask, createGoogleOidcVerifier, TaskAuthError, type OidcTokenVerifier } from './oidc-verifier.js';
 import { runIdempotent, TaskInProgressError, TaskLeaseLostError, type ProcessedTaskStore } from './processed-tasks.js';
+import { newFenceToken } from './domain-fence.js';
 import { INTERNAL_TASKS_PREFIX, PermanentTaskError, queueFromRoute, type QueueName, type TaskHandler, type TaskHandlers } from './task-queue.js';
 
 export type InternalTaskRoutesOptions = {
@@ -66,9 +67,9 @@ export async function internalTaskRoutes(app: FastifyInstance, options: Internal
     const context = { attempt: retryCount + 1, maxAttempts: options.maxAttempts?.[queue], taskName };
     try {
       if (domainIdempotent.has(queue)) {
-        await handler(request.body as never, context);
+        await handler(request.body as never, { ...context, fenceToken: newFenceToken() });
       } else {
-        const outcome = await runIdempotent(options.store, queue, taskName, (signal) => handler(request.body as never, { ...context, signal }), { isPermanent: (e) => e instanceof PermanentTaskError });
+        const outcome = await runIdempotent(options.store, queue, taskName, (signal, owner) => handler(request.body as never, { ...context, signal, fenceToken: owner }), { isPermanent: (e) => e instanceof PermanentTaskError });
         if (outcome.skipped) {
           request.log.info({ ...log, event: 'tasks.internal_duplicate_skipped' }, 'Entrega duplicada ignorada');
           return reply.code(200).send({ status: 'duplicate' });
