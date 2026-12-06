@@ -1,0 +1,43 @@
+{
+  "results": [
+    {
+      "alternatives": [
+        {
+          "transcript": "Olá, pessoal. Hoje vamos estudar equações do segundo grau.",
+          "confidence": 0.9421,
+          "words": [
+            { "startOffset": "0.480s", "endOffset": "0.900s", "word": "Olá,", "confidence": 0.97 },
+            { "startOffset": "0.900s", "endOffset": "1.440s", "word": "pessoal.", "confidence": 0.96 },
+            { "startOffset": "1.800s", "endOffset": "2.160s", "word": "Hoje", "confidence": 0.95 },
+            { "startOffset": "7.920s", "endOffset": "8.640s", "word": "grau.", "confidence": 0.93 }
+          ]
+        }
+      ],
+      "resultEndOffset": "8.800s",
+      "languageCode": "pt-br"
+    },
+    {
+      "alternatives": [
+        {
+          "transcript": "A fórmula de Bhaskara resolve qualquer equação desse tipo.",
+          "confidence": 0.9187,
+          "words": [
+            { "startOffset": "9.360s", "endOffset": "9.600s", "word": "A", "confidence": 0.9 },
+            { "startOffset": "14.040s", "endOffset": "14.760s", "word": "tipo.", "confidence": 0.92 }
+          ]
+        }
+      ],
+      "resultEndOffset": "15.000s",
+      "languageCode": "pt-br"
+    },
+    { "alternatives": [], "resultEndOffset": "20.000s", "languageCode": "pt-br" },
+    {
+      "alternatives": [
+        { "transcript": "Sem timestamps por palavra neste trecho.", "confidence": 0.88 }
+      ],
+      "resultEndOffset": { "seconds": "26", "nanos": 500000000 },
+      "languageCode": "pt-br"
+    }
+  ],
+  "metadata": { "totalBilledDuration": "30s" }
+}
