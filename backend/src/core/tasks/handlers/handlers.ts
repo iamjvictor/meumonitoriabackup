@@ -23,8 +23,8 @@ export function createDocumentHandler(service: { process(id: string, context: { 
   };
 }
 
-export function createQuestionBankHandler(service: { process(id: string, attempt: number, maxAttempts: number): Promise<unknown> }): TaskHandler<'monitor-question-bank-materialization'> {
-  return async (payload, context) => { const id = requiredId(payload, 'runId'); context.signal?.throwIfAborted(); return service.process(id, context.attempt, context.maxAttempts ?? 3); };
+export function createQuestionBankHandler(service: { process(id: string, attempt: number, maxAttempts: number, signal?: AbortSignal): Promise<unknown> }): TaskHandler<'monitor-question-bank-materialization'> {
+  return async (payload, context) => { const id = requiredId(payload, 'runId'); context.signal?.throwIfAborted(); const result = await service.process(id, context.attempt, context.maxAttempts ?? 3, context.signal); context.signal?.throwIfAborted(); return result; };
 }
 
 export function createWeeklySimulationHandler(service: { process(id: string, signal?: AbortSignal): Promise<unknown> }): TaskHandler<'monitor-weekly-simulations'> {

@@ -116,3 +116,26 @@ test('lease calculado pelo relógio do banco: relógio da aplicação adiantado 
     assert.equal((await store.claim('monitor-documents', key, 60_000)).status, 'busy');
   } finally { Date.now = realNow; await db.$disconnect(); await pool.end(); }
 });
+
+import { createQuestionBankHandler } from '../handlers/handlers.js';
+import { QuestionBankMaterializationWorkerService } from '../../../modules/question-bank/services/question-bank-materialization-worker.service.js';
+
+test('banco de questões real: abort durante a materialização não finaliza nem marca retry', async () => {
+  const calls: string[] = [];
+  const controller = new AbortController();
+  const repository = {
+    findQuestionBankMaterializationWork: async () => ({ id: 'run', status: 'PENDING', monitor: { id: 'm', teacherId: 't', subjects: [] } }),
+    markQuestionBankMaterializationProcessing: async () => { calls.push('claim'); return { count: 1 }; },
+    updateQuestionBankMaterializationProgress: async () => { calls.push('progress'); },
+    finishQuestionBankMaterialization: async () => { calls.push('finish'); },
+    markQuestionBankMaterializationRetrying: async () => { calls.push('retrying'); },
+  };
+  const materializer = { materialize: async (_input: unknown, onProgress: (p: unknown) => Promise<void>) => {
+    controller.abort(new TaskLeaseLostError());
+    await onProgress({ processed: 1 });
+    return { processed: 1, created: 1, updated: 0, skipped: 0, failures: [] };
+  } };
+  const service = new QuestionBankMaterializationWorkerService(repository as never, materializer as never);
+  await assert.rejects(createQuestionBankHandler(service)({ runId: 'run' }, { attempt: 1, maxAttempts: 5, signal: controller.signal }), (e) => e instanceof TaskLeaseLostError);
+  assert.deepEqual(calls, ['claim']);
+});

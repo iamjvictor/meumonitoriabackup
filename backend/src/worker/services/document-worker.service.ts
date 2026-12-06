@@ -459,6 +459,7 @@ export class DocumentWorkerService {
         const materializer = this.knowledgeGenerationMaterializer ?? new KnowledgeGenerationMaterializerService();
 
         const outcome = await track('CREATE_RETRIEVAL_CHUNKS', async (): Promise<KnowledgeWorkerOutcome> => {
+          context.signal?.throwIfAborted();
           const processing = await batchProcessor.process({
             documentId: document.id,
             teacherId: tenant.teacherId,
@@ -613,6 +614,7 @@ export class DocumentWorkerService {
               return { chunkCount: reusable.chunkCount, reused: true };
             }
             const requestId = randomUUID();
+            context.signal?.throwIfAborted();
             await updateDocumentProcessingStage(document.id, 'CREATE_RETRIEVAL_CHUNKS', 'DOC_CHUNKER_HTTP', requestId, env.DOCUMENT_CHUNKER_REQUEST_TIMEOUT_MS);
             const input = {
               documentId: document.id, expectedSha256: contentHash,
@@ -694,6 +696,7 @@ export class DocumentWorkerService {
                 embeddingText: chunk.text,
               })),
             });
+            context.signal?.throwIfAborted();
             await updateDocumentProcessingStage(document.id, 'CREATE_RETRIEVAL_CHUNKS', 'PERSIST_DOC_CHUNKS', requestId, 30_000);
             context.signal?.throwIfAborted();
             const saved = await this.saveDoclingChunks(document.id, {
@@ -727,6 +730,7 @@ export class DocumentWorkerService {
               const activeParseRunStore = parseRunStore ?? new PrismaDocumentParseRunStore();
               const idempotencyKey = visualRunKey!;
               const now = new Date().toISOString();
+              context.signal?.throwIfAborted();
               await activeParseRunStore.save({
                 parseRunId: randomUUID(), documentId: document.id, contentHash,
                 parser: 'DOCLING', parserBackend: 'pipeline', parserVersion: visualResult.parserVersion,
@@ -739,6 +743,7 @@ export class DocumentWorkerService {
               if (!parseRun) throw new Error('Não foi possível recuperar o parse run Docling após a criação.');
               visualParseRunId = parseRun.parseRunId;
               try {
+                context.signal?.throwIfAborted();
                 const persistedVisualAssets = await this.documentVisualAssetRepository!.persistVisualParseRun({
                   documentId: document.id, parseRunId: parseRun.parseRunId,
                   docHash: visualResult.docHash, assets: visualResult.assets,
@@ -890,6 +895,7 @@ export class DocumentWorkerService {
         } catch (error) {
           if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
           const errorMessage = error instanceof Error ? error.message : String(error);
+          context.signal?.throwIfAborted();
           await markDocumentFailed(document.id, `Docling falhou; extração legada desativada: ${errorMessage}`);
           console.log('Docling falhou; processamento interrompido sem fallback legado', {
             event: 'monitor.document_ingestion_v3_failed_processing_paused',
@@ -1197,6 +1203,7 @@ export class DocumentWorkerService {
       const documentStatus = resolveDocumentStatus(nonBlockingFailures, processingWarnings);
       if (documentStatus === 'PARTIAL_SUCCESS') {
         const failedOperations = nonBlockingFailures.map(({ operation }) => operation);
+        context.signal?.throwIfAborted();
         await markDocumentPartialSuccess(
           document.id,
           [`Operacoes pendentes: ${failedOperations.join(', ')}`, `Avisos: ${processingWarnings.join(', ')}`].filter(Boolean).join('; '),
@@ -1231,6 +1238,7 @@ export class DocumentWorkerService {
       ].join('\n'));
     } catch (error) {
       if (context.signal?.aborted) throw error; // sem lease: não grava estado de falha
+      context.signal?.throwIfAborted();
       await markDocumentFailed(
         document.id,
         error instanceof Error ? error.message : String(error),

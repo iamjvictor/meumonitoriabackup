@@ -45,10 +45,11 @@ export class QuestionBankMaterializationWorkerService {
     private readonly materializer: QuestionBankMaterializationService = new QuestionBankMaterializationService(),
   ) {}
 
-  async process(runId: string, attemptsMade: number, maxAttempts: number) {
+  async process(runId: string, attemptsMade: number, maxAttempts: number, signal?: AbortSignal) {
     const run = await this.repository.findQuestionBankMaterializationWork(runId);
     if (!run || ['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'FAILED'].includes(run.status)) return;
 
+    signal?.throwIfAborted();
     const claimed = await this.repository.markQuestionBankMaterializationProcessing(runId);
     if (claimed.count !== 1) return;
 
@@ -75,9 +76,10 @@ export class QuestionBankMaterializationWorkerService {
         teacherId: run.monitor.teacherId,
         monitorId: run.monitor.id,
         selections,
-      }, async (progress) => { await this.repository.updateQuestionBankMaterializationProgress(runId, progress); });
+      }, async (progress) => { signal?.throwIfAborted(); await this.repository.updateQuestionBankMaterializationProgress(runId, progress); });
       const failed = result.failures.filter(({ reason }) => reason.startsWith('QUESTION_MATERIALIZATION_FAILED')).length;
       const status = result.failures.length > 0 ? 'COMPLETED_WITH_WARNINGS' : 'COMPLETED';
+      signal?.throwIfAborted();
       await this.repository.finishQuestionBankMaterialization(runId, {
         status,
         processed: result.processed,
@@ -89,6 +91,7 @@ export class QuestionBankMaterializationWorkerService {
       });
       return { status, processed: result.processed };
     } catch (error) {
+      if (signal?.aborted) throw error; // sem lease: não altera o estado da execução atual
       const message = error instanceof Error ? error.message : String(error);
       if (attemptsMade < maxAttempts) await this.repository.markQuestionBankMaterializationRetrying(runId, message);
       else await this.repository.finishQuestionBankMaterialization(runId, { status: 'FAILED', errorMessage: message });
