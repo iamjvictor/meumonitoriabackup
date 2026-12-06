@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT="${PROJECT:-assitente-de-ia}"
+PROJECT="${PROJECT:-}"
 LOCATION="${LOCATION:-southamerica-east1}"
 VIDEO_JOB_SA="${VIDEO_JOB_SA:-}"
 # SA da API (quem chama jobs.run com overrides de env a partir da rota interna).
@@ -12,7 +12,7 @@ MODE="dry-run"
 
 if [[ "${1:-}" == "--apply" && "$#" -eq 1 ]]; then MODE="apply"
 elif [[ "$#" -gt 0 ]]; then echo "Uso: $0 [--apply] (padrão: dry-run)" >&2; exit 2; fi
-if [[ -z "$VIDEO_JOB_SA" || -z "$VIDEO_BUCKET" || -z "$API_SA" ]]; then echo "Defina VIDEO_JOB_SA, API_SA e VIDEO_BUCKET." >&2; exit 2; fi
+if [[ -z "$PROJECT" || -z "$VIDEO_JOB_SA" || -z "$VIDEO_BUCKET" || -z "$API_SA" ]]; then echo "Defina PROJECT, VIDEO_JOB_SA, API_SA e VIDEO_BUCKET (sem padrão de projeto real)." >&2; exit 2; fi
 command -v gcloud >/dev/null 2>&1 || { echo "gcloud não encontrado no PATH" >&2; exit 127; }
 
 run() { printf 'gcloud'; printf ' %q' "$@"; printf '\n'; if [[ "$MODE" == apply ]]; then gcloud "$@"; fi; }

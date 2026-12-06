@@ -394,7 +394,15 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     await lessonOwner(userId, courseId, lessonId);
     const video = await db.videoCourseVideo.findFirst({ where: { id: uploadId, lessonId } });
     if (!video) fail('VIDEO_UPLOAD_NOT_FOUND', 404, 'Envio de vídeo não encontrado.');
-    if (video.uploadStatus === 'UPLOADED' && video.processingStatus !== 'FAILED') return { data: await shapeCourse(userId, courseId) };
+    if (video.uploadStatus === 'UPLOADED' && video.processingStatus !== 'FAILED') {
+      // Complete repetido com o vídeo ainda na fila (ex.: o enqueue anterior falhou): reenfileira com a mesma chave
+      // do pedido atual; se a tarefa já existir, o Cloud Tasks deduplica pelo nome.
+      if (video.processingStatus === 'QUEUED') {
+        const pending = await db.videoCourseProcessingJob?.findUnique?.({ where: { videoId: video.id }, select: { idempotencyKey: true } });
+        if (pending?.idempotencyKey) await enqueueVideo({ videoId: video.id, version: video.version, requestId: pending.idempotencyKey });
+      }
+      return { data: await shapeCourse(userId, courseId) };
+    }
     if (video.uploadExpiresAt < now()) {
       await db.videoCourseVideo.update({ where: { id: video.id }, data: { uploadStatus: 'EXPIRED', errorCode: 'UPLOAD_EXPIRED' } });
       fail('VIDEO_UPLOAD_EXPIRED', 410, 'O link de envio expirou. Inicie um novo envio.');

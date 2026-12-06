@@ -117,6 +117,12 @@ export async function indexVideoTranscript(db: PrismaClient, input: { videoId: s
   return run(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ text_md5: string | null }>>(Prisma.sql`SELECT md5(full_text) AS text_md5 FROM video_course_transcripts WHERE video_id = ${input.videoId}::uuid AND version = ${input.version} AND status = 'READY' FOR UPDATE`);
     if (!locked.length || locked[0]!.text_md5 !== textMd5) throw new TranscriptIndexError('TRANSCRIPT_CHANGED', 'Transcript changed while indexing; retry');
+    // Recheca dentro da transação, com a aula travada: uma versão mais nova pode ter surgido durante os embeddings.
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM video_course_lessons WHERE id = ${scope.lessonId}::uuid FOR UPDATE`);
+    const newerNow = await tx.$queryRaw<Array<{ one: number }>>(Prisma.sql`
+      SELECT 1 AS one FROM video_course_videos mine JOIN video_course_videos other ON other.lesson_id = mine.lesson_id AND other.version > mine.version
+      WHERE mine.id = ${input.videoId}::uuid LIMIT 1`);
+    if (newerNow.length) return { indexStatus: transcript.indexStatus, chunkCount: 0, superseded: true };
     const lesson = await tx.$queryRaw<Array<{ title: string }>>(Prisma.sql`SELECT title FROM video_course_lessons WHERE id = ${scope.lessonId}::uuid`);
     const originalName = `Transcrição — ${lesson[0]?.title ?? input.videoId}`.slice(0, 180);
     const storagePath = `video-transcripts/${input.videoId}/v${input.version}`;

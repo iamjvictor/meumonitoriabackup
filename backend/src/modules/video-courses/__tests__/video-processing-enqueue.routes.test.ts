@@ -16,6 +16,7 @@ function harness(video: Record<string, unknown>, sizeBytes = 1024) {
     videoCourse: { async findFirst() { return course; } },
     videoCourseLesson: { async findFirst() { return { id: lessonId, videos: [video] }; } },
     videoCourseVideo: { async findFirst() { return video; }, async update() { return video; } },
+    videoCourseProcessingJob: { async findUnique() { return { idempotencyKey: 'pending-key' }; } },
     $transaction: async (callback: (tx: any) => Promise<unknown>) => callback({
       videoCourseVideo: { async update() { return video; } },
       videoCourseProcessingJob: { async upsert() { jobKey += 1; return { idempotencyKey: `req-${jobKey}` }; } },
@@ -59,5 +60,16 @@ test('R1: arquivo divergente não enfileira', async () => {
     const response = await h.app.inject({ method: 'POST', url: `/${courseId}/lessons/${lessonId}/video-uploads/${videoId}/complete` });
     assert.equal(response.statusCode, 422);
     assert.deepEqual(h.enqueued, []);
+  } finally { await h.app.close(); }
+});
+
+test('R1: complete repetido com vídeo ainda QUEUED reenfileira com a chave do pedido atual', async () => {
+  const queued = { id: videoId, lessonId, version: 2, storageKey: 'k', contentType: 'video/mp4', sizeBytes: 1024n, uploadStatus: 'UPLOADED', processingStatus: 'QUEUED', uploadExpiresAt: new Date(Date.now() + 60_000) };
+  const h = harness(queued);
+  await h.register;
+  try {
+    const response = await h.app.inject({ method: 'POST', url: `/${courseId}/lessons/${lessonId}/video-uploads/${videoId}/complete` });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(h.enqueued, [{ videoId, version: 2, requestId: 'pending-key' }]);
   } finally { await h.app.close(); }
 });

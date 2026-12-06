@@ -131,3 +131,17 @@ test('reconciliador: vídeo PROCESSING sem prova de vida vira FAILED; com renova
   assert.equal((await row(stale.prisma, stale.video)).processing_status, 'FAILED');
   assert.equal((await row(alive.prisma, alive.video)).processing_status, 'PROCESSING');
 });
+
+test('job de versão antiga não sobrescreve a duração da aula definida pela versão nova', { skip }, async () => {
+  const { createVideoProcessingHandler } = await import('../video-dispatch.js');
+  const { runVideoJob } = await import('../video-job.js');
+  const s = await seedVideo(1);
+  await createVideoProcessingHandler({ db: s.prisma as never, runner: fakeRunner().runner })({ videoId: s.video, version: 1, dispatchKey: 'k1' }, { attempt: 1, fenceToken: 'T1' });
+  await s.prisma.$executeRawUnsafe(`INSERT INTO video_course_videos (id, lesson_id, version, storage_key, content_type, file_name, upload_expires_at, upload_status, processing_status, updated_at)
+    VALUES (gen_random_uuid(), $1::uuid, 2, $2, 'video/mp4', 'b.mp4', now(), 'UPLOADED', 'READY', now())`, s.lesson, `src/v2-${s.lesson}`);
+  await s.prisma.$executeRawUnsafe(`UPDATE video_course_lessons SET duration_seconds = 222 WHERE id = $1::uuid`, s.lesson);
+  const out = await runVideoJob({ videoId: s.video, version: 1, dispatchKey: 'k1', fenceToken: 'T1' }, { db: s.prisma as never, audioUri: (k) => k, processHls: async () => ({ outputKey: `video-courses/${s.video}/hls/index.m3u8`, durationSeconds: 111, audioKey: null }) });
+  assert.equal(out.status, 'READY');
+  const lesson = await s.prisma.$queryRawUnsafe<Array<{ duration_seconds: number }>>(`SELECT duration_seconds FROM video_course_lessons WHERE id = $1::uuid`, s.lesson);
+  assert.equal(lesson[0]!.duration_seconds, 222);
+});

@@ -67,3 +67,33 @@ test('vídeo → transcrição → indexação restrita: aluno matriculado recup
   await q(`DELETE FROM video_courses WHERE id = $1::uuid`, t.course);
   assert.equal((await search({ kind: 'owner' })).length, 0);
 });
+
+test('indexação atrasada da v1 (embeddings lentos) não apaga nem sobrescreve o índice da v2', { skip: !url }, async () => {
+  const { prisma } = await import('../../../../lib/prisma.js');
+  const { saveVideoTranscript } = await import('../../transcription/transcript-repository.js');
+  const { indexVideoTranscript } = await import('../../transcription/index-video-transcript.js');
+  const { resolveVideoKnowledgeScope } = await import('../../resolve-video-knowledge-scope.js');
+  const q = (sql: string, ...v: unknown[]) => prisma.$executeRawUnsafe(sql, ...v);
+  const id = () => randomUUID();
+  const t = { teacher: id(), monitor: id(), subject: id(), course: id(), module: id(), lesson: id(), v1: id(), v2: id() };
+  await q(`INSERT INTO teachers (id, user_id, full_name, email, username, area, page_slug, terms_accepted_at, updated_at) VALUES ($1::uuid, gen_random_uuid(), 'T', $2, $2, 'a', $2, now(), now())`, t.teacher, `t-${t.teacher}`);
+  await q(`INSERT INTO monitors (id, teacher_id, name, updated_at) VALUES ($1::uuid, $2::uuid, 'M', now())`, t.monitor, t.teacher);
+  await q(`INSERT INTO monitor_subjects (id, monitor_id, name, position, updated_at) VALUES ($1::uuid, $2::uuid, 'S', 0, now())`, t.subject, t.monitor);
+  await q(`INSERT INTO video_courses (id, teacher_id, monitor_id, subject_id, updated_at) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now())`, t.course, t.teacher, t.monitor, t.subject);
+  await q(`INSERT INTO video_course_modules (id, course_id, title, updated_at) VALUES ($1::uuid, $2::uuid, 'M', now())`, t.module, t.course);
+  await q(`INSERT INTO video_course_lessons (id, module_id, title, updated_at) VALUES ($1::uuid, $2::uuid, 'Aula', now())`, t.lesson, t.module);
+  await q(`INSERT INTO video_course_videos (id, lesson_id, version, storage_key, content_type, file_name, upload_expires_at, upload_status, processing_status, updated_at) VALUES ($1::uuid, $2::uuid, 1, $3, 'video/mp4', 'a.mp4', now(), 'UPLOADED', 'READY', now())`, t.v1, t.lesson, `src/${t.v1}`);
+  const transcript = (text: string) => ({ fullText: text, segments: [{ startSec: 0, endSec: 5, text }], durationSec: 5, provider: 'google-stt-v2' as const, model: 'long', costEstimate: null });
+  await saveVideoTranscript(prisma as never, { videoId: t.v1, version: 1, result: transcript('texto da versão um') });
+  const embeddings = (onCall?: () => Promise<void>) => ({ model: 'mock', version: 'v', async createEmbeddings(texts: string[]) { await onCall?.(); return texts.map(() => unit); } });
+  const deps = { scope: resolveVideoKnowledgeScope as never, vectorType: 'extensions.vector' };
+  // Durante os embeddings da v1, a v2 é enviada, transcrita e indexada.
+  const late = await indexVideoTranscript(prisma as never, { videoId: t.v1, version: 1 }, { ...deps, embeddings: embeddings(async () => {
+    await q(`INSERT INTO video_course_videos (id, lesson_id, version, storage_key, content_type, file_name, upload_expires_at, upload_status, processing_status, updated_at) VALUES ($1::uuid, $2::uuid, 2, $3, 'video/mp4', 'b.mp4', now(), 'UPLOADED', 'READY', now())`, t.v2, t.lesson, `src/${t.v2}`);
+    await saveVideoTranscript(prisma as never, { videoId: t.v2, version: 2, result: transcript('texto da versão dois') });
+    await indexVideoTranscript(prisma as never, { videoId: t.v2, version: 2 }, { ...deps, embeddings: embeddings() });
+  }) });
+  assert.equal(late.superseded, true);
+  const docs = await prisma.$queryRawUnsafe<Array<{ source_video_id: string; content: string }>>(`SELECT d.source_video_id::text, c.content FROM monitor_documents d JOIN document_chunks c ON c.document_id = d.id WHERE d.source_course_id = $1::uuid`, t.course);
+  assert.deepEqual(docs, [{ source_video_id: t.v2, content: 'texto da versão dois' }]);
+});

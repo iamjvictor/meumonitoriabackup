@@ -70,7 +70,9 @@ export async function runVideoJob(input: VideoJobInput, deps: VideoJobDeps): Pro
       return { status: 'FAILED', errorCode };
     }
     await fenced(`UPDATE video_course_videos SET processing_status = 'READY', output_key = $2, error_code = NULL, updated_at = now() WHERE id::text = $1`, input.videoId, media.outputKey);
-    await fenced(`UPDATE video_course_lessons SET duration_seconds = $2, updated_at = now() WHERE id::text = $1`, claimed.lesson_id, media.durationSeconds);
+    // Só a versão mais nova da aula define a duração (job atrasado de versão antiga não sobrescreve).
+    await fenced(`UPDATE video_course_lessons l SET duration_seconds = $2, updated_at = now() WHERE l.id::text = $1
+      AND NOT EXISTS (SELECT 1 FROM video_course_videos v WHERE v.lesson_id = l.id AND v.version > $3)`, claimed.lesson_id, media.durationSeconds, input.version);
     await fenced(`UPDATE video_course_processing_jobs SET status = 'COMPLETED', completed_at = now(), locked_at = NULL, error_code = NULL, updated_at = now() WHERE video_id::text = $1`, input.videoId);
 
     if (!deps.transcribe) return { status: 'READY', transcription: 'SKIPPED' };
