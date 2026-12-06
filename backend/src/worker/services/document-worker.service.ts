@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FenceLostError, newFenceToken, runWithEntityFence, acquireEntityFence, releaseEntityFence, renewEntityFence } from '../../core/tasks/domain-fence.js';
 import { Prisma } from '@prisma/client';
+import { logHeartbeatError } from '../../core/tasks/heartbeat-log.js';
 import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
 import { aiModels } from '../../config/ai-models.config.js';
@@ -410,7 +411,7 @@ export class DocumentWorkerService {
     const heartbeat = fence.renew ? setInterval(() => {
       void fence.renew!(documentId, token).then((alive) => {
         if (alive === false && !lost.signal.aborted) lost.abort(new FenceLostError('monitor_documents', documentId));
-      }).catch(() => undefined);
+      }).catch((error) => logHeartbeatError('documents.fence_renew_failed', { documentId }, error));
     }, fence.renewIntervalMs ?? 5 * 60_000) : undefined;
     const signal = context.signal ? AbortSignal.any([context.signal, lost.signal]) : lost.signal;
     try {

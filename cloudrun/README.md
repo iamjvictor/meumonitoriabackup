@@ -60,3 +60,8 @@ Cada `SCHEDULED_<ROTINA>_MODE` aceita `worker` ou `http` e assume `worker` quand
 | `POST /internal/tasks/reconcile-documents` | `*/15 * * * *` (15 min) | `America/Sao_Paulo` |
 
 Configure `SCHEDULED_EMAIL_OUTBOX_MODE`, `SCHEDULED_PAYMENT_WEBHOOKS_RECOVERY_MODE`, `SCHEDULED_PAYMENT_ACCOUNT_WEBHOOKS_SYNC_MODE`, `SCHEDULED_QUESTION_BANK_RECOVERY_MODE`, `SCHEDULED_CHAT_IMAGES_CLEANUP_MODE` e `SCHEDULED_DAILY_CHALLENGE_MODE`. `provision-scheduler.sh` imprime os comandos de criação/atualização por padrão; `--apply` é explícito e não deve ser usado fora do fluxo operacional autorizado. O audience OIDC de cada job é a URL completa da rota.
+
+## Ordem do rollout das filas no Cloud Tasks
+
+- `monitor-documents` migra **por último** para `cloudtasks` (`TASK_QUEUE_DRIVER_MONITOR_DOCUMENTS`). Motivo: as gravações de questões e flashcards ainda não estão sob o fence do documento (`processing_token`). Só mudar essa fila depois que elas entrarem no fence.
+- Antes dela, migrar uma por vez as outras filas (pagamentos, simulados, banco de questões), observando os logs `tasks.processed_task_renew_failed`, `documents.fence_renew_failed` e `scheduled.lease_renew_failed` (JSON estruturado).

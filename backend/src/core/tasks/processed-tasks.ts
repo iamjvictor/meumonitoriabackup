@@ -1,3 +1,4 @@
+import { logHeartbeatError } from './heartbeat-log.js';
 import { randomUUID } from 'node:crypto';
 import type { QueueName } from './task-queue.js';
 
@@ -115,7 +116,7 @@ export async function runIdempotent<T>(store: ProcessedTaskStore, queue: QueueNa
     const startedAt = now();
     store.renew(queue, key, owner, leaseMs)
       .then((ok) => { if (ok) lastRenewedAt = startedAt; else abort('lease_lost'); })
-      .catch(() => undefined);
+      .catch((error) => logHeartbeatError('tasks.processed_task_renew_failed', { queue, key, owner }, error));
   }, Math.max(1, Math.floor(leaseMs / 5)));
   const watchdog = scheduleInterval(() => { if (now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, Math.max(1, Math.floor(safeWindowMs / 4)));
   const deadline = scheduleTimeout(() => { if (now() - lastRenewedAt >= safeWindowMs) abort('renew_stale'); }, safeWindowMs);

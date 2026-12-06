@@ -10,12 +10,12 @@ test('erro de item com "pool"/"database" na mensagem continua erro de item; infr
   assert.throws(() => asItemError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })));
 });
 
-test('efeito lento dentro de withFence vira erro de item por timeout e libera a transação', async () => {
+test('efeito lento dentro de withFence vira erro de item por timeout e destrói a conexão', async () => {
   const queries: string[] = [];
-  const client = { query: async (sql: string) => { queries.push(sql.split(' ')[0]!); return { rowCount: 1 }; }, release: () => { queries.push('RELEASE'); } };
+  const client = { query: async (sql: string) => { queries.push(sql.split(' ')[0]!); return { rowCount: 1 }; }, release: (err?: Error) => { queries.push(err ? 'DESTROY' : 'RELEASE'); } };
   const store = new ScheduledLeaseStore({ connect: async () => client } as never, 50);
   const error = await store.withFence('email-outbox', 'o', () => new Promise((r) => setTimeout(r, 500))).catch((e) => e);
   assert.ok(error instanceof ScheduledItemError);
   assert.ok((error as ScheduledItemError).cause instanceof ScheduledEffectTimeoutError);
-  assert.deepEqual(queries, ['BEGIN', 'SELECT', 'ROLLBACK', 'RELEASE']);
+  assert.deepEqual(queries, ['BEGIN', 'SELECT', 'DESTROY']);
 });
