@@ -25,9 +25,13 @@ export async function processVideoToGcsHls(input: {
   env?: Record<string, string | undefined>;
   storage?: CourseVideoStorage;
   commandRunner?: CommandRunner;
-}): Promise<{ outputKey: string; durationSeconds: number }> {
+  /** Job de vídeo: também extrai áudio mono 16 kHz FLAC para transcrição e grava nesta chave (sem novo download). */
+  audioKey?: string;
+  /** Ignora VIDEO_COURSES_PROCESSOR_MODE (o Cloud Run Job sempre usa FFmpeg local). */
+  force?: boolean;
+}): Promise<{ outputKey: string; durationSeconds: number; audioKey: string | null }> {
   const env = input.env ?? process.env;
-  if (env.VIDEO_COURSES_PROCESSOR_MODE !== 'LOCAL_FFMPEG') throw new Error('LOCAL_VIDEO_PROCESSOR_NOT_ENABLED');
+  if (!input.force && env.VIDEO_COURSES_PROCESSOR_MODE !== 'LOCAL_FFMPEG') throw new Error('LOCAL_VIDEO_PROCESSOR_NOT_ENABLED');
   const storage = input.storage ?? createCourseVideoGcsStorage(env);
   const directory = await mkdtemp(join(env.VIDEO_COURSES_TEMP_DIR?.trim() || tmpdir(), 'mmia-course-video-'));
   const sourcePath = join(directory, 'source-video');
@@ -61,7 +65,14 @@ export async function processVideoToGcsHls(input: {
         name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
       );
     }
-    return { outputKey: `${outputPrefix}index.m3u8`, durationSeconds: Math.max(1, Math.ceil(duration)) };
+    let audioKey: string | null = null;
+    if (input.audioKey && (probe.streams ?? []).some((stream) => stream.codec_type === 'audio')) {
+      const audioPath = join(directory, 'audio.flac');
+      await (input.commandRunner ?? run)(ffmpeg, ['-nostdin', '-v', 'error', '-i', sourcePath, '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-c:a', 'flac', audioPath]);
+      await storage.uploadFromFile(input.audioKey, audioPath, 'audio/flac');
+      audioKey = input.audioKey;
+    }
+    return { outputKey: `${outputPrefix}index.m3u8`, durationSeconds: Math.max(1, Math.ceil(duration)), audioKey };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,5 +1,13 @@
-import { prisma } from './lib/prisma.js';
-import { VideoCourseProcessingWorker } from './modules/video-courses/services/video-course-processing-worker.js';
+import { videoPollingWorkerEnabled } from './modules/video-courses/services/video-worker-mode.js';
+
+// R4: com TASK_QUEUE_DRIVER_VIDEO_PROCESSING=cloudtasks o vídeo roda no Cloud Run Job; sai com 0 sem abrir conexão
+// nem loop de polling (supervisord: autorestart=unexpected, exitcodes=0 não reinicia).
+if (!videoPollingWorkerEnabled()) {
+  console.info(JSON.stringify({ level: 'info', event: 'video_course.worker_disabled_cloudtasks' }));
+  process.exit(0);
+}
+const { prisma } = await import('./lib/prisma.js');
+const { VideoCourseProcessingWorker } = await import('./modules/video-courses/services/video-course-processing-worker.js');
 
 const worker = new VideoCourseProcessingWorker();
 let stopping = false;

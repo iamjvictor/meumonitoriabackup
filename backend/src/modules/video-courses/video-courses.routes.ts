@@ -18,7 +18,7 @@ import { playbackAssetPath, readHlsManifest, rewriteHlsManifest } from './servic
 export { rewriteHlsManifest } from './services/hls-playback.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage };
+type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; enqueueVideo?: (input: { videoId: string; version: number; requestId: string }) => Promise<boolean> };
 const uuid = z.string().uuid();
 const titleBody = z.object({ title: z.string().trim().min(1).max(180) });
 const orderBody = z.object({ moduleIds: z.array(uuid).min(1).max(100) });
@@ -99,6 +99,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
   const now = dependencies.now ?? (() => new Date());
   const courseMaterialStorage = dependencies.courseMaterialStorage ?? createGoogleCourseMaterialStorage(storageEnv);
   const courseVideoStorage = dependencies.courseVideoStorage ?? createCourseVideoGcsStorage(storageEnv);
+  // R1: com TASK_QUEUE_DRIVER_VIDEO_PROCESSING=cloudtasks, cada pedido de processamento vira uma tarefa; em legado, o worker por polling.
+  const enqueueVideo = dependencies.enqueueVideo ?? (async (input: { videoId: string; version: number; requestId: string }) => {
+    const [{ getTaskQueue }, { enqueueVideoProcessing }] = await Promise.all([import('../../core/tasks/index.js'), import('../../core/tasks/producer.js')]);
+    return enqueueVideoProcessing(getTaskQueue(), input);
+  });
 
   async function ownedCourse(userId: string, courseId: string, include = false) {
     if (!uuid.safeParse(courseId).success) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado.');
@@ -390,10 +395,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       });
       fail('VIDEO_UPLOAD_INVALID', 422, 'O arquivo enviado não corresponde ao tamanho ou formato informado.');
     }
-    await db.$transaction(async (tx) => {
+    const queuedJob = await db.$transaction(async (tx) => {
       await tx.videoCourseVideo.update({ where: { id: video.id }, data: { uploadStatus: 'UPLOADED', processingStatus: 'QUEUED', sizeBytes: BigInt(object.sizeBytes), etag: object.etag, errorCode: null } });
-      await tx.videoCourseProcessingJob.upsert({ where: { videoId: video.id }, create: { videoId: video.id, status: 'PENDING' }, update: { status: 'PENDING', idempotencyKey: randomUUID(), providerJobId: null, attempts: 0, availableAt: now(), lockedAt: null, errorCode: null, completedAt: null } });
+      return tx.videoCourseProcessingJob.upsert({ where: { videoId: video.id }, create: { videoId: video.id, status: 'PENDING' }, update: { status: 'PENDING', idempotencyKey: randomUUID(), providerJobId: null, attempts: 0, availableAt: now(), lockedAt: null, errorCode: null, completedAt: null } });
     });
+    await enqueueVideo({ videoId: video.id, version: video.version, requestId: queuedJob?.idempotencyKey ?? randomUUID() });
     return { data: await shapeCourse(userId, courseId) };
   });
 
@@ -403,10 +409,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
     const lesson = await lessonOwner(userId, courseId, lessonId); const video = lesson.videos[0];
     if (!video || video.processingStatus !== 'FAILED' || video.uploadStatus !== 'UPLOADED') fail('VIDEO_RETRY_NOT_AVAILABLE', 409, 'Só é possível repetir o processamento de um vídeo enviado.');
-    await db.$transaction(async (tx) => {
+    const queuedJob = await db.$transaction(async (tx) => {
       await tx.videoCourseVideo.update({ where: { id: video.id }, data: { processingStatus: 'QUEUED', errorCode: null } });
-      await tx.videoCourseProcessingJob.upsert({ where: { videoId: video.id }, create: { videoId: video.id, status: 'PENDING' }, update: { status: 'PENDING', idempotencyKey: randomUUID(), providerJobId: null, attempts: 0, availableAt: now(), lockedAt: null, errorCode: null, completedAt: null } });
+      return tx.videoCourseProcessingJob.upsert({ where: { videoId: video.id }, create: { videoId: video.id, status: 'PENDING' }, update: { status: 'PENDING', idempotencyKey: randomUUID(), providerJobId: null, attempts: 0, availableAt: now(), lockedAt: null, errorCode: null, completedAt: null } });
     });
+    await enqueueVideo({ videoId: video.id, version: video.version, requestId: queuedJob?.idempotencyKey ?? randomUUID() });
     return { data: await shapeCourse(userId, courseId) };
   });
 

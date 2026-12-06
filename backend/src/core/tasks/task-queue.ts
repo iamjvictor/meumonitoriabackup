@@ -9,6 +9,8 @@ export const TASK_QUEUES = {
   'monitor-documents': { route: 'document', envSuffix: 'MONITOR_DOCUMENTS' },
   'monitor-question-bank-materialization': { route: 'question-bank', envSuffix: 'MONITOR_QUESTION_BANK_MATERIALIZATION' },
   'monitor-weekly-simulations': { route: 'weekly-simulation', envSuffix: 'MONITOR_WEEKLY_SIMULATIONS' },
+  /** bullmq = legado: o worker de vídeo por polling (video_course_processing_jobs); não há fila BullMQ para ela. */
+  'video-processing': { route: 'video-processing', envSuffix: 'VIDEO_PROCESSING' },
 } as const;
 
 export type QueueName = keyof typeof TASK_QUEUES;
@@ -18,6 +20,7 @@ export const TASK_QUEUE_RETRY_POLICY = {
   'monitor-documents': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'monitor-question-bank-materialization': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'monitor-weekly-simulations': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
+  'video-processing': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
 } as const satisfies Record<QueueName, { maxAttempts: number; minBackoffSeconds: number; maxBackoffSeconds: number; maxConcurrentDispatches: number }>;
 
 export function retryWindowSeconds(queue: QueueName): number {
@@ -30,6 +33,7 @@ export type TaskPayloads = {
   'monitor-documents': { documentId: string };
   'monitor-question-bank-materialization': { runId: string };
   'monitor-weekly-simulations': { simulationId: string };
+  'video-processing': { videoId: string; version: number; dispatchKey: string };
 };
 
 export type EnqueueOptions = {

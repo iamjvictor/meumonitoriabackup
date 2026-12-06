@@ -2,6 +2,9 @@
 -- Fence do vídeo (mesmo padrão de monitor_documents.processing_token).
 ALTER TABLE "video_course_videos" ADD COLUMN IF NOT EXISTS "processing_token" TEXT;
 ALTER TABLE "video_course_videos" ADD COLUMN IF NOT EXISTS "processing_token_at" TIMESTAMP(3);
+-- Execução do Cloud Run Job disparada para a chave de disparo atual (dedupe do disparo).
+ALTER TABLE "video_course_videos" ADD COLUMN IF NOT EXISTS "processing_dispatch_key" TEXT;
+ALTER TABLE "video_course_videos" ADD COLUMN IF NOT EXISTS "processing_execution" TEXT;
 
 -- Fonte de conhecimento vinda de curso: documento do monitor ligado ao curso/vídeo.
 -- O RAG só devolve chunks desses documentos para alunos com matrícula ativa no curso (ou o professor dono).

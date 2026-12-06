@@ -2293,6 +2293,8 @@ model VideoCourseVideo {
 
   processingToken   String?   @map("processing_token") @db.Text
   processingTokenAt DateTime? @map("processing_token_at") @db.Timestamp(3)
+  processingDispatchKey String? @map("processing_dispatch_key")
+  processingExecution   String? @map("processing_execution")
 
   lesson VideoCourseLesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   jobs   VideoCourseProcessingJob[]

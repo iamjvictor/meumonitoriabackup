@@ -24,6 +24,10 @@ export function createDefaultQueueHandlers(): TaskHandlers {
       const { QuestionBankMaterializationWorkerService } = await import('../../modules/question-bank/services/question-bank-materialization-worker.service.js');
       return createQuestionBankHandler(new QuestionBankMaterializationWorkerService());
     }),
+    'video-processing': lazy(async () => {
+      const [{ createVideoProcessingHandler }, { createCloudRunJobRunnerFromEnv }] = await Promise.all([import('../../modules/video-courses/job/video-dispatch.js'), import('../../modules/video-courses/job/cloud-run-job-runner.js')]);
+      return createVideoProcessingHandler({ db: prisma as never, runner: createCloudRunJobRunnerFromEnv(), jobTimeoutSeconds: Number(process.env.VIDEO_PROCESSOR_JOB_TIMEOUT_SECONDS) || undefined });
+    }),
     'monitor-weekly-simulations': lazy(async () => {
       const { WeeklySimulationWorkerService } = await import('../../modules/weekly-simulations/services/weekly-simulation-worker.service.js');
       return createWeeklySimulationHandler(new WeeklySimulationWorkerService());
@@ -43,7 +47,13 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
     baseUrl,
     audience: source.CLOUD_TASKS_AUDIENCE?.trim() || undefined,
     store: new PrismaProcessedTaskStore(prisma),
-    reconcileDocuments: () => reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) }),
+    reconcileDocuments: async () => {
+      const result = await reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) });
+      const { reconcileStaleVideos } = await import('../../modules/video-courses/job/video-reconciler.js');
+      const videos = await reconcileStaleVideos(prisma as never, { staleMinutes: Number(source.VIDEO_RECONCILE_STALE_MINUTES) || undefined });
+      if (videos.videos.length) console.warn(JSON.stringify({ level: 'warn', event: 'video_job.reconciled_stale', videos: videos.videos }));
+      return result;
+    },
     maxAttempts: Object.fromEntries(Object.entries(TASK_QUEUE_RETRY_POLICY).map(([queue, policy]) => [queue, policy.maxAttempts])) as Record<QueueName, number>,
   });
   return true;

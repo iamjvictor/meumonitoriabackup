@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 
-export const FENCED_TABLES = ['monitor_documents', 'weekly_simulations', 'question_bank_materialization_runs'] as const;
+export const FENCED_TABLES = ['monitor_documents', 'weekly_simulations', 'question_bank_materialization_runs', 'video_course_videos'] as const;
 export type FencedTable = (typeof FENCED_TABLES)[number];
 
 export class FenceLostError extends Error {

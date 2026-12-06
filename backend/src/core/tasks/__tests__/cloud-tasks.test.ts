@@ -82,7 +82,7 @@ async function buildApp(handlers: TaskHandlers, store = new InMemoryProcessedTas
   await app.register(internalTaskRoutes, { handlers, invokerServiceAccount: SA, baseUrl: BASE, store, verify: verifyFakeOidcToken as never });
   return app;
 }
-const routeOf: Record<QueueName, string> = { 'payments-webhooks': 'payments-webhook', 'monitor-documents': 'document', 'monitor-question-bank-materialization': 'question-bank', 'monitor-weekly-simulations': 'weekly-simulation' };
+const routeOf: Record<QueueName, string> = { 'payments-webhooks': 'payments-webhook', 'monitor-documents': 'document', 'monitor-question-bank-materialization': 'question-bank', 'monitor-weekly-simulations': 'weekly-simulation', 'video-processing': 'video-processing' };
 const tokenFor = (route: string, email = SA) => `Bearer ${signFakeOidcToken({ email, aud: `${BASE}/internal/tasks/${route}` })}`;
 
 // CA2

@@ -25,6 +25,8 @@ const defaultValidators: Record<QueueName, (body: unknown) => boolean> = {
   'monitor-documents': (b) => isRecordWithString(b, 'documentId'),
   'monitor-question-bank-materialization': (b) => isRecordWithString(b, 'runId'),
   'monitor-weekly-simulations': (b) => isRecordWithString(b, 'simulationId'),
+  'video-processing': (b) => isRecordWithString(b, 'videoId') && isRecordWithString(b, 'dispatchKey')
+    && Number.isInteger((b as { version?: unknown }).version) && ((b as { version: number }).version) >= 1,
 };
 
 function isRecordWithString(body: unknown, field: string) {
