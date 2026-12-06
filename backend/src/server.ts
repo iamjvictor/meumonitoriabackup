@@ -42,7 +42,7 @@ import { paymentAccountCredentialRoutes } from './modules/payments/http/payment-
 import { createPaymentsModule } from './modules/payments/payments.module.js';
 import { paymentsRoutes } from './modules/payments/http/payments.routes.js';
 import { getAsaasBaseUrl, selectAsaasApiKey } from './modules/payments/infrastructure/providers/asaas/asaas.config.js';
-import { getWorkerHealth } from './health/worker-health.js';
+import { resolveWorkerHealthResponse } from './health/worker-health.js';
 import { Redis } from 'ioredis';
 import { EntitlementService } from './modules/access/application/entitlement.service.js';
 import { PaymentEntitlementRepository } from './modules/access/infrastructure/payment-entitlement.repository.js';
@@ -101,19 +101,8 @@ if (env.EMAIL_ENABLED && env.RESEND_WEBHOOK_SECRET) {
   await app.register(async (webhookApp) => resendWebhookRoutes(webhookApp, resendWebhookController), { prefix: '/api/v1' });
 }
 app.get('/health/worker', async (_request, reply) => {
-  try {
-    const workerHealth = await getWorkerHealth(entitlementRedis);
-    if (!workerHealth.ready) {
-      return reply.code(503).send({ status: 'unavailable', worker: 'not_ready' });
-    }
-    return { status: 'ok', worker: 'ready' };
-  } catch (error) {
-    console.warn('Falha ao consultar saúde do worker', {
-      event: 'monitor.worker_health_check_failed',
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return reply.code(503).send({ status: 'unavailable', worker: 'health_check_failed' });
-  }
+  const result = await resolveWorkerHealthResponse(entitlementRedis);
+  return reply.code(result.statusCode).send(result.body);
 });
 // Cadastro e login permanecem publicos. Rotas autenticadas devem ser registradas
 // em um plugin separado com o authMiddleware como hook onRequest.
