@@ -1,0 +1,90 @@
+/**
+ * Registro das rotas agendadas (POST /internal/scheduled/*) na API, com as dependências reais.
+ * Ativo só com CLOUD_TASKS_INVOKER_SA e INTERNAL_TASKS_BASE_URL (mesma conta/audience das tarefas internas).
+ * Os serviços são criados sob demanda na primeira chamada de cada rotina (cold start barato).
+ */
+import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
+import { scheduledRoutes, type ScheduledName, type ScheduledSummary } from './scheduled-routes.js';
+import { ScheduledLeaseStore } from './scheduled-lease.js';
+
+type JobInput = { signal: AbortSignal; deadlineAt: number; batchSize: number };
+type Job = (input: JobInput) => Promise<ScheduledSummary>;
+
+export const SCHEDULED_DEADLINE_MS = 20_000;
+export const SCHEDULED_BATCH_SIZE: Record<ScheduledName, number> = {
+  'email-outbox': 10, 'payment-webhooks-recovery': 100, 'payment-account-webhooks-sync': 20,
+  'question-bank-recovery': 50, 'chat-images-cleanup': 100, 'daily-challenge': 1,
+};
+
+export class ScheduledJobUnavailableError extends Error {
+  constructor(name: string) { super(`Rotina agendada indisponível: ${name}`); this.name = 'ScheduledJobUnavailableError'; }
+}
+
+export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial<Record<ScheduledName, () => Promise<Job>>> {
+  return {
+    'email-outbox': async () => {
+      const { env } = await import('../../config/env.js');
+      if (!env.EMAIL_ENABLED) return async () => ({ processed: 0, skipped: 0, failed: 0 });
+      const [{ createEmailOutboxJob }, { EmailOutboxCipher }, { EmailOutboxRepository }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }] = await Promise.all([
+        import('./jobs/email-outbox.job.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.repository.js'),
+        import('../../modules/email/outbox.processor.js'), import('../../modules/email/resend-email.provider.js'),
+      ]);
+      const environment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
+      const cipher = new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!);
+      const repository = new EmailOutboxRepository(cipher, undefined, environment);
+      const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), cipher, new ResendEmailProvider(env.RESEND_API_KEY!), {
+        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
+      });
+      return createEmailOutboxJob({ store, listPending: (limit) => repository.listPending(limit), process: (id) => processor.process(id) as never });
+    },
+    'chat-images-cleanup': async () => {
+      const [{ createChatImagesCleanupJob }, { ChatImageCleanupService }] = await Promise.all([import('./jobs/chat-images-cleanup.job.js'), import('../../modules/chat/services/chat-image-cleanup.service.js')]);
+      const service = new ChatImageCleanupService();
+      return createChatImagesCleanupJob({ store, deleteExpired: (now, limit) => service.deleteExpired(now, limit), listExpired: (now, limit) => service.listExpired(now, limit), deleteItem: (item) => service.deleteItem(item) as never }) as Job;
+    },
+    'payment-webhooks-recovery': async () => {
+      const { env } = await import('../../config/env.js');
+      const [{ createPaymentWebhooksRecoveryJob }, { PrismaPaymentWebhookRepository }, { enqueuePaymentWebhook }] = await Promise.all([
+        import('./jobs/payment-webhooks-recovery.job.js'), import('../../modules/payments/infrastructure/persistence/prisma-webhook.repository.js'), import('../../modules/payments/jobs/payment-webhook.queue.js'),
+      ]);
+      const repository = new PrismaPaymentWebhookRepository(env.ASAAS_ENV.toUpperCase());
+      return createPaymentWebhooksRecoveryJob({ store, markExhausted: (limit) => repository.markExhaustedForAttention(limit as never), listRecoverable: (limit) => repository.findRecoverable(limit), enqueue: (id) => enqueuePaymentWebhook(id, { recovery: true }) }) as Job;
+    },
+    'payment-account-webhooks-sync': async () => {
+      const { env } = await import('../../config/env.js');
+      const [{ createPaymentAccountSyncJob }, { createPaymentAccountModule }] = await Promise.all([import('./jobs/payment-account-webhooks-sync.job.js'), import('../../modules/payments/payments-account.module.js')]);
+      const module = createPaymentAccountModule();
+      const environment = env.ASAAS_ENV.toUpperCase();
+      return createPaymentAccountSyncJob({
+        store,
+        markStale: (limit) => module.repository.markStaleSubaccountCreations(limit as never) as never,
+        listPending: (limit) => module.repository.findPendingWebhookSync(environment, limit) as never,
+        sync: (accountId) => module.syncAccountWebhook.execute(accountId, environment),
+      }) as Job;
+    },
+  };
+}
+
+export async function registerScheduledRoutes(app: FastifyInstance, source: NodeJS.ProcessEnv = process.env, deps: { pool?: pg.Pool; factories?: Partial<Record<ScheduledName, () => Promise<Job>>>; verify?: Parameters<typeof scheduledRoutes>[1]['verify'] } = {}) {
+  const invokerServiceAccount = source.CLOUD_TASKS_INVOKER_SA?.trim();
+  const baseUrl = source.INTERNAL_TASKS_BASE_URL?.trim();
+  if (!invokerServiceAccount || !baseUrl) return false;
+  let pool = deps.pool;
+  const store = new ScheduledLeaseStore(new Proxy({} as pg.Pool, {
+    get: (_target, key) => { pool ??= new pg.Pool({ connectionString: source.DATABASE_URL, max: 3 }); const value = (pool as unknown as Record<PropertyKey, unknown>)[key]; return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(pool) : value; },
+  }));
+  const factories = deps.factories ?? createScheduledJobFactories(store);
+  const jobs = new Map<ScheduledName, Promise<Job>>();
+  await app.register(scheduledRoutes, {
+    baseUrl, invokerServiceAccount, audience: source.CLOUD_TASKS_AUDIENCE?.trim() || undefined, verify: deps.verify,
+    run: async (name) => {
+      const factory = factories[name];
+      if (!factory) throw new ScheduledJobUnavailableError(name);
+      let job = jobs.get(name);
+      if (!job) { job = factory(); jobs.set(name, job); job.catch(() => jobs.delete(name)); }
+      return (await job)({ signal: new AbortController().signal, deadlineAt: Date.now() + SCHEDULED_DEADLINE_MS, batchSize: SCHEDULED_BATCH_SIZE[name] });
+    },
+  });
+  return true;
+}

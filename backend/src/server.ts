@@ -54,6 +54,7 @@ import { resendWebhookRoutes } from './modules/email/resend-webhook.routes.js';
 import { teacherIntelligenceRoutes } from './modules/teacher-intelligence/teacher-intelligence.routes.js';
 import { iffReviewRoutes } from './modules/question-bank/review/iff-review.routes.js';
 import { registerInternalTasks } from './core/tasks/register-internal-tasks.js';
+import { registerScheduledRoutes } from './core/scheduled/register-scheduled.js';
 
 // Railway terminates HTTPS at the public edge; the Node process listens on HTTP internally.
 const app = Fastify({
@@ -123,6 +124,7 @@ const studentAccessModule = createStudentAccessModule();
 await app.register(async (accessApp) => studentAccessRoutes(accessApp, studentAccessModule.controller), { prefix: '/api/v1' });
 const entitlementRedis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 });
 await registerInternalTasks(app, entitlementRedis);
+await registerScheduledRoutes(app);
 const entitlementRepository = new PaymentEntitlementRepository();
 const entitlementService = new EntitlementService(
   entitlementRepository,
