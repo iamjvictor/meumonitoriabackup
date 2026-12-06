@@ -31,7 +31,9 @@ export class WeeklySimulationController {
   ) {}
 
   private fail(reply: FastifyReply, error: unknown) {
-    const code = error instanceof Error ? error.message : 'UNKNOWN_ERROR';
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : error instanceof Error ? error.message : 'UNKNOWN_ERROR';
     return reply.code(errors[code] ?? 500).send({ error: errors[code] ? code : 'INTERNAL_SERVER_ERROR', message: 'Não foi possível processar o simulado.' });
   }
 
