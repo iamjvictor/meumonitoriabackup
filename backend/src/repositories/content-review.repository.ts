@@ -377,12 +377,14 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
   return documents.map((document) => {
     const failed = document.status === 'FAILED';
     const mapped = failed ? mapDocumentError(document.errorMessage) : null;
+    // PARTIAL_SUCCESS/NEEDS_OCR também carregam texto técnico: nunca devolver o bruto ao front.
+    const friendlyNonFailed = !failed && document.errorMessage ? mapDocumentError(document.errorMessage).errorMessage : null;
     return {
       ...document,
       reprocessCount: countById.get(document.id) ?? 0,
       reprocessLimit: env.DOCUMENT_REPROCESS_LIMIT,
       errorCode: mapped?.errorCode ?? null,
-      errorMessage: mapped ? mapped.errorMessage : document.errorMessage,
+      errorMessage: mapped ? mapped.errorMessage : friendlyNonFailed,
     };
   });
 }

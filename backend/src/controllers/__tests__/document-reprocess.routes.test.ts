@@ -117,10 +117,12 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
 
     // listagem: não-FAILED mantém errorMessage; FAILED com erro desconhecido recebe texto genérico
     const ready = await mkDoc('READY'); created.push(ready.id);
+    const partial = await mkDoc('PARTIAL_SUCCESS', 'Docling falhou em /app/dist/x.js: CLOUD_RUN_POLL_HTTP_403'); created.push(partial.id);
     const weird = await mkDoc('FAILED', 'TypeError: boom at /app/dist/x.js:1'); created.push(weird.id);
     const list = (await app.inject({ method: 'GET', url: `/api/v1/monitors/${monitor.id}/documents`, headers: as(teacher.userId) })).json().data as Array<Record<string, unknown>>;
     const byId = (docId: string) => list.find((d) => d.id === docId)!;
     assert.deepEqual({ code: byId(ready.id).errorCode, msg: byId(ready.id).errorMessage, count: byId(ready.id).reprocessCount }, { code: null, msg: null, count: 0 });
+    assert.equal(byId(partial.id).errorCode, null); assert.doesNotMatch(String(byId(partial.id).errorMessage), /Docling|CLOUD_RUN|dist/); assert.match(String(byId(partial.id).errorMessage), /indisponível/);
     assert.equal(byId(weird.id).errorCode, 'PROCESSING_FAILED'); assert.equal(byId(weird.id).errorMessage, 'Não foi possível processar o documento. Tente novamente.');
     assert.equal(byId(failed.id).reprocessCount, 3); assert.equal(byId(failed.id).reprocessLimit, 3);
   } finally {
