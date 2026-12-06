@@ -21,7 +21,7 @@ export type VideoJobDeps = {
   /** gs://bucket/<key> do áudio, para o Speech-to-Text ler direto do GCS. */
   audioUri: (audioKey: string) => string;
   /** Transcreve, persiste e indexa (R5–R8). Ausente = só vídeo. */
-  transcribe?: (input: { videoId: string; version: number; audioUri: string | null; signal: AbortSignal; guard: <T>(effect: () => Promise<T>) => Promise<T> }) => Promise<unknown>;
+  transcribe?: (input: { videoId: string; version: number; audioUri: string | null; signal: AbortSignal; guard: <T>(effect: (tx: any) => Promise<T>) => Promise<T> }) => Promise<unknown>;
   heartbeatMs?: number;
   newToken?: () => string;
 };
@@ -48,9 +48,9 @@ export async function runVideoJob(input: VideoJobInput, deps: VideoJobDeps): Pro
       if (!alive && !lost.signal.aborted) lost.abort(new FenceLostError(TABLE, input.videoId));
     }).catch((error) => logHeartbeatError('video_job.fence_renew_failed', { videoId: input.videoId }, error));
   }, deps.heartbeatMs ?? 60_000);
-  const guard = async <T>(effect: () => Promise<T>) => {
+  const guard = async <T>(effect: (tx: any) => Promise<T>) => {
     lost.signal.throwIfAborted();
-    return deps.db.$transaction(async (tx) => { await assertEntityFence(tx, TABLE, input.videoId, token); return effect(); });
+    return deps.db.$transaction(async (tx) => { await assertEntityFence(tx, TABLE, input.videoId, token); return effect(tx); });
   };
   const fenced = (sql: string, ...values: unknown[]) => deps.db.$transaction(async (tx) => {
     lost.signal.throwIfAborted();
