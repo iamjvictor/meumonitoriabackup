@@ -311,6 +311,7 @@ model MonitorDocument {
   updatedAt         DateTime       @updatedAt @map("updated_at")
   processingToken   String?        @map("processing_token") @db.Text
   processingTokenAt DateTime?      @map("processing_token_at") @db.Timestamp(3)
+  reprocessCount    Int            @default(0) @map("reprocess_count")
 
   teacher                   Teacher                       @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   monitor                   Monitor                       @relation(fields: [monitorId], references: [id], onDelete: Cascade)
