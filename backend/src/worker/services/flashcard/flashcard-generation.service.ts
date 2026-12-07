@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { OpenRouterClient } from '../../client/openrouter.client.js';
 import { passthroughGenerationMemo, prismaGenerationMemo, type GenerationMemo } from '../../../repositories/document-generation-snapshot.repository.js';
 import { computeFlashcardFrontHash, isFlashcardEligible, validateFlashcardCandidate } from './flashcard-quality.service.js';
+import { extractQuestionAnswerPairs, inferKindFromQuestion } from './question-answer-pairs.js';
 import type { FlashcardCandidate, FlashcardDifficulty, FlashcardKind } from './flashcard.types.js';
 
 const MAX_CANDIDATES_PER_CHUNK = 5;
@@ -146,6 +147,23 @@ export class FlashcardGenerationService {
     if (allowedTopicIds.size === 0) return { generated: 0, persisted: 0, rejected: 0 };
 
     const topicIds = [...allowedTopicIds].sort();
+    // Conteúdo já em formato Pergunta/Resposta com um único tópico: vira cartões direto (sem depender do LLM devolver lista vazia).
+    const pairs = topicIds.length === 1 ? extractQuestionAnswerPairs(context.content) : [];
+    if (pairs.length > 0) {
+      const topicId = topicIds[0]!;
+      const valid: GeneratedCandidate[] = [];
+      const rejectedReasons: RejectedReasons = {};
+      let rejected = 0;
+      for (const pair of pairs) {
+        const front = /[?]\s*$/.test(pair.question) ? pair.question : `${pair.question.replace(/[.:;!]+$/, '')}?`;
+        const candidate: GeneratedCandidate = { front, back: pair.answer, evidence: [pair.answer], kind: inferKindFromQuestion(pair.question), difficulty: null, topicId };
+        const validation = validateFlashcardCandidate(candidate, context.content);
+        if (!validation.valid) { incrementReason(rejectedReasons, validation.reason); rejected += 1; continue; }
+        valid.push(candidate);
+      }
+      const persistedResult = await this.persistCandidates(valid, context);
+      return { generated: pairs.length, accepted: valid.length, persisted: persistedResult.persisted, rejected, duplicates: persistedResult.duplicates, rejectedReasons };
+    }
     // Reentrega do mesmo chunk/conteúdo reutiliza a resposta já gravada: mesmos fronts => mesmo (topicId, frontHash).
     const contentHash = createHash('sha256').update(JSON.stringify([context.content, topicIds, this.models.primary])).digest('hex');
     const { value: response } = await this.memo({ stage: 'FLASHCARDS', unitKey: chunkId, contentHash, documentId: context.documentId ?? null }, async () => {
@@ -217,7 +235,7 @@ export class FlashcardGenerationService {
     return this.client.createStructuredChatCompletion<z.infer<typeof responseSchema>>({
       model, schemaName: 'flashcard_generation', schema: FLASHCARD_RESPONSE_SCHEMA,
       messages: [
-        { role: 'system', content: 'Analise exclusivamente o chunk e decida se ha conteudo autonomo com valor de estudo. Rejeite titulos, rotulos, metadados, instrucoes docentes, gabaritos sem explicacao, exercicios sem conceito explicito, listas, texto incompleto, exemplos sem regra e conteudo sem valor de revisao. Retorne apenas JSON com eligible, reason e no maximo cinco flashcards; se eligible=false, flashcards deve ser []. Cada flashcard deve conter exatamente front, back, evidence, kind, difficulty e topicId. A frente deve ser uma pergunta autonoma, clara e especifica de recuperacao ativa, indicando exatamente qual informacao o aluno deve recuperar. Teste uma unica ideia principal por card, sem pedir para explicar tudo ou listar assuntos de uma secao. Nunca use apenas titulos, rotulos ou comandos nominais como "Formula de...", "Enunciado de..." ou "Definicao de..."; transforme-os em perguntas como "Como se calcula..." ou "Qual relacao descreve...?". Evite perguntas vagas como "Qual e a formula?" e referencias dependentes do documento como "acima", "abaixo", "no texto", "no trecho", "na passagem", "na secao", "na figura", "isso", "o caso anterior", ou perguntas sobre itens "listados", "anunciados" ou "mencionados" em um trecho. A pergunta deve fazer sentido isoladamente, sem depender de figura, trecho, passagem, titulo de secao ou contexto omitido. Escolha o formato conforme o conhecimento: DEFINITION para o que e/caracteriza, FORMULA para como calcular ou qual expressao representa, RULE para quando aplicar ou qual condicao, EXCEPTION para quando nao se aplica, APPLICATION para efeito, uso ou situacao concreta. evidence deve ser um array com ao menos uma citacao literal do chunk; kind deve ser DEFINITION, FORMULA, RULE, EXCEPTION ou APPLICATION; difficulty deve ser EASY, MEDIUM, HARD ou null; topicId deve ser copiado exatamente de allowedTopicIds. Nao use conhecimento externo.' },
+        { role: 'system', content: 'Analise exclusivamente o chunk e decida se ha conteudo autonomo com valor de estudo. Rejeite titulos, rotulos, metadados, instrucoes docentes, gabaritos sem explicacao, exercicios sem conceito explicito, listas, texto incompleto, exemplos sem regra e conteudo sem valor de revisao. Retorne apenas JSON com eligible, reason e no maximo cinco flashcards; se eligible=false, flashcards deve ser []. Cada flashcard deve conter exatamente front, back, evidence, kind, difficulty e topicId. A frente deve ser uma pergunta autonoma, clara e especifica de recuperacao ativa, indicando exatamente qual informacao o aluno deve recuperar. Teste uma unica ideia principal por card, sem pedir para explicar tudo ou listar assuntos de uma secao. Nunca use apenas titulos, rotulos ou comandos nominais como "Formula de...", "Enunciado de..." ou "Definicao de..."; transforme-os em perguntas como "Como se calcula..." ou "Qual relacao descreve...?". Evite perguntas vagas como "Qual e a formula?" e referencias dependentes do documento como "acima", "abaixo", "no texto", "no trecho", "na passagem", "na secao", "na figura", "isso", "o caso anterior", ou perguntas sobre itens "listados", "anunciados" ou "mencionados" em um trecho. A pergunta deve fazer sentido isoladamente, sem depender de figura, trecho, passagem, titulo de secao ou contexto omitido. Escolha o formato conforme o conhecimento: DEFINITION para o que e/caracteriza, FORMULA para como calcular ou qual expressao representa, RULE para quando aplicar ou qual condicao, EXCEPTION para quando nao se aplica, APPLICATION para efeito, uso ou situacao concreta. evidence deve ser um array com ao menos uma citacao literal do chunk; kind deve ser DEFINITION, FORMULA, RULE, EXCEPTION ou APPLICATION; difficulty deve ser EASY, MEDIUM, HARD ou null; topicId deve ser copiado exatamente de allowedTopicIds. Se o chunk contiver pares explicitos de Pergunta/Resposta (ou P:/R:), eles sao conteudo elegivel com valor de estudo: transforme cada par em um flashcard, com a pergunta como frente e a resposta como verso, e use como evidence a resposta literal do chunk. Nao use conhecimento externo.' },
         { role: 'user', content: JSON.stringify({ chunkId: context.id, blockType: context.block?.type, allowedTopicIds: topicIds, content: context.content }) },
       ],
       validate: (value) => responseSchema.parse(value),
