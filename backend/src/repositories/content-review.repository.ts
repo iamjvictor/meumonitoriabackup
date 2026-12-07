@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import type { FlashcardReviewInput, ManualFlashcardInput, QuestionReviewInput } from '../models/content-review.model.js';
 import { prisma } from '../lib/prisma.js';
 import { env } from '../config/env.js';
-import { mapDocumentError } from '../modules/documents/document-error-message.js';
+import { mapDocumentError, mapDocumentWarning } from '../modules/documents/document-error-message.js';
 import { supabaseAdmin } from '../lib/supabase.js';
 import { computeFlashcardFrontHash } from '../services/flashcard-front-hash.js';
 
@@ -376,7 +376,7 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
     const failed = document.status === 'FAILED';
     const mapped = failed ? mapDocumentError(document.errorMessage) : null;
     // PARTIAL_SUCCESS/NEEDS_OCR também carregam texto técnico: nunca devolver o bruto ao front.
-    const friendlyNonFailed = !failed && document.errorMessage ? mapDocumentError(document.errorMessage).errorMessage : null;
+    const friendlyNonFailed = failed ? null : mapDocumentWarning(document.errorMessage);
     return {
       ...document,
       reprocessCount: document.reprocessCount,

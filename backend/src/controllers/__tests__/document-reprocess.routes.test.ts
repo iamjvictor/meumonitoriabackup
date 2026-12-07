@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { AppError } from '../../core/errors/app-error.js';
 import { createErrorHandler } from '../../core/errors/error-handler.js';
-import { mapDocumentError } from '../../modules/documents/document-error-message.js';
+import { mapDocumentError, mapDocumentWarning } from '../../modules/documents/document-error-message.js';
 
 // Run with: node --experimental-test-module-mocks --import tsx --import ./src/core/tasks/__tests__/test-env.ts --test <this file>
 const authUrl = new URL('../../middleware/auth.middleware.js', import.meta.url).href;
@@ -29,6 +29,16 @@ test('mensagens amigáveis: mapeiam códigos técnicos sem vazar detalhes intern
   assert.match(mapDocumentError('INPUT_TOO_LARGE').errorMessage, /grande demais/);
   assert.deepEqual(mapDocumentError('TypeError: x is undefined at /app/dist/worker.js:10'), { errorCode: 'PROCESSING_FAILED', errorMessage: 'Não foi possível processar o documento. Tente novamente.' });
   assert.deepEqual(mapDocumentError(null), { errorCode: 'PROCESSING_FAILED', errorMessage: 'Não foi possível processar o documento. Tente novamente.' });
+});
+
+test('avisos amigáveis de PARTIAL_SUCCESS não expõem tokens técnicos', () => {
+  const coverage = mapDocumentWarning('Operacoes pendentes: ; Avisos: QUESTIONS_TEXT_COVERAGE_UNVERIFIED');
+  assert.match(String(coverage), /Não foi possível confirmar que todas as questões/);
+  assert.doesNotMatch(String(coverage), /QUESTIONS_|Operacoes|Avisos/);
+  assert.equal(mapDocumentWarning('Avisos: QUESTIONS_TEXT_COVERAGE_UNVERIFIED, QUESTIONS_COVERAGE_REFERENCE_MISSING'), coverage, 'avisos equivalentes não repetem a frase');
+  assert.equal(mapDocumentWarning('Avisos: FLASHCARDS_EMPTY'), 'Não encontramos conteúdo para gerar flashcards neste arquivo.');
+  assert.match(String(mapDocumentWarning('Operacoes pendentes: GENERATE_FLASHCARDS; Avisos: ALGO_NOVO')), /processado parcialmente/);
+  assert.equal(mapDocumentWarning(null), null);
 });
 
 test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativo e listagem amigável (Postgres real)', { skip: !url || !canMock }, async () => {
@@ -125,12 +135,12 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
 
     // listagem: não-FAILED mantém errorMessage; FAILED com erro desconhecido recebe texto genérico
     const ready = await mkDoc('READY'); created.push(ready.id);
-    const partial = await mkDoc('PARTIAL_SUCCESS', 'Docling falhou em /app/dist/x.js: CLOUD_RUN_POLL_HTTP_403'); created.push(partial.id);
+    const partial = await mkDoc('PARTIAL_SUCCESS', 'Operacoes pendentes: ; Avisos: QUESTIONS_TEXT_COVERAGE_UNVERIFIED'); created.push(partial.id);
     const weird = await mkDoc('FAILED', 'TypeError: boom at /app/dist/x.js:1'); created.push(weird.id);
     const list = (await app.inject({ method: 'GET', url: `/api/v1/monitors/${monitor.id}/documents`, headers: as(teacher.userId) })).json().data as Array<Record<string, unknown>>;
     const byId = (docId: string) => list.find((d) => d.id === docId)!;
     assert.deepEqual({ code: byId(ready.id).errorCode, msg: byId(ready.id).errorMessage, count: byId(ready.id).reprocessCount }, { code: null, msg: null, count: 0 });
-    assert.equal(byId(partial.id).errorCode, null); assert.doesNotMatch(String(byId(partial.id).errorMessage), /Docling|CLOUD_RUN|dist/); assert.match(String(byId(partial.id).errorMessage), /indisponível/);
+    assert.equal(byId(partial.id).errorCode, null); assert.doesNotMatch(String(byId(partial.id).errorMessage), /QUESTIONS_|Operacoes|Avisos/); assert.match(String(byId(partial.id).errorMessage), /Não foi possível confirmar/);
     assert.equal(byId(weird.id).errorCode, 'PROCESSING_FAILED'); assert.equal(byId(weird.id).errorMessage, 'Não foi possível processar o documento. Tente novamente.');
     assert.equal(byId(failed.id).reprocessCount, 3); assert.equal(byId(failed.id).reprocessLimit, 3);
   } finally {

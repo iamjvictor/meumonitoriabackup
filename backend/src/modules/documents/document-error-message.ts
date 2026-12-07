@@ -21,3 +21,26 @@ export function mapDocumentError(rawMessage: string | null | undefined): { error
   if (code.startsWith('CLOUD_RUN_') || code.startsWith('JOB_') || code.startsWith('OUTPUT_') || code.startsWith('INPUT_')) return { errorCode: code, errorMessage: SERVICE };
   return { errorCode: code, errorMessage: GENERIC };
 }
+
+const WARNING_TEXT: Record<string, string> = {
+  QUESTIONS_TEXT_COVERAGE_UNVERIFIED: 'Não foi possível confirmar que todas as questões do arquivo foram identificadas. Revise os resultados antes de publicar.',
+  QUESTIONS_COVERAGE_REFERENCE_MISSING: 'Não foi possível confirmar que todas as questões do arquivo foram identificadas. Revise os resultados antes de publicar.',
+  FLASHCARDS_EMPTY: 'Não encontramos conteúdo para gerar flashcards neste arquivo.',
+};
+const PARTIAL_GENERIC = 'O documento foi processado parcialmente. Revise os resultados ou tente novamente.';
+
+/**
+ * Aviso amigável para PARTIAL_SUCCESS/NEEDS_OCR. O texto bruto vem de "Operacoes pendentes: A, B; Avisos: W1, W2" (tokens técnicos):
+ * nunca devolve esses tokens ao front.
+ */
+export function mapDocumentWarning(rawMessage: string | null | undefined): string | null {
+  const raw = (rawMessage ?? '').trim();
+  if (!raw) return null;
+  const sentences: string[] = [];
+  for (const token of raw.match(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/g) ?? []) {
+    const text = WARNING_TEXT[token];
+    if (text && !sentences.includes(text)) sentences.push(text);
+  }
+  if (sentences.length) return sentences.join(' ');
+  return PARTIAL_GENERIC;
+}
