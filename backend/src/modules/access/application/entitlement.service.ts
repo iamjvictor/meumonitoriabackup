@@ -1,7 +1,7 @@
 import type { RedisEntitlementCache } from '../infrastructure/redis-entitlement-cache.js';
 
 export type EntitlementRepositoryRow = {
-  monitorId: string; monitorName: string; monitorAvatarUrl: string | null; teacherId: string; teacherName: string; teacherAvatarUrl: string | null; teacherBannerUrl: string | null;
+  monitorId: string; monitorName: string; monitorAvatarUrl: string | null; teacherId: string; teacherName: string; teacherArea: string; teacherCustomArea: string | null; teacherAvatarUrl: string | null; teacherBannerUrl: string | null;
   subscriptionId: string; providerSubscriptionId: string | null;
   subscriptionStatus: string; itemStatus: string; purchasedAt: string;
   currentPeriodStart: string | null; currentPeriodEnd: string | null;

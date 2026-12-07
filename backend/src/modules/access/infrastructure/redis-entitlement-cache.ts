@@ -15,7 +15,7 @@ export class RedisEntitlementCache {
   ) {}
 
   key(studentId: string) {
-    return `entitlement:v1:${this.environment.toLowerCase()}:${studentId}`;
+    return `entitlement:v2:${this.environment.toLowerCase()}:${studentId}`;
   }
 
   async get<T>(studentId: string): Promise<T | null> {
