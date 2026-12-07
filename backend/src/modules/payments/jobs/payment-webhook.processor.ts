@@ -5,6 +5,7 @@ import { PaymentAccountRepository } from '../infrastructure/persistence/payment-
 import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
 import { PrismaPaymentWebhookRepository } from '../infrastructure/persistence/prisma-webhook.repository.js';
 import { SponsoredSeatEmailIntents } from '../infrastructure/persistence/sponsored-seat-email-intents.js';
+import { PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
 import { RedisEntitlementCache } from '../../access/infrastructure/redis-entitlement-cache.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
@@ -19,7 +20,7 @@ export function createPaymentWebhookProcessor(redis: Redis, repository = new Pri
     ? new SponsoredSeatEmailIntents(emailOutboxRepository, { from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL, environment: env.ASAAS_ENV.toUpperCase() })
     : undefined;
   const entitlementCache = new RedisEntitlementCache(redis, env.ASAAS_ENV);
-  const useCase = new ProcessPaymentWebhookUseCase(repository, new PaymentAccountRepository(), new PaymentEventRepository(sponsoredSeatEmailIntents), async (studentId, reason) => {
+  const useCase = new ProcessPaymentWebhookUseCase(repository, new PaymentAccountRepository(), new PaymentEventRepository(sponsoredSeatEmailIntents, new PurchaseEmailIntents({ outbox: emailOutboxRepository ?? undefined, from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL })), async (studentId, reason) => {
     await entitlementCache.invalidateOrThrow(studentId);
     console.log('Snapshot de acesso invalidado após webhook', { event: 'access.snapshot_invalidated', studentId, reason });
   });
