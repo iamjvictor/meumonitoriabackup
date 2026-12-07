@@ -5,6 +5,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
+import { databasePoolConfigSchema, buildDatabasePoolOptions } from '../../config/db-pool-config.js';
 import { scheduledRoutes, type ScheduledName, type ScheduledSummary } from './scheduled-routes.js';
 import { ScheduledLeaseStore } from './scheduled-lease.js';
 
@@ -96,7 +97,16 @@ export async function registerScheduledRoutes(app: FastifyInstance, source: Node
   }
   let pool = deps.pool;
   const store = new ScheduledLeaseStore(new Proxy({} as pg.Pool, {
-    get: (_target, key) => { pool ??= new pg.Pool({ connectionString: source.DATABASE_URL, max: 3 }); const value = (pool as unknown as Record<PropertyKey, unknown>)[key]; return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(pool) : value; },
+    get: (_target, key) => {
+      if (!pool) {
+        const databaseUrl = source.DATABASE_URL;
+        if (!databaseUrl) throw new Error('DATABASE_URL não está configurada.');
+        const poolConfig = databasePoolConfigSchema.parse(source);
+        pool = new pg.Pool(buildDatabasePoolOptions(databaseUrl, poolConfig, 3));
+      }
+      const value = (pool as unknown as Record<PropertyKey, unknown>)[key];
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(pool) : value;
+    },
   }));
   const factories = deps.factories ?? createScheduledJobFactories(store);
   const jobs = new Map<ScheduledName, Promise<Job>>();

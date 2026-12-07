@@ -6,6 +6,8 @@ import type { BaseCheckpointSaver } from '@langchain/langgraph';
 import { prisma } from '../../lib/prisma.js';
 import { supabaseAdmin } from '../../lib/supabase.js';
 import { aiModels } from '../../config/ai-models.config.js';
+import { env } from '../../config/env.js';
+import { buildDatabasePoolOptions } from '../../config/db-pool-config.js';
 import { OpenRouterClient, StructuredCompletionError, type ChatMessage } from '../client/openrouter.client.js';
 import { saveQuestion } from '../../repositories/question.repository.js';
 import { buildQuestionExtractionWindows, formatChunk, type QuestionSourceChunk } from './question-extraction-windows.js';
@@ -39,7 +41,7 @@ async function createDefaultQuestionGraphCheckpointBackend(): Promise<{ saver: B
         import('pg'),
         import('./question-graph/postgres-checkpoint.js'),
       ]);
-      const pool = new pg.Pool({ connectionString, max: 2 });
+      const pool = new pg.Pool(buildDatabasePoolOptions(connectionString, env, 2));
       const backend = new PostgresQuestionGraphCheckpointBackend(pool, {
         ...(process.env.QUESTION_GRAPH_CHECKPOINT_SCHEMA
           ? { schema: process.env.QUESTION_GRAPH_CHECKPOINT_SCHEMA }
