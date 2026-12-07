@@ -121,8 +121,8 @@ test('RETRY → nova tarefa email-<id>-1 agendada para nextAttemptAt; responde 2
   const row = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: { id } });
   assert.equal(row.status, 'RETRY');
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].opts.idempotencyKey, emailOutboxTaskKey(id, 1));
-  assert.ok(calls[1].opts.delaySeconds! >= 55 && calls[1].opts.delaySeconds! <= 61, `delay ${calls[1].opts.delaySeconds}`);
+  assert.equal(calls[1]!.opts.idempotencyKey, emailOutboxTaskKey(id, 1));
+  assert.ok(calls[1]!.opts.delaySeconds! >= 55 && calls[1]!.opts.delaySeconds! <= 61, `delay ${calls[1]!.opts.delaySeconds}`);
   // Entrega antecipada da nova tarefa (antes de nextAttemptAt) não envia nem quebra.
   assert.deepEqual(await handler({ outboxId: id }), { outcome: 'not_claimed' });
 });
