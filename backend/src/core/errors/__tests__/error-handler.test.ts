@@ -65,3 +65,22 @@ test('converte erro nativo de validação do Fastify sem expor detalhes', () => 
   assert.deepEqual(reply.payload, { error: { code: 'VALIDATION_ERROR', message: 'Dados de entrada inválidos.', details: null } });
   assert.equal(JSON.stringify(logs).includes('missingProperty'), false);
 });
+
+test('registra código e mensagem sanitizada do erro sem expor dados sensíveis', () => {
+  const logs: unknown[] = [];
+  const handler = createErrorHandler((entry) => logs.push(entry));
+  const reply = replySpy();
+  const error = Object.assign(new Error('Rejeitado: aluno@example.com CPF 123.456.789-01 token=secret-token'), {
+    code: 'FST_ERR_CTP_EMPTY_JSON_BODY',
+    statusCode: 400,
+  });
+
+  handler(error, { id: 'request-5', method: 'DELETE', url: '/chat/messages' }, reply);
+
+  assert.equal(reply.statusCode, 400);
+  assert.equal(JSON.stringify(logs).includes('FST_ERR_CTP_EMPTY_JSON_BODY'), true);
+  assert.equal(JSON.stringify(logs).includes('Rejeitado:'), true);
+  assert.equal(JSON.stringify(logs).includes('aluno@example.com'), false);
+  assert.equal(JSON.stringify(logs).includes('123.456.789-01'), false);
+  assert.equal(JSON.stringify(logs).includes('secret-token'), false);
+});

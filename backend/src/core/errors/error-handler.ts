@@ -1,4 +1,4 @@
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { AppError } from './app-error.js';
 import { logSafeError, type SafeErrorLogEntry } from './safe-error-logger.js';
@@ -8,6 +8,12 @@ type ErrorReply = { code(statusCode: number): ErrorReply; send(payload: unknown)
 
 function isFastifyValidationError(error: unknown): error is FastifyValidationError {
   return error instanceof Error && Array.isArray((error as FastifyValidationError).validation);
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 const legacyStatusByCode: Record<string, number> = {
@@ -31,6 +37,12 @@ export function createErrorHandler(write: (entry: SafeErrorLogEntry) => void = (
     if (error instanceof ZodError || isFastifyValidationError(error)) {
       return reply.code(422).send({
         error: { code: 'VALIDATION_ERROR', message: 'Dados de entrada inválidos.', details: null },
+      });
+    }
+
+    if (getErrorCode(error) === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
+      return reply.code(400).send({
+        error: { code: 'EMPTY_JSON_BODY', message: 'O corpo JSON está vazio. Remova o Content-Type ou envie um JSON válido.', details: null },
       });
     }
 
