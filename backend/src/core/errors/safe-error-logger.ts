@@ -49,7 +49,7 @@ export function logSafeError(
   const name = error instanceof Error ? error.name : errorField(error, 'name');
   const rawSafeMessage = error instanceof AppError
     ? error.publicMessage
-    : typeof rawCode === 'string' && rawCode.startsWith('FST_ERR_') && error instanceof Error
+    : rawCode === 'FST_ERR_CTP_EMPTY_JSON_BODY' && error instanceof Error
       ? error.message
       : undefined;
 

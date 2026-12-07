@@ -114,3 +114,20 @@ test('registra no log o status final convertido para erros legados', () => {
   assert.equal(reply.statusCode, 404);
   assert.equal(logs[0]?.statusCode, 404);
 });
+
+test('omite mensagens de parse JSON que podem conter trechos do corpo', () => {
+  const logs: SafeErrorLogEntry[] = [];
+  const handler = createErrorHandler((entry) => logs.push(entry));
+  const parserError = Object.assign(new Error('Unexpected token in JSON near Joao Silva'), {
+    name: 'FastifyError',
+    code: 'FST_ERR_CTP_INVALID_JSON_BODY',
+    statusCode: 400,
+  });
+
+  handler(parserError, { id: 'request-8', method: 'POST', url: '/messages' }, replySpy());
+
+  assert.equal(logs[0]?.code, 'FST_ERR_CTP_INVALID_JSON_BODY');
+  assert.equal(logs[0]?.name, 'FastifyError');
+  assert.equal('message' in (logs[0] ?? {}), false);
+  assert.equal(JSON.stringify(logs).includes('Joao Silva'), false);
+});
