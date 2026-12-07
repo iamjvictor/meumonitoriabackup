@@ -32,3 +32,9 @@ test('keeps existing lower caps for specialized pools while sharing timeouts', (
   assert.equal(options.idleTimeoutMillis, 10_000);
   assert.equal(options.connectionTimeoutMillis, 10_000);
 });
+
+test('respects DB_POOL_MAX=1 below both specialized pool caps', () => {
+  const config = databasePoolConfigSchema.parse({ DB_POOL_MAX: '1' });
+  assert.equal(buildDatabasePoolOptions('postgresql://localhost/test', config, 2).max, 1);
+  assert.equal(buildDatabasePoolOptions('postgresql://localhost/test', config, 3).max, 1);
+});
