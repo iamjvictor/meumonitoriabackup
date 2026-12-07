@@ -94,3 +94,40 @@ test('escapes dynamic names in every template', () => {
   }
   assert.match(renderPaymentRefundedEmail({ studentName: 'Ana', productName: 'Produto', refundedAmountCents: 100, accessEffect: 'KEPT' }).text, /permanece ativo/);
 });
+
+test('omits invalid access and invoice links without failing the email render', () => {
+  for (const invalidUrl of ['', 'javascript:alert(1)']) {
+    const purchase = renderPurchaseConfirmedEmail({
+      studentName: 'Ana', productName: 'Monitor', amountCents: 100, paymentMethod: 'PIX', accessUrl: invalidUrl,
+    });
+    assert.doesNotMatch(purchase.html, /<a\b/);
+    assert.match(purchase.html, /Acesse sua área no MeuMonitorIA/);
+    assert.match(purchase.text, /Acesse sua área no MeuMonitorIA/);
+
+    const overdue = renderPaymentOverdueEmail({
+      studentName: 'Ana', productName: 'Monitor', amountCents: 100,
+      dueAt: new Date('2026-12-10T12:00:00.000Z'), invoiceUrl: invalidUrl,
+    });
+    assert.doesNotMatch(overdue.html, /<a\b/);
+    assert.match(overdue.html, /Acesse sua área no MeuMonitorIA/);
+    assert.match(overdue.text, /Acesse sua área no MeuMonitorIA/);
+  }
+});
+
+test('normalizes and limits dynamic subjects', () => {
+  const noisyName = '  Plano\r\n  anual  ';
+  const renewed = renderSubscriptionRenewedEmail({
+    studentName: 'Ana', planName: noisyName, amountCents: 100,
+    nextDueAt: new Date('2027-12-10T12:00:00.000Z'),
+  });
+  assert.equal(renewed.subject, 'Assinatura renovada: Plano anual');
+
+  const longProductName = 'Produto '.repeat(40);
+  const purchase = renderPurchaseConfirmedEmail({
+    studentName: 'Ana', productName: longProductName, amountCents: 100,
+    paymentMethod: 'PIX', accessUrl: `${frontUrl}/dashboard`,
+  });
+  assert.equal(purchase.subject.length, 150);
+  assert.doesNotMatch(purchase.subject, /[\r\n]/);
+  assert.doesNotMatch(purchase.subject, /  /);
+});
