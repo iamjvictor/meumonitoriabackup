@@ -238,6 +238,11 @@ export function resolveDocumentStatus(
     : 'READY' as const;
 }
 
+/** Geração concluída sem nenhum cartão (nem duplicado de reprocesso): o documento não pode ficar READY em silêncio. */
+export function flashcardsEmptyWarning(result: { status: string; persisted?: number; duplicates?: number }): 'FLASHCARDS_EMPTY' | null {
+  return result.status === 'READY' && (result.persisted ?? 0) === 0 && (result.duplicates ?? 0) === 0 ? 'FLASHCARDS_EMPTY' : null;
+}
+
 export function shouldGenerateFlashcardsAfterEmbeddings(
   tag: 'KNOWLEDGE_BASE' | 'QUESTIONS' | 'FLASHCARDS',
   embeddingsSucceeded: boolean,
@@ -1247,6 +1252,8 @@ export class DocumentWorkerService {
               { documentTag: document.tag, concurrency: this.flashcardConcurrency, embeddingChunkCount: embeddingResult.chunkCount },
             );
             if (flashcardResult.status !== 'READY') nonBlockingFailures.push({ operation: 'GENERATE_FLASHCARD_CANDIDATES', error: new Error(flashcardResult.status) });
+            const emptyWarning = flashcardsEmptyWarning(flashcardResult);
+            if (emptyWarning) processingWarnings.push(emptyWarning);
           } else {
             await skipDocumentProcessingJob(document.id, 'GENERATE_FLASHCARD_CANDIDATES', {
               reason: 'embeddings_failed_this_execution',
