@@ -8,6 +8,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { corsAllowedHeaders, env, isCorsOriginAllowed } from './config/env.js';
+import { createCorsOptions } from './config/cors-options.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { protectedRoutes } from './routes/protected.routes.js';
 import { teacherRoutes } from './routes/teacher.routes.js';
@@ -80,18 +81,7 @@ app.addHook('onRequest', async (request) => {
 await app.register(helmet);
 await app.register(cookie);
 await app.register(multipart, { limits: { fileSize: 500 * 1024 * 1024, files: 1 } });
-await app.register(cors, {
-  origin: (origin, cb) => {
-    if (!origin) return cb(null, true);
-    if (isCorsOriginAllowed(origin)) {
-      return cb(null, true);
-    }
-    return cb(new Error('Not allowed by CORS'), false);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: corsAllowedHeaders,
-});
+await app.register(cors, createCorsOptions(isCorsOriginAllowed, corsAllowedHeaders));
 await app.register(rateLimit, { max: env.LOAD_TEST_RATE_LIMIT_MAX, timeWindow: '1 minute' });
 app.setErrorHandler(createErrorHandler());
 
