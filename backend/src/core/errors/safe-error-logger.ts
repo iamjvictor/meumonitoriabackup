@@ -6,25 +6,30 @@ export interface SafeErrorLogEntry {
   method: string;
   url: string;
   code: string;
-  message: string;
+  name: string;
+  message?: string;
   statusCode: number;
 }
 
-function errorField(error: unknown, field: 'code' | 'message' | 'statusCode'): unknown {
+type ErrorResponse = { code: string; message: string; statusCode: number };
+
+function errorField(error: unknown, field: 'code' | 'name'): unknown {
   if (!error || typeof error !== 'object') return undefined;
   return (error as Record<string, unknown>)[field];
 }
 
-function safeCode(error: unknown): string {
-  const raw = error instanceof AppError ? error.code : errorField(error, 'code');
-  return typeof raw === 'string' && raw.length > 0
-    ? raw.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 100) || 'INTERNAL_SERVER_ERROR'
-    : 'INTERNAL_SERVER_ERROR';
+function sanitizeCode(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0) return fallback;
+  return value.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 100) || fallback;
 }
 
-function safeMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : 'Unknown error';
-  return raw
+function sanitizeName(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return 'UnknownError';
+  return value.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80) || 'UnknownError';
+}
+
+function sanitizeMessage(value: string): string {
+  return value
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
     .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, '[redacted-document]')
@@ -34,26 +39,28 @@ function safeMessage(error: unknown): string {
     .slice(0, 300);
 }
 
-function safeStatusCode(error: unknown): number {
-  if (error instanceof AppError) return error.statusCode;
-  const statusCode = errorField(error, 'statusCode');
-  return typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599
-    ? statusCode
-    : 500;
-}
-
 export function logSafeError(
   write: (entry: SafeErrorLogEntry) => void,
   error: unknown,
   context: { requestId: string; method: string; url: string },
+  response: ErrorResponse,
 ) {
+  const rawCode = error instanceof AppError ? error.code : errorField(error, 'code');
+  const name = error instanceof Error ? error.name : errorField(error, 'name');
+  const rawSafeMessage = error instanceof AppError
+    ? error.publicMessage
+    : typeof rawCode === 'string' && rawCode.startsWith('FST_ERR_') && error instanceof Error
+      ? error.message
+      : undefined;
+
   write({
     event: 'http.error',
     requestId: context.requestId,
     method: context.method,
     url: context.url,
-    code: safeCode(error),
-    message: safeMessage(error),
-    statusCode: safeStatusCode(error),
+    code: sanitizeCode(rawCode, response.code),
+    name: sanitizeName(name),
+    ...(rawSafeMessage === undefined ? {} : { message: sanitizeMessage(rawSafeMessage) }),
+    statusCode: response.statusCode,
   });
 }

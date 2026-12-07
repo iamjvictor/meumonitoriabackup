@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fastify from 'fastify';
 import { createErrorHandler } from '../error-handler.js';
+import type { SafeErrorLogEntry } from '../safe-error-logger.js';
 
 test('DELETE messages with empty JSON never returns 500 and no content type remains 204', async (t) => {
   const app = Fastify();
   t.after(() => app.close());
-  const logs: Array<{ code: string; message: string }> = [];
+  const logs: SafeErrorLogEntry[] = [];
   app.setErrorHandler(createErrorHandler((entry) => logs.push(entry)));
 
   let handlerRuns = 0;

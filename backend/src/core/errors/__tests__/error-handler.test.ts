@@ -3,6 +3,7 @@ import test from 'node:test';
 import { z } from 'zod';
 import { AppError } from '../app-error.js';
 import { createErrorHandler } from '../error-handler.js';
+import type { SafeErrorLogEntry } from '../safe-error-logger.js';
 
 function replySpy() {
   return {
@@ -83,4 +84,33 @@ test('registra código e mensagem sanitizada do erro sem expor dados sensíveis'
   assert.equal(JSON.stringify(logs).includes('aluno@example.com'), false);
   assert.equal(JSON.stringify(logs).includes('123.456.789-01'), false);
   assert.equal(JSON.stringify(logs).includes('secret-token'), false);
+});
+
+test('não registra mensagem de erros de banco e usa o status HTTP final no log', () => {
+  const logs: SafeErrorLogEntry[] = [];
+  const handler = createErrorHandler((entry) => logs.push(entry));
+  const dbError = Object.assign(new Error('Unique constraint failed for Joao Silva'), {
+    name: 'PrismaClientKnownRequestError',
+    code: 'P2002',
+  });
+  const reply = replySpy();
+
+  handler(dbError, { id: 'request-6', method: 'POST', url: '/users' }, reply);
+
+  assert.equal(reply.statusCode, 500);
+  assert.equal(logs[0]?.code, 'P2002');
+  assert.equal(logs[0]?.name, 'PrismaClientKnownRequestError');
+  assert.equal('message' in (logs[0] ?? {}), false);
+  assert.equal(JSON.stringify(logs).includes('Joao Silva'), false);
+});
+
+test('registra no log o status final convertido para erros legados', () => {
+  const logs: SafeErrorLogEntry[] = [];
+  const handler = createErrorHandler((entry) => logs.push(entry));
+  const reply = replySpy();
+
+  handler(new Error('STUDENT_NOT_FOUND'), { id: 'request-7', method: 'GET', url: '/students/me' }, reply);
+
+  assert.equal(reply.statusCode, 404);
+  assert.equal(logs[0]?.statusCode, 404);
 });
