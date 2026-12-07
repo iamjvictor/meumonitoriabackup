@@ -79,5 +79,5 @@ test('falha ao invalidar impede marcar o evento como processado e permite retry'
 
   await assert.rejects(useCase.execute('event_PAYMENT_CONFIRMED'), /redis unavailable/);
 
-  assert.deepEqual(calls, ['claim', 'persist:payment', 'redis:del:entitlement:v1:sandbox:student_3', 'failed:Error']);
+  assert.deepEqual(calls, ['claim', 'persist:payment', `redis:del:${cache.key('student_3')}`, 'failed:Error']);
 });

@@ -13,5 +13,5 @@ test('invalidateOrThrow propaga falha do Redis para permitir retry do webhook', 
   const cache = new RedisEntitlementCache(redis, 'SANDBOX');
 
   await assert.rejects(cache.invalidateOrThrow('student_42'), (error) => error === redisError);
-  assert.deepEqual(calls, ['entitlement:v1:sandbox:student_42']);
+  assert.deepEqual(calls, [cache.key('student_42')]);
 });
