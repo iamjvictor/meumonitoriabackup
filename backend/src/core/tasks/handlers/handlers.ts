@@ -1,5 +1,6 @@
 import { FenceLostError } from '../domain-fence.js';
 import { PermanentTaskError, type TaskHandler } from '../task-queue.js';
+import { isPermanentDocumentError, isPermanentWeeklySimulationError, toPermanentTaskError } from '../permanent-errors.js';
 
 function requiredId(payload: unknown, field: string): string {
   const value = payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[field] : undefined;
@@ -27,9 +28,13 @@ export function createDocumentHandler(service: { process(id: string, context: Do
       context.signal?.throwIfAborted();
       return result;
     } catch (error) {
-      if (!service.handlesFinalFailure && !context.signal?.aborted && !(error instanceof FenceLostError) && isFinalAttempt) {
+      const aborted = context.signal?.aborted || error instanceof FenceLostError;
+      const permanent = !aborted && isPermanentDocumentError(error);
+      if (!service.handlesFinalFailure && !aborted && (isFinalAttempt || permanent)) {
         await recordFailure(error);
       }
+      // Erro permanente: o documento já está FAILED (worker ou recordFailure); 2xx para a fila parar de reentregar.
+      if (permanent) throw toPermanentTaskError(error);
       throw error;
     }
   };
@@ -40,5 +45,9 @@ export function createQuestionBankHandler(service: { process(id: string, attempt
 }
 
 export function createWeeklySimulationHandler(service: { process(id: string, signal?: AbortSignal, fenceToken?: string): Promise<unknown> }): TaskHandler<'monitor-weekly-simulations'> {
-  return async (payload, context) => { const id = requiredId(payload, 'simulationId'); context.signal?.throwIfAborted(); return service.process(id, context.signal, context.fenceToken); };
+  return async (payload, context) => { const id = requiredId(payload, 'simulationId'); context.signal?.throwIfAborted(); try { return await service.process(id, context.signal, context.fenceToken); } catch (error) {
+      // O worker já gravou FAILED; sem produto possível (sem questões aprovadas / simulado inexistente) repetir não muda nada.
+      if (!context.signal?.aborted && !(error instanceof FenceLostError) && isPermanentWeeklySimulationError(error)) throw toPermanentTaskError(error, 'weekly_simulation_permanent_failure');
+      throw error;
+    } };
 }

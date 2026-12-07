@@ -174,3 +174,15 @@ test('Postgres: iniciar/avançar etapa agenda a tarefa; stalled é emitido uma �
     await prisma.$disconnect();
   }
 });
+
+test('stage-check: job inexistente ou já finalizado responde sem erro (2xx, sem retry) e sem acionar o watchdog', async () => {
+  const { createDocumentStageCheckHandler } = await import('../../../worker/services/document-stage-check.service.js');
+  let checked = 0;
+  const watchdog = { checkJob: async () => { checked += 1; return 'not_overdue' as never; } };
+  const payload = { jobId: 'j', documentId: 'd', attempts: 1, stage: 'PARSE' };
+  for (const found of [null, { id: 'j', documentId: 'd', attempts: 1, status: 'COMPLETED', inputSnapshot: null }, { id: 'j', documentId: 'd', attempts: 1, status: 'FAILED', inputSnapshot: null }]) {
+    const out = await createDocumentStageCheckHandler({ findJob: async () => found as never, watchdog })(payload);
+    assert.equal(out.outcome, 'advanced');
+  }
+  assert.equal(checked, 0);
+});
