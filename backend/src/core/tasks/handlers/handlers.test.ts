@@ -41,3 +41,13 @@ test('weekly simulation without approved questions is permanent', async () => {
   await assert.rejects(createWeeklySimulationHandler({ process: async () => { throw new Error('NO_APPROVED_QUESTIONS'); } })({ simulationId: 's' }, { attempt: 1 }), PermanentTaskError);
   await assert.rejects(createWeeklySimulationHandler({ process: async () => { throw new Error('ECONNRESET'); } })({ simulationId: 's' }, { attempt: 1 }), (e) => !(e instanceof PermanentTaskError));
 });
+
+test('doc-chunker 401/403/404, hash mismatch e storage ausente seguem transitórios', async () => {
+  const { DocChunkerClientError } = await import('../../../worker/services/doc-chunker/doc-chunker.client.js');
+  const { isPermanentDocumentError } = await import('../permanent-errors.js');
+  for (const st of [401, 403, 404]) assert.equal(isPermanentDocumentError(new DocChunkerClientError('DOC_CHUNKER_HTTP_ERROR', 'x', st)), false);
+  for (const st of [400, 413, 415, 422]) assert.equal(isPermanentDocumentError(new DocChunkerClientError('DOC_CHUNKER_HTTP_ERROR', 'x', st)), true);
+  assert.equal(isPermanentDocumentError(Object.assign(new Error('INPUT_HASH_MISMATCH'), { code: 'INPUT_HASH_MISMATCH' })), false);
+  assert.equal(isPermanentDocumentError(new Error('Arquivo nao encontrado no storage.')), false);
+  assert.equal(isPermanentDocumentError(new Error('fetch failed: O PDF não possui páginas válidas')), false);
+});
