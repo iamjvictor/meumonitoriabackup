@@ -24,3 +24,20 @@ test('invalid payloads are permanent errors', async () => {
     await assert.rejects((handler as Function)({}, { attempt: 1 }), PermanentTaskError);
   }
 });
+
+test('permanent document errors become PermanentTaskError and are recorded once; transient errors stay retryable', async () => {
+  const { DocChunkerClientError } = await import('../../../worker/services/doc-chunker/doc-chunker.client.js');
+  const marked: unknown[] = [];
+  const mk = (err: Error) => createDocumentHandler({ process: async () => { throw err; } }, async (...a) => { marked.push(a); });
+  await assert.rejects(mk(new DocChunkerClientError('INVALID_PDF', 'O Doc-chunker recusou a solicitação.', 400))({ documentId: 'd' }, { attempt: 1, maxAttempts: 3 }), PermanentTaskError);
+  assert.equal(marked.length, 1);
+  await assert.rejects(mk(Object.assign(new Error('INVALID_PDF'), { code: 'INVALID_PDF' }))({ documentId: 'd' }, { attempt: 1, maxAttempts: 3 }), PermanentTaskError);
+  for (const err of [new DocChunkerClientError('DOC_CHUNKER_HTTP_ERROR', 'x', 503), new DocChunkerClientError('X', 'x', 429), new Error('connect ECONNREFUSED'), Object.assign(new Error('db'), { code: 'P1001' })]) {
+    await assert.rejects(mk(err)({ documentId: 'd' }, { attempt: 1, maxAttempts: 3 }), (e) => !(e instanceof PermanentTaskError));
+  }
+  assert.equal(marked.length, 2);
+});
+test('weekly simulation without approved questions is permanent', async () => {
+  await assert.rejects(createWeeklySimulationHandler({ process: async () => { throw new Error('NO_APPROVED_QUESTIONS'); } })({ simulationId: 's' }, { attempt: 1 }), PermanentTaskError);
+  await assert.rejects(createWeeklySimulationHandler({ process: async () => { throw new Error('ECONNRESET'); } })({ simulationId: 's' }, { attempt: 1 }), (e) => !(e instanceof PermanentTaskError));
+});
