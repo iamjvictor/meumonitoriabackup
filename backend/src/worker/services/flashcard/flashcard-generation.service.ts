@@ -9,10 +9,12 @@ import { createHash } from 'node:crypto';
 import { OpenRouterClient } from '../../client/openrouter.client.js';
 import { passthroughGenerationMemo, prismaGenerationMemo, type GenerationMemo } from '../../../repositories/document-generation-snapshot.repository.js';
 import { computeFlashcardFrontHash, isFlashcardEligible, validateFlashcardCandidate } from './flashcard-quality.service.js';
-import { extractQuestionAnswerPairs, inferKindFromQuestion } from './question-answer-pairs.js';
+import { inferKindFromQuestion, splitQuestionAnswerPairs } from './question-answer-pairs.js';
 import type { FlashcardCandidate, FlashcardDifficulty, FlashcardKind } from './flashcard.types.js';
 
 const MAX_CANDIDATES_PER_CHUNK = 5;
+/** Texto fora dos pares P/R acima disso (aprox. um parágrafo) também é enviado ao LLM. */
+const MIN_LEFTOVER_FOR_LLM = 80;
 
 const candidateSchema = z.object({
   front: z.string(),
@@ -148,7 +150,7 @@ export class FlashcardGenerationService {
 
     const topicIds = [...allowedTopicIds].sort();
     // Conteúdo já em formato Pergunta/Resposta com um único tópico: vira cartões direto (sem depender do LLM devolver lista vazia).
-    const pairs = topicIds.length === 1 ? extractQuestionAnswerPairs(context.content) : [];
+    const { pairs, leftover } = topicIds.length === 1 ? splitQuestionAnswerPairs(context.content) : { pairs: [], leftover: context.content };
     if (pairs.length > 0) {
       const topicId = topicIds[0]!;
       const valid: GeneratedCandidate[] = [];
@@ -162,8 +164,22 @@ export class FlashcardGenerationService {
         valid.push(candidate);
       }
       const persistedResult = await this.persistCandidates(valid, context);
-      return { generated: pairs.length, accepted: valid.length, persisted: persistedResult.persisted, rejected, duplicates: persistedResult.duplicates, rejectedReasons };
+      const direct = { generated: pairs.length, accepted: valid.length, persisted: persistedResult.persisted, rejected, duplicates: persistedResult.duplicates, rejectedReasons };
+      // Chunk misto: o texto fora dos pares (teoria) segue para o LLM; só os pares viram cartões diretos.
+      if (leftover.replace(/\s+/g, ' ').trim().length < MIN_LEFTOVER_FOR_LLM) return direct;
+      const rest = await this.generateWithLlm(chunkId, { ...context, content: leftover }, topicIds, allowedTopicIds);
+      const mergedReasons: RejectedReasons = { ...rejectedReasons };
+      for (const [reason, count] of Object.entries(rest.rejectedReasons ?? {})) mergedReasons[reason] = (mergedReasons[reason] ?? 0) + count;
+      return {
+        generated: direct.generated + rest.generated, accepted: direct.accepted + (rest.accepted ?? 0), persisted: direct.persisted + rest.persisted,
+        rejected: direct.rejected + rest.rejected, duplicates: direct.duplicates + (rest.duplicates ?? 0), rejectedReasons: mergedReasons,
+        ...(rest.ineligibleReason && direct.persisted === 0 ? { ineligibleReason: rest.ineligibleReason } : {}),
+      };
     }
+    return this.generateWithLlm(chunkId, context, topicIds, allowedTopicIds);
+  }
+
+  private async generateWithLlm(chunkId: string, context: GenerationChunk, topicIds: string[], allowedTopicIds: Set<string>): Promise<{ generated: number; accepted?: number; persisted: number; rejected: number; duplicates?: number; rejectedReasons?: RejectedReasons; ineligibleReason?: string }> {
     // Reentrega do mesmo chunk/conteúdo reutiliza a resposta já gravada: mesmos fronts => mesmo (topicId, frontHash).
     const contentHash = createHash('sha256').update(JSON.stringify([context.content, topicIds, this.models.primary])).digest('hex');
     const { value: response } = await this.memo({ stage: 'FLASHCARDS', unitKey: chunkId, contentHash, documentId: context.documentId ?? null }, async () => {

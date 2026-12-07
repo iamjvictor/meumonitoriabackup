@@ -5,22 +5,52 @@ export type QuestionAnswerPair = { question: string; answer: string };
 /**
  * Pares explícitos "Pergunta: … Resposta: …" (ou "P: … R: …") viram cartões diretamente: a pergunta é a frente e a resposta o verso.
  * O texto extraído do PDF pode vir em uma só linha, então o corte é pelos próprios rótulos.
+ * Rótulos: "Pergunta"/"Resposta" (qualquer caixa) ou "P"/"R" MAIÚSCULOS, sempre com ":" e no início do texto ou após espaço
+ * (evita "p. 45", "r. 3" de citações). A resposta termina no próximo rótulo, em quebra de parágrafo/linha ou num rótulo "Palavra:"
+ * (ex.: "Teoria:"), para não engolir o restante do chunk.
  */
-const PAIR = /(?:^|\s)(?:Pergunta|P)\s*[:.]\s*([\s\S]+?)\s+(?:Resposta|R)\s*[:.]\s*([\s\S]+?)(?=\s+(?:Pergunta|P)\s*[:.]\s|$)/giu;
+const QUESTION_LABEL = '(?:Pergunta|P)\\s*:';
+const ANSWER_LABEL = '(?:Resposta|R)\\s*:';
+const ANSWER_END = `(?=\\s+${QUESTION_LABEL}\\s|\\s*\\n|\\s+\\p{Lu}[\\p{L}]{2,24}:\\s|$)`;
+const PAIR_SOURCE = `(?:^|\\s)(?:Pergunta|P)\\s*:\\s*([^\\n]+?)\\s+(?:Resposta|R)\\s*:\\s*([^\\n]+?)${ANSWER_END}`;
 
-export function extractQuestionAnswerPairs(content: string): QuestionAnswerPair[] {
+function labelsAreValid(match: RegExpMatchArray) {
+  const text = match[0];
+  const q = /^\s*(\S+?)\s*:/u.exec(text)?.[1] ?? '';
+  const r = /\s(Resposta|R)\s*:/iu.exec(text)?.[1] ?? '';
+  const okQ = /^pergunta$/iu.test(q) || q === 'P';
+  const okR = /^resposta$/iu.test(r) || r === 'R';
+  return okQ && okR;
+}
+
+export function splitQuestionAnswerPairs(content: string): { pairs: QuestionAnswerPair[]; leftover: string } {
   const pairs: QuestionAnswerPair[] = [];
   const seen = new Set<string>();
-  for (const match of content.matchAll(PAIR)) {
+  let leftover = '';
+  let cursor = 0;
+  const shortOnly: number[] = [];
+  for (const match of content.matchAll(new RegExp(PAIR_SOURCE, 'gu'))) {
+    if (!labelsAreValid(match)) continue;
     const question = match[1]!.replace(/\s+/g, ' ').trim();
     const answer = match[2]!.replace(/\s+/g, ' ').trim();
     if (!question || !answer) continue;
+    leftover += `${content.slice(cursor, match.index)} `;
+    cursor = (match.index ?? 0) + match[0].length;
+    if (/^\s*P\s*:/u.test(match[0])) shortOnly.push(pairs.length);
     const key = `${question.toLowerCase()}\0${answer.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     pairs.push({ question, answer });
   }
-  return pairs;
+  leftover += content.slice(cursor);
+  // "P:/R:" de uma letra só vale com ao menos 2 pares ou pergunta terminada em "?" (evita falso positivo em prosa).
+  const confirmed = pairs.filter((pair, index) => !shortOnly.includes(index) || pairs.length >= 2 || /\?\s*$/.test(pair.question));
+  if (confirmed.length !== pairs.length) return { pairs: confirmed, leftover: content };
+  return { pairs, leftover: leftover.replace(/\s+/g, ' ').trim() };
+}
+
+export function extractQuestionAnswerPairs(content: string): QuestionAnswerPair[] {
+  return splitQuestionAnswerPairs(content).pairs;
 }
 
 export function inferKindFromQuestion(question: string): FlashcardKind {

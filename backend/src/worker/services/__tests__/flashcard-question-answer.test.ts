@@ -47,6 +47,29 @@ test('pergunta/resposta com um tópico vira 5 cartões PENDING_REVIEW sem chamar
   assert.deepEqual(persisted.map((card) => card.front).slice(0, 2), ['O que e clorofila?', 'Onde ocorre a respiracao celular?']);
 });
 
+test('citações de página e rótulos de uma letra em minúsculas não são pares (chunk teórico segue para o LLM)', async () => {
+  assert.equal(extractQuestionAnswerPairs('Conforme Silva (2010, p. 45), a regra vale. Ver r. 3 do manual.').length, 0);
+  assert.equal(extractQuestionAnswerPairs('Veja p. 12 para detalhes. R: não se aplica neste caso.').length, 0);
+  assert.equal(extractQuestionAnswerPairs('Resumo. P: um unico rotulo sem pergunta clara R: resposta solta sem interrogacao.').length, 0, 'um único par P/R sem "?" não basta');
+  assert.equal(extractQuestionAnswerPairs('P: O que e uma celula? R: A unidade basica da vida.').length, 1, 'um par P/R com "?" vale');
+  const theory = 'Conforme Silva (2010, p. 45), a fotossintese converte energia luminosa em energia quimica nas plantas. Ver r. 3 do manual.';
+  const { service, persisted, calls } = await build(theory, ['topic-1'], () => ({ eligible: true, reason: 'CONCEPTUAL_CONTENT', flashcards: [{ front: 'O que a fotossintese converte?', back: 'Energia luminosa em energia quimica.', evidence: ['a fotossintese converte energia luminosa em energia quimica nas plantas.'], kind: 'DEFINITION', difficulty: null, topicId: 'topic-1' }] }));
+  const result = await service.processDocument('doc-1', 1);
+  assert.equal(calls(), 1); assert.equal(result.persisted, 1); assert.equal(persisted.length, 1);
+});
+
+test('chunk misto: a resposta termina antes da teoria, que segue para o LLM', async () => {
+  const mixed = 'Pergunta: O que e mitose? Resposta: Divisao celular. Teoria: A meiose ocorre nas gametas e reduz o numero de cromossomos pela metade em quatro celulas filhas geneticamente distintas.';
+  const pairs = extractQuestionAnswerPairs(mixed);
+  assert.deepEqual(pairs, [{ question: 'O que e mitose?', answer: 'Divisao celular.' }]);
+  const { service, persisted, calls } = await build(mixed, ['topic-1'], () => ({ eligible: true, reason: 'CONCEPTUAL_CONTENT', flashcards: [{ front: 'O que ocorre na meiose?', back: 'Reducao do numero de cromossomos pela metade.', evidence: ['A meiose ocorre nas gametas e reduz o numero de cromossomos pela metade'], kind: 'DEFINITION', difficulty: null, topicId: 'topic-1' }] }));
+  const result = await service.processDocument('doc-1', 1);
+  assert.equal(calls(), 1, 'a teoria foi ao LLM');
+  assert.equal(result.persisted, 2);
+  assert.deepEqual(persisted.map((card) => card.front).sort(), ['O que e mitose?', 'O que ocorre na meiose?']);
+  assert.equal(persisted.find((card) => card.front === 'O que e mitose?')!.back, 'Divisao celular.', 'o verso não engole a teoria');
+});
+
 test('pares repetidos no mesmo arquivo não geram cartões duplicados', async () => {
   const doubled = `${QA_TEXT} Pergunta: O que e clorofila? Resposta: Pigmento verde que absorve luz na fotossintese. Pergunta: O que e   clorofila? Resposta: Pigmento verde que absorve luz na fotossintese.`;
   const { service, persisted } = await build(doubled, ['topic-1'], () => { throw new Error('sem LLM'); });
