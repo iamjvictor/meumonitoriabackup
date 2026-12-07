@@ -44,7 +44,7 @@ const envSchema = z.object({
   CLOUD_RUN_JOB_KEY_PREFIX: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}\/?$/).optional()),
   DOCUMENT_PARSER_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   // Limite de reprocessamentos MANUAIS por documento (botão "Tentar novamente"); 0 desliga o reprocesso manual.
-  DOCUMENT_REPROCESS_LIMIT: z.coerce.number().int().min(0).max(100).default(3),
+  DOCUMENT_REPROCESS_LIMIT: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.coerce.number().int().min(0).max(100).default(3)),
   DOCUMENT_TEXT_SOURCE: z.enum(['pdfjs', 'docling', 'auto']).default('pdfjs'),
   DOCUMENT_EXTRACTION_CONTENT_LOG_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   DOCUMENT_EXTRACTION_CONTENT_LOG_MAX_CHARS: z.coerce.number().int().positive().max(50_000).default(2_000),

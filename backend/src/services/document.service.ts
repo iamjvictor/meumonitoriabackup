@@ -3,6 +3,7 @@ import '../core/tasks/register-queues.js';
 import { getTaskQueue } from '../core/tasks/index.js';
 import { enqueueDocument } from '../core/tasks/producer.js';
 import { DocumentRepository } from '../repositories/document.repository.js';
+import { AppError } from '../core/errors/app-error.js';
 import { env } from '../config/env.js';
 import { ensureDocumentProcessingJobs, findDocumentProcessingStatus } from '../repositories/document-processing-job.repository.js';
 
@@ -53,7 +54,7 @@ export class DocumentService {
     } catch (error) {
       if (isProvenEnqueueFailure(error)) await this.repository.revertReprocessingClaim(claim.id);
       else console.warn('Falha ambígua ao enfileirar reprocesso; tentativa mantida e documento em QUEUED', { event: 'document.reprocess_enqueue_ambiguous', documentId: claim.id, errorType: error instanceof Error ? error.name : 'UnknownError' });
-      throw error;
+      throw new AppError({ code: 'REPROCESS_ENQUEUE_FAILED', statusCode: 503, publicMessage: 'Não foi possível iniciar o reprocessamento agora. Tente novamente em instantes.', cause: error });
     }
     return { kind: 'OK' as const, id: claim.id, processingVersion: claim.processingVersion, jobId, status: 'QUEUED' as const, reprocessCount: claim.reprocessCount, reprocessLimit: claim.reprocessLimit };
   }

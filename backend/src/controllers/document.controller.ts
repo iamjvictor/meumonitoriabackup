@@ -214,6 +214,8 @@ export class DocumentController {
     if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de usuário obrigatória.' });
     if (request.user.role !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem reprocessar documentos.' });
 
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuid.test(request.params.monitorId) || !uuid.test(request.params.documentId)) throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
     const result = await this.service.reprocess(
       request.user.id,
       request.params.monitorId,

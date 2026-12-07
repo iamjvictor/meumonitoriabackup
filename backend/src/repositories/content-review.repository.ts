@@ -376,7 +376,7 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
     const failed = document.status === 'FAILED';
     const mapped = failed ? mapDocumentError(document.errorMessage) : null;
     // PARTIAL_SUCCESS/NEEDS_OCR também carregam texto técnico: nunca devolver o bruto ao front.
-    const friendlyNonFailed = failed ? null : mapDocumentWarning(document.errorMessage);
+    const friendlyNonFailed = failed ? null : document.status === 'NEEDS_OCR' ? 'Este arquivo parece ser escaneado (imagem). Envie uma versão com texto selecionável ou aplique OCR antes de enviar.' : mapDocumentWarning(document.errorMessage);
     return {
       ...document,
       reprocessCount: document.reprocessCount,

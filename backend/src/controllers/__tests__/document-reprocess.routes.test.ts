@@ -23,6 +23,11 @@ test('mensagens amigáveis: mapeiam códigos técnicos sem vazar detalhes intern
   assert.equal(forbidden.errorCode, 'CLOUD_RUN_POLL_HTTP_403');
   assert.match(forbidden.errorMessage, /serviço de processamento está indisponível/);
   assert.doesNotMatch(forbidden.errorMessage, /CLOUD_RUN|403|Docling/);
+  // o worker grava o texto público em português, não o token
+  const publicText = mapDocumentError('O Doc-chunker recusou a solicitação.');
+  assert.equal(publicText.errorCode, 'DOC_CHUNKER_HTTP_ERROR'); assert.match(publicText.errorMessage, /indisponível/);
+  assert.equal(mapDocumentError('A correlação da resposta do Doc-chunker diverge da solicitação.').errorCode, 'DOC_CHUNKER_REQUEST_ID_MISMATCH');
+  assert.equal(mapDocumentError('DOC_CHUNKER_INVALID_JSON').errorCode, 'DOC_CHUNKER_INVALID_JSON');
   assert.equal(mapDocumentError('JOB_TIMEOUT').errorCode, 'JOB_TIMEOUT');
   assert.match(mapDocumentError('JOB_OUTPUT_TIMEOUT').errorMessage, /demorou/);
   assert.match(mapDocumentError('INVALID_PDF').errorMessage, /inválido/);
@@ -71,6 +76,7 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
     assert.equal((await post(failed.id, as(randomUUID(), 'student'))).statusCode, 403);
     const foreign = await post(failed.id, as(other.userId)); assert.equal(foreign.statusCode, 404); assert.equal(foreign.json().error.code, 'DOCUMENT_NOT_FOUND');
     assert.equal((await post(randomUUID(), as(teacher.userId))).statusCode, 404);
+    assert.equal((await post('nao-uuid', as(teacher.userId))).statusCode, 404); // id inválido: 404, não 500
     assert.equal(enqueued.length, 0); assert.equal(await countOf(failed.id), 0);
 
     // listagem antes: contagem, limite, código e mensagem amigável
@@ -120,13 +126,13 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
     // falha COMPROVADA (fila recusou: PERMISSION_DENIED) devolve a tentativa e o doc volta a FAILED
     const flaky = await mkDoc('FAILED', 'INVALID_PDF'); created.push(flaky.id);
     failEnqueue = Object.assign(new Error('7 PERMISSION_DENIED'), { code: 7 });
-    assert.equal((await post(flaky.id, as(teacher.userId))).statusCode, 500);
+    const refused = await post(flaky.id, as(teacher.userId)); assert.equal(refused.statusCode, 503); assert.equal(refused.json().error.code, 'REPROCESS_ENQUEUE_FAILED');
     const flakyRow = await prisma.monitorDocument.findUniqueOrThrow({ where: { id: flaky.id } });
     assert.equal(flakyRow.status, 'FAILED'); assert.equal(await countOf(flaky.id), 0);
 
     // falha AMBÍGUA (timeout: a tarefa pode ter sido criada) NÃO devolve a tentativa e mantém QUEUED (nenhum 2º processamento)
     failEnqueue = Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
-    assert.equal((await post(flaky.id, as(teacher.userId))).statusCode, 500);
+    assert.equal((await post(flaky.id, as(teacher.userId))).statusCode, 503);
     const ambiguous = await prisma.monitorDocument.findUniqueOrThrow({ where: { id: flaky.id } });
     assert.equal(ambiguous.status, 'QUEUED'); assert.equal(await countOf(flaky.id), 1);
     failEnqueue = null;
@@ -136,11 +142,13 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
     // listagem: não-FAILED mantém errorMessage; FAILED com erro desconhecido recebe texto genérico
     const ready = await mkDoc('READY'); created.push(ready.id);
     const partial = await mkDoc('PARTIAL_SUCCESS', 'Operacoes pendentes: ; Avisos: QUESTIONS_TEXT_COVERAGE_UNVERIFIED'); created.push(partial.id);
+    const ocr = await mkDoc('NEEDS_OCR'); created.push(ocr.id);
     const weird = await mkDoc('FAILED', 'TypeError: boom at /app/dist/x.js:1'); created.push(weird.id);
     const list = (await app.inject({ method: 'GET', url: `/api/v1/monitors/${monitor.id}/documents`, headers: as(teacher.userId) })).json().data as Array<Record<string, unknown>>;
     const byId = (docId: string) => list.find((d) => d.id === docId)!;
     assert.deepEqual({ code: byId(ready.id).errorCode, msg: byId(ready.id).errorMessage, count: byId(ready.id).reprocessCount }, { code: null, msg: null, count: 0 });
     assert.equal(byId(partial.id).errorCode, null); assert.doesNotMatch(String(byId(partial.id).errorMessage), /QUESTIONS_|Operacoes|Avisos/); assert.match(String(byId(partial.id).errorMessage), /Não foi possível confirmar/);
+    assert.match(String(byId(ocr.id).errorMessage), /escaneado/); assert.equal(byId(ocr.id).errorCode, null);
     assert.equal(byId(weird.id).errorCode, 'PROCESSING_FAILED'); assert.equal(byId(weird.id).errorMessage, 'Não foi possível processar o documento. Tente novamente.');
     assert.equal(byId(failed.id).reprocessCount, 3); assert.equal(byId(failed.id).reprocessLimit, 3);
   } finally {
@@ -152,4 +160,13 @@ test('reprocesso: contrato, autorização, limite atômico, 1 processamento ativ
     await prisma.teacher.deleteMany({ where: { id: { in: [teacher.id, other.id] } } });
     await prisma.$disconnect();
   }
+});
+
+test('DOCUMENT_REPROCESS_LIMIT vazio usa o padrão 3 (não 0)', async () => {
+  const saved = process.env.DOCUMENT_REPROCESS_LIMIT;
+  process.env.DOCUMENT_REPROCESS_LIMIT = '';
+  try {
+    const { env } = await import(`../../config/env.js?empty-limit=${Date.now()}`);
+    assert.equal(env.DOCUMENT_REPROCESS_LIMIT, 3);
+  } finally { if (saved === undefined) delete process.env.DOCUMENT_REPROCESS_LIMIT; else process.env.DOCUMENT_REPROCESS_LIMIT = saved; }
 });
