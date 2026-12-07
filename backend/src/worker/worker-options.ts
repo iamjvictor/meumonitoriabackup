@@ -4,7 +4,7 @@ export const DEFAULT_WORKER_STALLED_INTERVAL_MS = 10 * 60_000;
 
 export type QueueKind = 'documents' | 'weeklySimulation' | 'paymentWebhook' | 'questionBankMaterialization';
 
-export function createQueueWorkerOptions<T>(connection: T, concurrency: number, queueKind: QueueKind, prefix = 'bull') {
+export function createQueueWorkerOptions<T>(connection: T, concurrency: number, queueKind: QueueKind, prefix: string) {
   return {
     connection,
     prefix,

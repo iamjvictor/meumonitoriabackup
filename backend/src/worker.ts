@@ -48,7 +48,7 @@ if (!questionGenerationEnumState?.hasCorrection || !questionGenerationEnumState.
 }
 
 const redisConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
-const stopWorkerHeartbeat = workerHeartbeatRequired() ? startWorkerHeartbeat(redisConnection, undefined, env.ASAAS_ENV) : () => undefined;
+const stopWorkerHeartbeat = workerHeartbeatRequired() ? startWorkerHeartbeat(redisConnection, env.ASAAS_ENV) : () => undefined;
 const workerService = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: createPrismaDocumentEntityFence(prisma) });
 const chatImageCleanup = new ChatImageCleanupService();
 const cleanExpiredChatImages = () => {

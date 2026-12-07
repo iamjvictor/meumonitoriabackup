@@ -13,15 +13,15 @@ export function buildWorkerHeartbeatKey(environment: RedisEnvironment = 'product
   return environmentScopedRedisKey(WORKER_HEARTBEAT_KEY, environment);
 }
 
-export async function getWorkerHealth(redis: Pick<WorkerHealthClient, 'get'>, environment: RedisEnvironment = 'production') {
+export async function getWorkerHealth(redis: Pick<WorkerHealthClient, 'get'>, environment: RedisEnvironment) {
   const heartbeat = await redis.get(buildWorkerHeartbeatKey(environment));
   return { ready: Boolean(heartbeat) };
 }
 
 export function startWorkerHeartbeat(
   redis: WorkerHealthClient,
+  environment: RedisEnvironment,
   intervalMs = WORKER_HEARTBEAT_INTERVAL_MS,
-  environment: RedisEnvironment = 'production',
 ) {
   const publish = () => {
     void redis.set(
@@ -52,7 +52,7 @@ export function workerHeartbeatRequired(source: NodeJS.ProcessEnv = process.env)
 
 export type WorkerHealthResponse = { statusCode: number; body: { status: 'ok' | 'unavailable'; worker: 'ready' | 'not_ready' | 'on-demand' | 'health_check_failed' } };
 
-export async function resolveWorkerHealthResponse(redis: Pick<WorkerHealthClient, 'get'>, source: NodeJS.ProcessEnv = process.env, environment: RedisEnvironment = 'production'): Promise<WorkerHealthResponse> {
+export async function resolveWorkerHealthResponse(redis: Pick<WorkerHealthClient, 'get'>, environment: RedisEnvironment, source: NodeJS.ProcessEnv = process.env): Promise<WorkerHealthResponse> {
   if (!workerHeartbeatRequired(source)) return { statusCode: 200, body: { status: 'ok', worker: 'on-demand' } };
   try {
     return (await getWorkerHealth(redis, environment)).ready

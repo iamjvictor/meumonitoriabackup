@@ -14,7 +14,7 @@ export type RedisHistoryClient = {
 };
 
 export class RedisChatHistoryRepository implements ChatHistoryPort {
-  constructor(private readonly redis: RedisHistoryClient, private readonly environment: RedisEnvironment = 'production') {}
+  constructor(private readonly redis: RedisHistoryClient, private readonly environment: RedisEnvironment) {}
 
   async append(scope: ChatHistoryScope, message: ChatHistoryMessage): Promise<void> {
     const key = buildChatHistoryKey(scope, this.environment);

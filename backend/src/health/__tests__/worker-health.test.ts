@@ -22,7 +22,7 @@ test('publicação do heartbeat escreve na mesma chave isolada que a leitura do 
   const stop = startWorkerHeartbeat({
     async get(key) { keys.push(key); return null; },
     async set(key) { keys.push(key); return 'OK'; },
-  }, 60_000, 'sandbox');
+  }, 'sandbox', 60_000);
   stop();
 
   assert.deepEqual(keys, [buildWorkerHeartbeatKey('sandbox')]);
@@ -31,7 +31,7 @@ test('publicação do heartbeat escreve na mesma chave isolada que a leitura do 
 test('considera o worker saudável quando o heartbeat existe no Redis', async () => {
   const health = await getWorkerHealth({
     async get() { return 'worker-123'; },
-  });
+  }, 'production');
 
   assert.deepEqual(health, { ready: true });
 });
@@ -39,7 +39,7 @@ test('considera o worker saudável quando o heartbeat existe no Redis', async ()
 test('considera o worker indisponível quando o heartbeat não existe', async () => {
   const health = await getWorkerHealth({
     async get() { return null; },
-  });
+  }, 'production');
 
   assert.deepEqual(health, { ready: false });
 });

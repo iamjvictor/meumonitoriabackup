@@ -26,7 +26,7 @@ type StoredEvidence = {
 };
 
 export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
-  constructor(private readonly redis: RedisEvidenceClient, private readonly environment: RedisEnvironment = 'production') {}
+  constructor(private readonly redis: RedisEvidenceClient, private readonly environment: RedisEnvironment) {}
 
   getQuestion(input: QuestionEvidenceCacheInput) {
     return this.get('QUESTION', input.questionId, input);

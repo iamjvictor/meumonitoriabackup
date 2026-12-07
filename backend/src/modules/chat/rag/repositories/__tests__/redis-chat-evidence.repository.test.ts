@@ -44,7 +44,7 @@ function makeRedis() {
 
 test('usa chave de questão com escopo completo e TTL de cinco horas', async () => {
   const { redis, calls } = makeRedis();
-  const repository = new RedisChatEvidenceRepository(redis);
+  const repository = new RedisChatEvidenceRepository(redis, 'production');
 
   await repository.setQuestion({ ...scope, questionId: 'question-1' }, rag);
   const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' });
@@ -58,7 +58,7 @@ test('usa chave de questão com escopo completo e TTL de cinco horas', async () 
 
 test('usa chave separada para flashcard e não persiste a consulta do aluno', async () => {
   const { redis, calls } = makeRedis();
-  const repository = new RedisChatEvidenceRepository(redis);
+  const repository = new RedisChatEvidenceRepository(redis, 'production');
 
   await repository.setFlashcard({ ...scope, flashcardId: 'flashcard-1' }, rag);
   const setCall = calls.find((call) => call.method === 'set');
@@ -71,7 +71,7 @@ test('usa chave separada para flashcard e não persiste a consulta do aluno', as
 
 test('rejeita entrada cujo escopo gravado não corresponde ao solicitado', async () => {
   const { redis, values } = makeRedis();
-  const repository = new RedisChatEvidenceRepository(redis);
+  const repository = new RedisChatEvidenceRepository(redis, 'production');
   const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' });
   values.set(key, JSON.stringify({
     version: 1,

@@ -26,7 +26,7 @@ function harness() {
     document: async () => calls.push('document'), weeklySimulation: async () => calls.push('weekly'),
     paymentWebhook: async () => calls.push('payment'), questionBank: async () => calls.push('questionBank'),
   };
-  return { created, connections, extraClosed, calls, deps: { Worker, handlers, connectionFor: (q: string) => { connections.push(q); return { conn: q }; }, closeExtra: async (q: string) => { extraClosed.push(q); } } };
+  return { created, connections, extraClosed, calls, deps: { Worker, handlers, connectionFor: (q: string) => { connections.push(q); return { conn: q }; }, closeExtra: async (q: string) => { extraClosed.push(q); }, environment: 'production' as const } };
 }
 
 test('todas em cloudtasks: nenhum Worker, nenhuma conexão de fila, nenhum listener', async () => {
@@ -88,6 +88,7 @@ test('close continua nas demais filas quando um Worker ou closeExtra falha', asy
   } as unknown as WorkerConstructor;
   const consumers = await startQueueConsumers({
     Worker, env: {}, connectionFor: () => ({}),
+    environment: 'production',
     handlers: { document: async () => 0, weeklySimulation: async () => 0, paymentWebhook: async () => 0, questionBank: async () => 0 },
     closeExtra: async (q) => { if (q === 'payments-webhooks') throw new Error('extra falhou'); extra.push(q); },
   });

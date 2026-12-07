@@ -76,14 +76,14 @@ export async function startQueueConsumers(deps: {
   /** Fecha recursos próprios da fila (ex.: Queue de produção), só para filas iniciadas. */
   closeExtra?: (queue: QueueName) => Promise<void>;
   env?: NodeJS.ProcessEnv;
-  environment?: RedisEnvironment;
+  environment: RedisEnvironment;
 }) {
   const env = deps.env ?? process.env;
   const started: Array<{ queue: QueueName; worker: ConsumerWorker }> = [];
   for (const spec of SPECS) {
     if (resolveTaskQueueDriver(spec.queue, env) !== 'bullmq') continue;
     const connection = await deps.connectionFor(spec.queue);
-    const worker = new deps.Worker(spec.queue, (job) => spec.process(deps.handlers, job), createQueueWorkerOptions(connection, spec.concurrency, spec.kind, bullMqPrefix(deps.environment ?? 'production')));
+    const worker = new deps.Worker(spec.queue, (job) => spec.process(deps.handlers, job), createQueueWorkerOptions(connection, spec.concurrency, spec.kind, bullMqPrefix(deps.environment)));
     spec.listen(worker);
     started.push({ queue: spec.queue, worker });
   }

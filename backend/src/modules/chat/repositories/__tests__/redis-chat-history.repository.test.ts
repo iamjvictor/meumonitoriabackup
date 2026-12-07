@@ -22,7 +22,7 @@ const scope = { studentId: 'student-1', monitorId: 'monitor-1', subjectId: 'subj
 
 test('salva mensagem, limita histórico e renova TTL de cinco horas', async () => {
   const { redis, calls } = makeRedis();
-  const repository = new RedisChatHistoryRepository(redis);
+  const repository = new RedisChatHistoryRepository(redis, 'production');
 
   await repository.append(scope, {
     id: 'message-1', role: 'student', content: 'Olá', createdAt: '2026-09-07T12:00:00.000Z',
@@ -36,7 +36,7 @@ test('salva mensagem, limita histórico e renova TTL de cinco horas', async () =
 
 test('lista mensagens em ordem e remove somente o escopo informado', async () => {
   const { redis, calls } = makeRedis();
-  const repository = new RedisChatHistoryRepository(redis);
+  const repository = new RedisChatHistoryRepository(redis, 'production');
 
   const messages = await repository.list(scope);
   await repository.clear(scope);

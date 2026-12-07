@@ -13,3 +13,8 @@ test('BullMQ keeps the production prefix and isolates sandbox queues', () => {
   assert.equal(bullMqPrefix('production'), 'bull');
   assert.equal(bullMqPrefix('sandbox'), 'sandbox:bull');
 });
+
+test('missing environment fails closed instead of sharing a Redis namespace', () => {
+  assert.throws(() => environmentScopedRedisKey('chat:history:v1:conversation', undefined as never), /must be explicitly set/);
+  assert.throws(() => bullMqPrefix(undefined as never), /must be explicitly set/);
+});
