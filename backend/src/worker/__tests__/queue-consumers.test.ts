@@ -48,6 +48,16 @@ test('todas em bullmq (inclusive padrão sem variável): 4 Workers com listeners
   }
 });
 
+test('workers usam prefixo BullMQ compatível com o ambiente', async () => {
+  for (const [environment, expectedPrefix] of [['production', 'bull'], ['sandbox', 'sandbox:bull']] as const) {
+    const h = harness();
+    const consumers = await startQueueConsumers({ ...h.deps, environment, env: envFor(Object.fromEntries(ALL.map((q) => [q, 'bullmq']))) } as never);
+    assert.ok(h.created.every((worker) => worker.options.prefix === expectedPrefix));
+    await consumers.close();
+    assert.ok(h.created.every((worker) => worker.closed));
+  }
+});
+
 test('misto: só as filas em bullmq têm Worker e conexão; o processor delega ao handler certo', async () => {
   const h = harness();
   const consumers = await startQueueConsumers({ ...h.deps, env: envFor({ 'monitor-documents': 'cloudtasks', 'monitor-weekly-simulations': 'bullmq', 'payments-webhooks': 'cloudtasks', 'monitor-question-bank-materialization': 'bullmq' }) } as never);

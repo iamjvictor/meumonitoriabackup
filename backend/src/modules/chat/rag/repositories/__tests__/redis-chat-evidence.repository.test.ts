@@ -87,3 +87,22 @@ test('rejeita entrada cujo escopo gravado não corresponde ao solicitado', async
 
   assert.equal(result, null);
 });
+
+test('não lê evidência de outro ambiente e mantém a chave histórica em produção', async () => {
+  const { redis, values } = makeRedis();
+  const production = new RedisChatEvidenceRepository(redis, 'production');
+  const sandbox = new RedisChatEvidenceRepository(redis, 'sandbox');
+  const input = { ...scope, questionId: 'question-isolated' };
+
+  await production.setQuestion(input, rag);
+  assert.notEqual(
+    buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: input.questionId }, 'production'),
+    buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: input.questionId }, 'sandbox'),
+  );
+  assert.equal(await sandbox.getQuestion(input), null);
+  assert.deepEqual(await production.getQuestion(input), { ...rag, retrievalQuery: '' });
+  await sandbox.setQuestion(input, { ...rag, context: 'sandbox evidence' });
+  assert.deepEqual((await sandbox.getQuestion(input))?.context, 'sandbox evidence');
+  assert.deepEqual((await production.getQuestion(input))?.context, rag.context);
+  assert.ok(values.has(buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: input.questionId }, 'production')));
+});

@@ -1,6 +1,7 @@
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { env } from '../../../config/env.js';
+import { bullMqPrefix } from '../../../core/redis-environment.js';
 import { getTaskQueue, registerBullMqQueue } from '../../../core/tasks/index.js';
 
 export const PAYMENT_WEBHOOK_QUEUE_NAME = 'payments-webhooks';
@@ -23,7 +24,7 @@ export function getPaymentWebhookQueueConnection() {
 }
 
 function getPaymentWebhookQueue() {
-  queue ??= new Queue<PaymentWebhookJob>(PAYMENT_WEBHOOK_QUEUE_NAME, { connection: getPaymentWebhookQueueConnection(), defaultJobOptions: PAYMENT_WEBHOOK_JOB_OPTIONS });
+  queue ??= new Queue<PaymentWebhookJob>(PAYMENT_WEBHOOK_QUEUE_NAME, { connection: getPaymentWebhookQueueConnection(), prefix: bullMqPrefix(env.ASAAS_ENV), defaultJobOptions: PAYMENT_WEBHOOK_JOB_OPTIONS });
   return queue;
 }
 

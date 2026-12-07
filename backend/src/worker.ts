@@ -48,7 +48,7 @@ if (!questionGenerationEnumState?.hasCorrection || !questionGenerationEnumState.
 }
 
 const redisConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
-const stopWorkerHeartbeat = workerHeartbeatRequired() ? startWorkerHeartbeat(redisConnection) : () => undefined;
+const stopWorkerHeartbeat = workerHeartbeatRequired() ? startWorkerHeartbeat(redisConnection, undefined, env.ASAAS_ENV) : () => undefined;
 const workerService = new DocumentWorkerService(undefined, undefined, undefined, undefined, undefined, undefined, { entityFence: createPrismaDocumentEntityFence(prisma) });
 const chatImageCleanup = new ChatImageCleanupService();
 const cleanExpiredChatImages = () => {
@@ -143,6 +143,7 @@ const queueConsumers = await startQueueConsumers({
     if (queue === 'monitor-question-bank-materialization') return (await import('./queues/question-bank-materialization.queue.js')).questionBankMaterializationQueueConnection;
     return redisConnection;
   },
+  environment: env.ASAAS_ENV,
   closeExtra: async (queue) => {
     if (queue === 'monitor-question-bank-materialization') await (await import('./queues/question-bank-materialization.queue.js')).closeQuestionBankMaterializationQueue();
     if (queue === 'payments-webhooks') await closePaymentWebhookQueue();
