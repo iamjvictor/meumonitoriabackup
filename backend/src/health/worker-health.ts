@@ -9,7 +9,7 @@ export type WorkerHealthClient = {
   set(key: string, value: string, mode: 'EX', ttl: number): Promise<unknown>;
 };
 
-export function buildWorkerHeartbeatKey(environment: RedisEnvironment = 'production') {
+export function buildWorkerHeartbeatKey(environment: RedisEnvironment) {
   return environmentScopedRedisKey(WORKER_HEARTBEAT_KEY, environment);
 }
 

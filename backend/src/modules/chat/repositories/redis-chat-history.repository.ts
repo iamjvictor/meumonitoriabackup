@@ -33,6 +33,6 @@ export class RedisChatHistoryRepository implements ChatHistoryPort {
   }
 }
 
-export function buildChatHistoryKey(scope: ChatHistoryScope, environment: RedisEnvironment = 'production') {
+export function buildChatHistoryKey(scope: ChatHistoryScope, environment: RedisEnvironment) {
   return environmentScopedRedisKey(`chat:history:v1:${scope.studentId}:${scope.monitorId}:${scope.subjectId}`, environment);
 }

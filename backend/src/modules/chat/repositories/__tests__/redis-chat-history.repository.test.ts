@@ -75,3 +75,7 @@ test('isola o histórico sandbox e mantém a leitura e exclusão da chave legada
   await production.clear(scope);
   assert.equal(values.has(legacyKey), false);
 });
+
+test('exige ambiente explícito ao montar chave de histórico', () => {
+  assert.throws(() => buildChatHistoryKey(scope, undefined as never), /environment must be explicitly set/);
+});

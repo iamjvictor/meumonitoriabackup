@@ -17,6 +17,10 @@ test('mantém o heartbeat legado de produção e separa o sandbox', async () => 
   assert.deepEqual(keys, [buildWorkerHeartbeatKey('production'), buildWorkerHeartbeatKey('sandbox')]);
 });
 
+test('exige ambiente explícito ao montar chave do heartbeat', () => {
+  assert.throws(() => buildWorkerHeartbeatKey(undefined as never), /environment must be explicitly set/);
+});
+
 test('publicação do heartbeat escreve na mesma chave isolada que a leitura do sandbox', () => {
   const keys: string[] = [];
   const stop = startWorkerHeartbeat({

@@ -99,7 +99,7 @@ export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
 export function buildChatEvidenceKey(
   kind: EvidenceKind,
   input: { teacherId: string; monitorId: string; subjectId: string; evidenceId: string },
-  environment: RedisEnvironment = 'production',
+  environment: RedisEnvironment,
 ) {
   return environmentScopedRedisKey(`chat:rag:evidence:v1:${kind}:${input.teacherId}:${input.monitorId}:${input.subjectId}:${input.evidenceId}`, environment);
 }

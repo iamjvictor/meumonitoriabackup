@@ -47,7 +47,7 @@ test('usa chave de questão com escopo completo e TTL de cinco horas', async () 
   const repository = new RedisChatEvidenceRepository(redis, 'production');
 
   await repository.setQuestion({ ...scope, questionId: 'question-1' }, rag);
-  const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' });
+  const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' }, 'production');
   const setCall = calls.find((call) => call.method === 'set');
 
   assert.equal(key, 'chat:rag:evidence:v1:QUESTION:teacher-1:monitor-1:subject-1:question-1');
@@ -72,7 +72,7 @@ test('usa chave separada para flashcard e não persiste a consulta do aluno', as
 test('rejeita entrada cujo escopo gravado não corresponde ao solicitado', async () => {
   const { redis, values } = makeRedis();
   const repository = new RedisChatEvidenceRepository(redis, 'production');
-  const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' });
+  const key = buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' }, 'production');
   values.set(key, JSON.stringify({
     version: 1,
     kind: 'QUESTION',
@@ -105,4 +105,11 @@ test('não lê evidência de outro ambiente e mantém a chave histórica em prod
   assert.deepEqual((await sandbox.getQuestion(input))?.context, 'sandbox evidence');
   assert.deepEqual((await production.getQuestion(input))?.context, rag.context);
   assert.ok(values.has(buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: input.questionId }, 'production')));
+});
+
+test('exige ambiente explícito ao montar chave de evidência', () => {
+  assert.throws(
+    () => buildChatEvidenceKey('QUESTION', { ...scope, evidenceId: 'question-1' }, undefined as never),
+    /environment must be explicitly set/,
+  );
 });
