@@ -49,18 +49,24 @@ export function renderPurchaseConfirmedEmail(data: PurchaseConfirmedEmailData): 
   const amount = formatBrl(data.amountCents);
   const paymentMethod = formatPaymentMethod(data.paymentMethod);
   const accessUrl = safeAbsoluteUrl(data.accessUrl);
-  const subject = `Compra confirmada: ${data.productName}`;
+  const subject = formatSubject('Compra confirmada', data.productName);
+  const accessHtml = accessUrl
+    ? `<p><a href="${escapeHtml(accessUrl)}">Acessar</a></p>`
+    : '<p>Acesse sua área no MeuMonitorIA para visualizar seu produto.</p>';
+  const accessText = accessUrl
+    ? `Acesse: ${accessUrl}`
+    : 'Acesse sua área no MeuMonitorIA para visualizar seu produto.';
   return {
     subject,
-    html: `<main><h1>Compra confirmada</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor: ${amount}</p><p>Forma de pagamento: ${escapeHtml(paymentMethod)}</p><p><a href="${escapeHtml(accessUrl)}">Acessar</a></p></main>`,
-    text: `Olá, ${data.studentName}. Sua compra de ${data.productName} foi confirmada. Valor: ${amount}. Forma de pagamento: ${paymentMethod}. Acesse: ${accessUrl}`,
+    html: `<main><h1>Compra confirmada</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor: ${amount}</p><p>Forma de pagamento: ${escapeHtml(paymentMethod)}</p>${accessHtml}</main>`,
+    text: `Olá, ${data.studentName}. Sua compra de ${data.productName} foi confirmada. Valor: ${amount}. Forma de pagamento: ${paymentMethod}. ${accessText}`,
   };
 }
 
 export function renderTeacherNewSaleEmail(data: TeacherNewSaleEmailData): PurchaseEmailContent {
   const grossAmount = formatBrl(data.grossAmountCents);
   const teacherNetAmount = formatBrl(data.teacherNetAmountCents);
-  const subject = `Nova venda: ${data.productName}`;
+  const subject = formatSubject('Nova venda', data.productName);
   return {
     subject,
     html: `<main><h1>Nova venda</h1><p>Olá, ${escapeHtml(data.teacherName)}.</p><p>Aluno: ${escapeHtml(data.studentName)}</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor bruto: ${grossAmount}</p><p>Valor líquido: ${teacherNetAmount}</p></main>`,
@@ -72,18 +78,24 @@ export function renderPaymentOverdueEmail(data: PaymentOverdueEmailData): Purcha
   const amount = formatBrl(data.amountCents);
   const dueAt = formatDate(data.dueAt);
   const invoiceUrl = safeAbsoluteUrl(data.invoiceUrl);
-  const subject = `Pagamento pendente: ${data.productName}`;
+  const subject = formatSubject('Pagamento pendente', data.productName);
+  const paymentHtml = invoiceUrl
+    ? `<p><a href="${escapeHtml(invoiceUrl)}">Pagar agora</a></p>`
+    : '<p>Acesse sua área no MeuMonitorIA para regularizar o pagamento.</p>';
+  const paymentText = invoiceUrl
+    ? `Pague: ${invoiceUrl}`
+    : 'Acesse sua área no MeuMonitorIA para regularizar o pagamento.';
   return {
     subject,
-    html: `<main><h1>Pagamento pendente</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor: ${amount}</p><p>Vencimento: ${dueAt}</p><p><a href="${escapeHtml(invoiceUrl)}">Pagar agora</a></p></main>`,
-    text: `Olá, ${data.studentName}. O pagamento de ${data.productName} está pendente. Valor: ${amount}. Vencimento: ${dueAt}. Pague: ${invoiceUrl}`,
+    html: `<main><h1>Pagamento pendente</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor: ${amount}</p><p>Vencimento: ${dueAt}</p>${paymentHtml}</main>`,
+    text: `Olá, ${data.studentName}. O pagamento de ${data.productName} está pendente. Valor: ${amount}. Vencimento: ${dueAt}. ${paymentText}`,
   };
 }
 
 export function renderSubscriptionRenewedEmail(data: SubscriptionRenewedEmailData): PurchaseEmailContent {
   const amount = formatBrl(data.amountCents);
   const nextDueAt = formatDate(data.nextDueAt);
-  const subject = `Assinatura renovada: ${data.planName}`;
+  const subject = formatSubject('Assinatura renovada', data.planName);
   return {
     subject,
     html: `<main><h1>Assinatura renovada</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Plano: ${escapeHtml(data.planName)}</p><p>Valor: ${amount}</p><p>Próximo vencimento: ${nextDueAt}</p></main>`,
@@ -93,7 +105,7 @@ export function renderSubscriptionRenewedEmail(data: SubscriptionRenewedEmailDat
 
 export function renderSubscriptionCanceledEmail(data: SubscriptionCanceledEmailData): PurchaseEmailContent {
   const accessUntil = formatDate(data.accessUntil);
-  const subject = `Assinatura cancelada: ${data.planName}`;
+  const subject = formatSubject('Assinatura cancelada', data.planName);
   return {
     subject,
     html: `<main><h1>Assinatura cancelada</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Plano: ${escapeHtml(data.planName)}</p><p>Seu acesso permanece disponível até ${accessUntil}.</p></main>`,
@@ -106,7 +118,7 @@ export function renderPaymentRefundedEmail(data: PaymentRefundedEmailData): Purc
   const accessEffect = data.accessEffect === 'REVOKED'
     ? 'Seu acesso ao produto foi encerrado.'
     : 'Seu acesso ao produto permanece ativo.';
-  const subject = `Estorno realizado: ${data.productName}`;
+  const subject = formatSubject('Estorno realizado', data.productName);
   return {
     subject,
     html: `<main><h1>Estorno realizado</h1><p>Olá, ${escapeHtml(data.studentName)}.</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor estornado: ${refundedAmount}</p><p>${escapeHtml(accessEffect)}</p></main>`,
@@ -116,6 +128,10 @@ export function renderPaymentRefundedEmail(data: PaymentRefundedEmailData): Purc
 
 function formatBrl(amountCents: number): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(amountCents / 100);
+}
+
+function formatSubject(prefix: string, name: string): string {
+  return `${prefix}: ${name.replace(/\s+/g, ' ').trim()}`.slice(0, 150);
 }
 
 function formatDate(date: Date): string {
@@ -132,10 +148,14 @@ function formatPaymentMethod(billingType: string): string {
   return labels[billingType] ?? 'Não informada';
 }
 
-function safeAbsoluteUrl(value: string): string {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError('Email link must use HTTP or HTTPS');
-  return url.toString();
+function safeAbsoluteUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 function escapeHtml(value: string): string {
