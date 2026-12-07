@@ -29,7 +29,7 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
       where: buildPaymentEntitlementSubscriptionWhere(studentId),
       orderBy: { createdAt: 'desc' },
       include: {
-        items: { include: { monitor: { include: { teacher: { select: { id: true, fullName: true, avatarUrl: true, bannerUrl: true } }, subjects: { include: { topics: { select: { id: true, name: true, subtopics: { select: { id: true, name: true }, orderBy: { position: 'asc' } } }, orderBy: { position: 'asc' } } }, orderBy: { position: 'asc' } } } } } },
+        items: { include: { monitor: { include: { teacher: { select: { id: true, fullName: true, area: true, customArea: true, avatarUrl: true, bannerUrl: true } }, subjects: { include: { topics: { select: { id: true, name: true, subtopics: { select: { id: true, name: true }, orderBy: { position: 'asc' } } }, orderBy: { position: 'asc' } } }, orderBy: { position: 'asc' } } } } } },
       },
     });
     const monitorIds = [...new Set(subscriptions.flatMap((subscription) => subscription.items.map((item) => item.monitorId)))];
@@ -47,7 +47,7 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
     });
     const countsByMonitor = new Map(counts.map((count) => [count.id, count._count]));
     const paymentRows = subscriptions.flatMap((subscription) => subscription.items.map((item) => ({
-      monitorId: item.monitor.id, monitorName: item.monitor.name, monitorAvatarUrl: item.monitor.avatarUrl, teacherId: item.monitor.teacher.id, teacherName: item.monitor.teacher.fullName, teacherAvatarUrl: item.monitor.teacher.avatarUrl, teacherBannerUrl: item.monitor.teacher.bannerUrl,
+      monitorId: item.monitor.id, monitorName: item.monitor.name, monitorAvatarUrl: item.monitor.avatarUrl, teacherId: item.monitor.teacher.id, teacherName: item.monitor.teacher.fullName, teacherArea: item.monitor.teacher.area, teacherCustomArea: item.monitor.teacher.customArea, teacherAvatarUrl: item.monitor.teacher.avatarUrl, teacherBannerUrl: item.monitor.teacher.bannerUrl,
       subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId,
       subscriptionStatus: subscription.status, itemStatus: item.status, purchasedAt: subscription.createdAt.toISOString(),
       currentPeriodStart: subscription.currentPeriodStart?.toISOString() ?? null, currentPeriodEnd: subscription.currentPeriodEnd?.toISOString() ?? null,
@@ -63,7 +63,7 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
           include: {
             monitor: {
               include: {
-                teacher: { select: { id: true, fullName: true, avatarUrl: true, bannerUrl: true } },
+                teacher: { select: { id: true, fullName: true, area: true, customArea: true, avatarUrl: true, bannerUrl: true } },
                 subjects: {
                   include: {
                     topics: {
@@ -86,7 +86,7 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
     }) : [];
     const sponsoredCountsByMonitor = new Map(sponsoredCounts.map((count) => [count.id, count._count]));
     const sponsoredRows = sponsoredSeats.map((seat) => ({
-      monitorId: seat.batch.monitor.id, monitorName: seat.batch.monitor.name, monitorAvatarUrl: seat.batch.monitor.avatarUrl, teacherId: seat.batch.monitor.teacher.id, teacherName: seat.batch.monitor.teacher.fullName, teacherAvatarUrl: seat.batch.monitor.teacher.avatarUrl, teacherBannerUrl: seat.batch.monitor.teacher.bannerUrl,
+      monitorId: seat.batch.monitor.id, monitorName: seat.batch.monitor.name, monitorAvatarUrl: seat.batch.monitor.avatarUrl, teacherId: seat.batch.monitor.teacher.id, teacherName: seat.batch.monitor.teacher.fullName, teacherArea: seat.batch.monitor.teacher.area, teacherCustomArea: seat.batch.monitor.teacher.customArea, teacherAvatarUrl: seat.batch.monitor.teacher.avatarUrl, teacherBannerUrl: seat.batch.monitor.teacher.bannerUrl,
       subscriptionId: `sponsored:${seat.batch.id}`, providerSubscriptionId: seat.batch.providerSubscriptionId,
       subscriptionStatus: 'ACTIVE', itemStatus: 'ACTIVE', purchasedAt: seat.batch.createdAt.toISOString(),
       currentPeriodStart: seat.startsAt?.toISOString() ?? seat.batch.currentPeriodStart?.toISOString() ?? null,

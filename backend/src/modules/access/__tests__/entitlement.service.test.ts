@@ -12,6 +12,8 @@ function row(overrides: Partial<EntitlementRepositoryRow> = {}): EntitlementRepo
     teacherBannerUrl: 'https://cdn.example.com/teacher-banner.png',
     teacherId: 'teacher-1',
     teacherName: 'Professora',
+    teacherArea: 'Outros',
+    teacherCustomArea: 'Música',
     subscriptionId: 'sub-1',
     providerSubscriptionId: 'asaas-sub-1',
     subscriptionStatus: 'ACTIVE',
@@ -57,6 +59,8 @@ test('snapshot exclui pendentes, expira por accessEndsAt e deduplica monitor', a
   assert.equal(snapshot.monitors[0]?.avatarUrl, 'https://cdn.example.com/monitor.png');
   assert.equal(snapshot.monitors[0]?.teacherAvatarUrl, 'https://cdn.example.com/teacher.png');
   assert.equal(snapshot.monitors[0]?.teacherBannerUrl, 'https://cdn.example.com/teacher-banner.png');
+  assert.equal(snapshot.monitors[0]?.teacherArea, 'Outros');
+  assert.equal(snapshot.monitors[0]?.teacherCustomArea, 'Música');
   assert.equal(snapshot.monitors[0]?.permissions.chat, true);
   assert.deepEqual(snapshot.alerts, [{ code: 'DUPLICATE_PROVIDER_SUBSCRIPTION', monitorId: 'monitor-1' }]);
 });
@@ -94,7 +98,7 @@ test('falha do Redis faz fallback ao banco e invalida apenas a chave do aluno', 
 
   assert.equal(snapshot.source, 'DATABASE');
   assert.equal(databaseReads, 1);
-  assert.deepEqual(calls, ['entitlement:v1:production:student-a']);
+  assert.deepEqual(calls, ['entitlement:v2:production:student-a']);
 });
 
 test('leitura pendente do Redis usa o fallback em vez de bloquear o snapshot', { timeout: 100 }, async () => {
