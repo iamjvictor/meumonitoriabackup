@@ -1,3 +1,4 @@
+import { transactionWithEmails } from '../../../email/transactional-email.js';
 import { prisma } from '../../../../lib/prisma.js';
 import { env } from '../../../../config/env.js';
 import type { Prisma, PrismaClient } from '@prisma/client';
@@ -42,7 +43,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
     const emails = this.emails;
     const rawToken = input.token;
     const requestKey = input.idempotencyKey;
-    return this.database.$transaction(async (tx) => {
+    return transactionWithEmails(this.database, async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-invitation-reissue:${input.batchId}:${input.seatId}`}, 0)) IS NULL`;
       const eligible = await tx.sponsoredSeat.findFirst({
         where: {
@@ -85,7 +86,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
         update: { tokenHash: input.tokenHash, expiresAt: input.expiresAt, usedAt: null },
       });
       return { duplicate: false, expiresAt: input.expiresAt };
-    }, { isolationLevel: 'ReadCommitted' });
+    }, { transaction: { isolationLevel: 'ReadCommitted' } });
   }
 
   async resolve(tokenHash: string, now: Date) {

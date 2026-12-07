@@ -1,4 +1,5 @@
 import { prisma } from '../../../../lib/prisma.js';
+import { transactionWithEmails } from '../../../email/transactional-email.js';
 import type { SponsoredSeatEmailIntents } from './sponsored-seat-email-intents.js';
 import type { SponsoredTeacherNoticeKind } from '../../../email/templates/sponsored-seat-emails.js';
 
@@ -90,7 +91,7 @@ export class PaymentEventRepository {
     }
     if (input.eventType === 'CHECKOUT_PAID' && isSponsoredAnnualPeriodAlreadyGranted(batch.billingInterval, batch.paidAt)) return { updatedRows: 1 };
     if (input.eventType === 'CHECKOUT_PAID' && batch.billingInterval === 'ANNUAL') {
-      await prisma.$transaction(async (transaction) => {
+      await transactionWithEmails(prisma, async (transaction) => {
         const current = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, currentPeriodEnd: true } });
         if (current.status === 'ACTIVE') return;
         const seatPeriods = await Promise.all(batch.seats.map(async (seat) => {
@@ -109,7 +110,7 @@ export class PaymentEventRepository {
       return { updatedRows: 1 };
     }
     const terminalStatus = input.eventType === 'CHECKOUT_CANCELED' ? 'CANCELLED' : input.eventType === 'CHECKOUT_EXPIRED' ? 'EXPIRED' : nextStatus;
-    const updatedRows = await prisma.$transaction(async (transaction) => {
+    const updatedRows = await transactionWithEmails(prisma, async (transaction) => {
       const updated = await transaction.sponsoredSeatBatch.updateMany({ where: { id: batch.id, status: { notIn: ['ACTIVE', 'CANCELLED', 'EXPIRED'] } }, data: { status: terminalStatus } });
       const expiryCanStillBePaid = input.eventType === 'CHECKOUT_EXPIRED' && batch.billingInterval === 'MONTHLY' && batch.billingType === 'PIX';
       if (updated.count && this.sponsoredEmails && !expiryCanStillBePaid && (input.eventType === 'CHECKOUT_CANCELED' || input.eventType === 'CHECKOUT_EXPIRED')) {
@@ -121,7 +122,7 @@ export class PaymentEventRepository {
   }
 
   private async grantDirectAnnualCheckout(orderId: string, eventId: string, occurredAt: Date) {
-    return prisma.$transaction(async (transaction) => {
+    return transactionWithEmails(prisma, async (transaction) => {
       await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment-order:${orderId}`}, 0)) IS NULL`;
       const order = await transaction.paymentOrder.findUnique({ where: { id: orderId }, select: {
         id: true, studentId: true, status: true, grossCents: true, serviceMonths: true,
@@ -307,7 +308,7 @@ export class PaymentEventRepository {
       const isPartialRefund = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
       if (!isAccessRevoked && !isCancelled && !isOverdue && !isPartialRefund) return { updatedRows: 0 };
       const providerPaymentId = readString(paymentPayload.id);
-      await prisma.$transaction(async (transaction) => {
+      await transactionWithEmails(prisma, async (transaction) => {
         const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: sponsoredBatch.id }, select: { status: true } });
         const alreadyRevoked = currentBatch.status === 'REVOKED';
         const terminal = ['REVOKED', 'REFUNDED', 'CANCELLED', 'EXPIRED'].includes(currentBatch.status);
@@ -364,7 +365,7 @@ export class PaymentEventRepository {
     const splitStatus = splitSubscriptionStatuses[input.eventType];
     if (splitStatus) {
       if (subscription.splitStatusEventAt && subscription.splitStatusEventAt > input.occurredAt) return { updatedRows: 1 };
-      await prisma.$transaction(async (transaction) => {
+      await transactionWithEmails(prisma, async (transaction) => {
         await transaction.paymentSubscription.update({ where: { id: subscription.id }, data: { splitStatus, splitStatusEventAt: input.occurredAt } });
         await transaction.paymentAuditEntry.create({ data: { origin: 'ASAAS_WEBHOOK', reason: input.eventType, studentId: subscription.studentId, after: { providerSubscriptionId: subscription.providerSubscriptionId, splitStatus, eventId: input.eventId } } });
       });
@@ -385,7 +386,7 @@ export class PaymentEventRepository {
           : input.eventType === 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL' ? 'CHARGEBACK_REVERSAL_PENDING'
           : input.eventType === 'PAYMENT_OVERDUE' ? 'OVERDUE'
             : input.eventType === 'PAYMENT_DELETED' ? 'DELETED' : null;
-    const applied = await prisma.$transaction(async (transaction) => {
+    const applied = await transactionWithEmails(prisma, async (transaction) => {
       const orderLockKey = `payment-order:${subscription.orderId}`;
       await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${orderLockKey}, 0)) IS NULL`;
       if (paymentId) {
@@ -474,7 +475,7 @@ export class PaymentEventRepository {
     const requestedStatus = getSponsoredPaymentEventStatus(input.eventType)
       ?? (input.eventType === 'PAYMENT_RECEIVED' ? 'RECEIVED' : 'CONFIRMED');
 
-    const result = await prisma.$transaction(async (transaction) => {
+    const result = await transactionWithEmails(prisma, async (transaction) => {
       const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true } });
       if (isSponsoredBatchTerminalForPayment(currentBatch.status, currentBatch.billingInterval, currentBatch.billingType)) {
         return { state: 'PAYMENT_TERMINAL_NO_ACCESS', accessGranted: false };
@@ -687,7 +688,7 @@ export class PaymentEventRepository {
     const feeCents = netCents === null ? null : valueCents - netCents;
 
     console.log('Persistência financeira e liberação de acesso iniciadas', { event: 'payments.payment_access_persistence_started', eventId: input.eventId, tableNames: ['payment_charges', 'payment_subscriptions', 'payment_subscription_items', 'student_subscriptions', 'student_enrollments'], providerPaymentId, orderId: order.id, subscriptionId: subscription.id, studentId: order.studentId, monitorId: orderItem.monitorId, status, valueCents });
-    const result = await prisma.$transaction(async (transaction) => {
+    const result = await transactionWithEmails(prisma, async (transaction) => {
       // Annual checkout and payment events share an order lock so only the
       // first grant chooses the period; later events reuse that persisted one.
       const orderLockKey = `payment-order:${order.id}`;

@@ -12,6 +12,8 @@ type JobInput = { signal: AbortSignal; deadlineAt: number; batchSize: number };
 type Job = (input: JobInput) => Promise<ScheduledSummary>;
 
 export const SCHEDULED_DEADLINE_MS = 20_000;
+/** PENDING mais antigo que isto é pego pela rede de segurança quando TASK_QUEUE_DRIVER_EMAIL_OUTBOX=cloudtasks. */
+export const EMAIL_SAFETY_NET_PENDING_AGE_MS = 2 * 60_000;
 export const SCHEDULED_BATCH_SIZE: Record<ScheduledName, number> = {
   'email-outbox': 10, 'payment-webhooks-recovery': 100, 'payment-account-webhooks-sync': 20,
   'question-bank-recovery': 50, 'chat-images-cleanup': 100, 'daily-challenge': 1,
@@ -36,7 +38,10 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
       const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), cipher, new ResendEmailProvider(env.RESEND_API_KEY!), {
         sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
       });
-      return createEmailOutboxJob({ store, listPending: (limit) => repository.listPending(limit), process: (id) => processor.process(id) as never });
+      const { resolveTaskQueueDriver } = await import('../tasks/task-queue.js');
+      // Com Cloud Tasks o Scheduler é só rede de segurança: PENDING recente fica para a tarefa disparada após o commit.
+      const minPendingAgeMs = resolveTaskQueueDriver('email-outbox') === 'cloudtasks' ? EMAIL_SAFETY_NET_PENDING_AGE_MS : 0;
+      return createEmailOutboxJob({ store, listPending: (limit) => repository.listPending(limit, { minPendingAgeMs }), process: (id) => processor.process(id) as never });
     },
     'chat-images-cleanup': async () => {
       const [{ createChatImagesCleanupJob }, { ChatImageCleanupService }] = await Promise.all([import('./jobs/chat-images-cleanup.job.js'), import('../../modules/chat/services/chat-image-cleanup.service.js')]);

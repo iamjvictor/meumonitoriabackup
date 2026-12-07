@@ -5,7 +5,7 @@ import { createPaymentWebhookProcessor, createPaymentWebhookTaskHandler } from '
 import { internalTaskRoutes } from './internal-task-routes.js';
 import { documentStaleMsFromEnv, reconcileStaleDocuments } from './document-reconciler.js';
 import { PrismaProcessedTaskStore } from './processed-tasks.js';
-import { TASK_QUEUE_RETRY_POLICY, type TaskHandler, type TaskHandlers, type QueueName } from './task-queue.js';
+import { PermanentTaskError, TASK_QUEUE_RETRY_POLICY, type TaskHandler, type TaskHandlers, type QueueName } from './task-queue.js';
 import { createDocumentHandler, createQuestionBankHandler, createWeeklySimulationHandler } from './handlers/handlers.js';
 
 /** Instancia o service só na primeira entrega (evita custo de inicialização no cold start da API). */
@@ -39,6 +39,21 @@ export function createDefaultQueueHandlers(): TaskHandlers {
       });
       const handle = createDocumentStageCheckHandler({ findJob: repository.findDocumentProcessingJobForStageCheck as never, watchdog, reschedule: (input) => scheduleDocumentStageCheck(input) });
       return async (payload) => handle(payload);
+    }),
+    'email-outbox': lazy(async () => {
+      const [{ env }, { EmailOutboxCipher }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createEmailOutboxTaskHandler }] = await Promise.all([
+        import('../../config/env.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.processor.js'),
+        import('../../modules/email/resend-email.provider.js'), import('../../modules/email/email-outbox-task.js'),
+      ]);
+      if (!env.EMAIL_ENABLED) throw new PermanentTaskError('EMAIL_ENABLED=false', 'email_disabled');
+      const environment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
+      const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!), new ResendEmailProvider(env.RESEND_API_KEY!), {
+        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
+      });
+      return createEmailOutboxTaskHandler({
+        process: (id) => processor.process(id),
+        findSchedule: (id) => prisma.emailOutboxMessage.findFirst({ where: { id, environment }, select: { status: true, attempts: true, nextAttemptAt: true } }),
+      });
     }),
     'monitor-weekly-simulations': lazy(async () => {
       const { WeeklySimulationWorkerService } = await import('../../modules/weekly-simulations/services/weekly-simulation-worker.service.js');

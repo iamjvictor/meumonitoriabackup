@@ -29,6 +29,7 @@ const defaultValidators: Record<QueueName, (body: unknown) => boolean> = {
     && Number.isInteger((b as { attempts?: unknown }).attempts) && ((b as { attempts: number }).attempts) >= 0,
   'video-processing': (b) => isRecordWithString(b, 'videoId') && isRecordWithString(b, 'dispatchKey')
     && Number.isInteger((b as { version?: unknown }).version) && ((b as { version: number }).version) >= 1,
+  'email-outbox': (b) => isUuid((b as { outboxId?: unknown } | null)?.outboxId),
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
