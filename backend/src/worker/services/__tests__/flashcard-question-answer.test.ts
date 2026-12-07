@@ -70,6 +70,13 @@ test('chunk misto: a resposta termina antes da teoria, que segue para o LLM', as
   assert.equal(persisted.find((card) => card.front === 'O que e mitose?')!.back, 'Divisao celular.', 'o verso não engole a teoria');
 });
 
+test('rótulos em qualquer caixa e pergunta sem resposta não é fundida com a seguinte', () => {
+  assert.equal(extractQuestionAnswerPairs('PERGUNTA: O que e DNA? RESPOSTA: Molecula que guarda a informacao genetica.').length, 1);
+  assert.equal(extractQuestionAnswerPairs('pergunta: O que e RNA? resposta: Molecula que transmite a informacao genetica.').length, 1);
+  assert.deepEqual(extractQuestionAnswerPairs('Pergunta: O que e A? Pergunta: O que e B? Resposta: Um B.'), [{ question: 'O que e B?', answer: 'Um B.' }]);
+  assert.equal(extractQuestionAnswerPairs('J. P. Silva e R. Souza publicaram o estudo sobre a celula.').length, 0);
+});
+
 test('pares repetidos no mesmo arquivo não geram cartões duplicados', async () => {
   const doubled = `${QA_TEXT} Pergunta: O que e clorofila? Resposta: Pigmento verde que absorve luz na fotossintese. Pergunta: O que e   clorofila? Resposta: Pigmento verde que absorve luz na fotossintese.`;
   const { service, persisted } = await build(doubled, ['topic-1'], () => { throw new Error('sem LLM'); });

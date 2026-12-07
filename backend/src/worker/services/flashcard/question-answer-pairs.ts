@@ -9,10 +9,15 @@ export type QuestionAnswerPair = { question: string; answer: string };
  * (evita "p. 45", "r. 3" de citações). A resposta termina no próximo rótulo, em quebra de parágrafo/linha ou num rótulo "Palavra:"
  * (ex.: "Teoria:"), para não engolir o restante do chunk.
  */
-const QUESTION_LABEL = '(?:Pergunta|P)\\s*:';
-const ANSWER_LABEL = '(?:Resposta|R)\\s*:';
+// "Pergunta"/"Resposta" em qualquer caixa (classes explícitas, pois "P"/"R" curtos só valem MAIÚSCULOS); "P"/"R" só com ":".
+const WORD_QUESTION = '[Pp][Ee][Rr][Gg][Uu][Nn][Tt][Aa]';
+const WORD_ANSWER = '[Rr][Ee][Ss][Pp][Oo][Ss][Tt][Aa]';
+const QUESTION_LABEL = `(?:${WORD_QUESTION}|P)\\s*:`;
+const ANSWER_LABEL = `(?:${WORD_ANSWER}|R)\\s*:`;
 const ANSWER_END = `(?=\\s+${QUESTION_LABEL}\\s|\\s*\\n|\\s+\\p{Lu}[\\p{L}]{2,24}:\\s|$)`;
-const PAIR_SOURCE = `(?:^|\\s)(?:Pergunta|P)\\s*:\\s*([^\\n]+?)\\s+(?:Resposta|R)\\s*:\\s*([^\\n]+?)${ANSWER_END}`;
+// A pergunta não pode conter outro rótulo de pergunta (pergunta sem resposta não é fundida com a seguinte).
+const QUESTION_BODY = `((?:(?!\\s+${QUESTION_LABEL}\\s)[^\\n])+?)`;
+const PAIR_SOURCE = `(?:^|\\s)${QUESTION_LABEL}\\s*${QUESTION_BODY}\\s+${ANSWER_LABEL}\\s*([^\\n]+?)${ANSWER_END}`;
 
 function labelsAreValid(match: RegExpMatchArray) {
   const text = match[0];
