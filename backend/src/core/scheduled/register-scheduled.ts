@@ -41,7 +41,20 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
       const { resolveTaskQueueDriver } = await import('../tasks/task-queue.js');
       // Com Cloud Tasks o Scheduler é só rede de segurança: PENDING recente fica para a tarefa disparada após o commit.
       const minPendingAgeMs = resolveTaskQueueDriver('email-outbox') === 'cloudtasks' ? EMAIL_SAFETY_NET_PENDING_AGE_MS : 0;
-      return createEmailOutboxJob({ store, listPending: (limit) => repository.listPending(limit, { minPendingAgeMs }), process: (id) => processor.process(id) as never });
+      let reconcile;
+      if (env.EMAIL_RECONCILE_SINCE) {
+        const [{ createPurchaseEmailReconciler }, { PaymentEventRepository }, { PurchaseEmailIntents }] = await Promise.all([
+          import('../../modules/payments/infrastructure/persistence/purchase-email-reconciler.js'),
+          import('../../modules/payments/infrastructure/persistence/payment-event.repository.js'),
+          import('../../modules/payments/infrastructure/persistence/purchase-email-intents.js'),
+        ]);
+        const intents = new PurchaseEmailIntents({ outbox: repository, from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL });
+        reconcile = createPurchaseEmailReconciler(
+          { enabled: env.EMAIL_ENABLED, since: new Date(env.EMAIL_RECONCILE_SINCE), environment },
+          new PaymentEventRepository(undefined, intents),
+        );
+      }
+      return createEmailOutboxJob({ store, reconcile, listPending: (limit) => repository.listPending(limit, { minPendingAgeMs }), process: (id) => processor.process(id) as never });
     },
     'chat-images-cleanup': async () => {
       const [{ createChatImagesCleanupJob }, { ChatImageCleanupService }] = await Promise.all([import('./jobs/chat-images-cleanup.job.js'), import('../../modules/chat/services/chat-image-cleanup.service.js')]);

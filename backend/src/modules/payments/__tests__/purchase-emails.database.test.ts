@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
+import pg from 'pg';
+import { createEmailOutboxJob } from '../../../core/scheduled/jobs/email-outbox.job.js';
+import { ScheduledLeaseStore } from '../../../core/scheduled/scheduled-lease.js';
 import { prisma } from '../../../lib/prisma.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { createEmailOutboxTaskHandler } from '../../email/email-outbox-task.js';
@@ -10,6 +13,8 @@ import { PurchaseEmailClassifier, type SubscriptionChargesLister } from '../infr
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
 import { createPaymentWebhookProcessor } from '../jobs/payment-webhook.processor.js';
 import { ProcessPaymentWebhookUseCase } from '../application/commands/process-webhook.use-case.js';
+import { createPurchaseEmailReconciler } from '../infrastructure/persistence/purchase-email-reconciler.js';
+import { PrismaPaymentWebhookRepository } from '../infrastructure/persistence/prisma-webhook.repository.js';
 import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
 import { paidPaymentEmailKey, purchaseEmailIdempotencyKey, PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
 
@@ -322,9 +327,14 @@ test('classificações concorrentes relêem a mesma identidade gravada na assina
   }
 });
 
-test('erro de banco na outbox preserva pagamento e acesso', skip, async () => {
+test('erro SQL preserva acesso e a reconciliação recupera os dois e-mails sem duplicar', skip, async () => {
   const fixture = await createFixture();
   const paymentId = `pay-outbox-error-${fixture.runId}`;
+  const occurredAt = new Date('2026-09-10T12:00:00Z');
+  const payload = { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9, billingType: 'PIX' } };
+  const event = await prisma.paymentWebhookEvent.create({ data: {
+    environment: 'SANDBOX', providerEventId: paymentId, eventType: 'PAYMENT_CONFIRMED', payload, createdAt: occurredAt,
+  } });
   try {
     const intents = new PurchaseEmailIntents({
       from: FROM,
@@ -333,16 +343,92 @@ test('erro de banco na outbox preserva pagamento e acesso', skip, async () => {
         return outbox.enqueue(tx, input);
       } },
     });
-    const result = await new PaymentEventRepository(undefined, intents).applyPaymentEvent({
-      environment: 'SANDBOX', eventId: paymentId, eventType: 'PAYMENT_CONFIRMED', occurredAt: new Date('2026-09-10T12:00:00Z'),
-      payload: { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9 } },
-    });
-    assert.equal(result.accessGranted, true);
+    const webhook = new ProcessPaymentWebhookUseCase(new PrismaPaymentWebhookRepository('SANDBOX'), undefined, new PaymentEventRepository(undefined, intents));
+    assert.deepEqual(await webhook.execute(event.id), { skipped: false, state: 'PAYMENT_ACCESS_APPLIED' });
     assert.equal(await prisma.paymentCharge.count({ where: { providerPaymentId: paymentId } }), 1);
     assert.equal(await prisma.studentEnrollment.count({ where: { studentId: fixture.student.id, status: 'ACTIVE' } }), 1);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+    assert.equal((await prisma.paymentWebhookEvent.findUniqueOrThrow({ where: { id: event.id } })).state, 'PAYMENT_ACCESS_APPLIED');
+    const auditCount = await prisma.paymentAuditEntry.count({ where: { studentId: fixture.student.id } });
+    const settings = { enabled: true, since: new Date('2026-09-09T00:00:00Z'), environment: 'SANDBOX' as const };
+    const input = { now: new Date('2026-09-11T00:00:00Z'), signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 };
+    const reconcile = createPurchaseEmailReconciler(settings, paymentEvents);
+    for (const disabled of [{ ...settings, enabled: false }, { ...settings, since: undefined }, { ...settings, since: occurredAt }]) {
+      assert.equal(await createPurchaseEmailReconciler(disabled, paymentEvents)(input), 0);
+    }
+    asaasCharges(fixture, [{ id: paymentId, dueDate: '2026-09-10' }]);
+    const pool = new pg.Pool({ connectionString: databaseUrl });
+    try {
+      const job = createEmailOutboxJob({
+        store: new ScheduledLeaseStore(pool),
+        reconcile: (run) => reconcile({ ...run, now: input.now }),
+        listPending: (take) => prisma.emailOutboxMessage.findMany({
+          where: { status: 'PENDING', idempotencyKey: { contains: fixture.runId } }, select: { id: true }, take,
+        }),
+        process: (id) => processor.process(id),
+      });
+      assert.deepEqual(await job({ signal: input.signal }), { processed: 2, skipped: 0, failed: 0 });
+      assert.deepEqual(await job({ signal: input.signal }), { processed: 0, skipped: 0, failed: 0 });
+    } finally {
+      await pool.end();
+    }
+    const confirmed = await readEmail(paidPaymentEmailKey(paymentId));
+    assert.match(confirmed.payload.subject, /Compra confirmada/);
+    assert.match((await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', paymentId, 'PAID'))).payload.subject, /Nova venda/);
+    assert.deepEqual(await processor.process(confirmed.row.id), { claimed: false });
+    assert.equal(await reconcile(input), 0);
+    assert.equal(await prisma.paymentCharge.count({ where: { providerPaymentId: paymentId } }), 1);
+    assert.equal(await prisma.paymentAuditEntry.count({ where: { studentId: fixture.student.id } }), auditCount);
+
   } finally {
+    await prisma.paymentWebhookEvent.delete({ where: { id: event.id } });
     await removeFixture(fixture);
+  }
+});
+
+test('reconciliação limita o lote e restaura vencimento, estorno e cancelamento após o corte', skip, async () => {
+  const cases = [
+    { type: 'PAYMENT_OVERDUE', date: '2026-09-01T12:00:00Z', purpose: 'PAYMENT_OVERDUE', suffix: 'OVERDUE' },
+    { type: 'PAYMENT_OVERDUE', date: '2026-09-10T08:00:00Z', purpose: 'PAYMENT_OVERDUE', suffix: 'OVERDUE' },
+    { type: 'PAYMENT_OVERDUE', date: '2026-09-10T09:00:00Z', purpose: 'PAYMENT_OVERDUE', suffix: 'OVERDUE' },
+    { type: 'PAYMENT_REFUNDED', date: '2026-09-10T10:00:00Z', purpose: 'PAYMENT_REFUNDED', suffix: 'REFUNDED' },
+    { type: 'PAYMENT_PARTIALLY_REFUNDED', date: '2026-09-10T11:00:00Z', purpose: 'PAYMENT_REFUNDED', suffix: 'PARTIALLY_REFUNDED' },
+    { type: 'SUBSCRIPTION_DELETED', date: '2026-09-10T12:00:00Z', purpose: 'SUBSCRIPTION_CANCELED', suffix: 'CANCELED' },
+  ] as const;
+  const fixtures = await Promise.all(cases.map(() => createFixture()));
+  const events: string[] = [];
+  const keys: string[] = [];
+  const webhook = new ProcessPaymentWebhookUseCase(new PrismaPaymentWebhookRepository('SANDBOX'), undefined, new PaymentEventRepository());
+  try {
+    for (const [index, example] of cases.entries()) {
+      const fixture = fixtures[index]!;
+      const paymentId = `pay-lifecycle-${fixture.runId}`;
+      const subscriptionId = fixture.subscription.providerSubscriptionId!;
+      const payload = example.type === 'SUBSCRIPTION_DELETED'
+        ? { subscription: { id: subscriptionId } }
+        : { payment: { id: paymentId, subscription: subscriptionId, dueDate: example.date, value: 59.9, invoiceUrl: 'https://asaas.example.test/charge', refunds: [{ status: 'DONE', value: 12.34 }] } };
+      const event = await prisma.paymentWebhookEvent.create({ data: {
+        environment: 'SANDBOX', providerEventId: paymentId, payload, eventType: example.type, createdAt: new Date(example.date),
+      } });
+      events.push(event.id);
+      keys.push(purchaseEmailIdempotencyKey(example.purpose, example.type === 'SUBSCRIPTION_DELETED' ? subscriptionId : paymentId, example.suffix));
+      assert.deepEqual(await webhook.execute(event.id), { skipped: false, state: 'SUBSCRIPTION_STATE_APPLIED' });
+    }
+    const reconcile = createPurchaseEmailReconciler({ enabled: true, since: new Date('2026-08-01T00:00:00Z'), environment: 'SANDBOX' }, paymentEvents);
+    const run = { now: new Date('2026-09-11T00:00:00Z'), limit: 2, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 };
+    assert.equal(await reconcile(run), 2);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { in: keys } } }), 2);
+    assert.equal(await reconcile(run), 2);
+    assert.equal(await reconcile(run), 1);
+    assert.equal(await reconcile(run), 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { in: keys.slice(1) } } }), 5);
+    assert.equal(await prisma.emailOutboxMessage.findUnique({ where: emailWhere(keys[0]!) }), null);
+    assert.match((await readEmail(keys[1]!)).html, /https:\/\/asaas[.]example[.]test\/charge/);
+    assert.match((await readEmail(keys[3]!)).html, /12,34/);
+    assert.match((await readEmail(keys[4]!)).html, /12,34/);
+  } finally {
+    await prisma.paymentWebhookEvent.deleteMany({ where: { id: { in: events } } });
+    for (const fixture of fixtures) await removeFixture(fixture);
   }
 });
 

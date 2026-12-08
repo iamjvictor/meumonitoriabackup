@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
 import { enqueueOptionalEmails, transactionWithEmails } from '../../../email/transactional-email.js';
+import type { PurchaseEmailReconciliationCandidate } from './purchase-email-reconciler.js';
 import type { PurchaseEmailIntents } from './purchase-email-intents.js';
 import type { SponsoredSeatEmailIntents } from './sponsored-seat-email-intents.js';
 import type { SponsoredTeacherNoticeKind } from '../../../email/templates/sponsored-seat-emails.js';
@@ -454,8 +455,8 @@ export class PaymentEventRepository {
         await transaction.studentEnrollment.updateMany({ where: { paymentSubscriptionItemId: { in: currentSubscription.items.map((item) => item.id) } }, data: { status: 'ACTIVE', endsAt: end ?? undefined } });
       }
       await transaction.paymentAuditEntry.create({ data: { origin: 'ASAAS_WEBHOOK', reason: input.eventType, studentId: currentSubscription.studentId, after: { providerSubscriptionId: providerSubscriptionId ?? currentSubscription.providerSubscriptionId, status: nextStatus, eventId: input.eventId } } });
-      if (this.purchaseEmails && currentSubscription.items[0]) {
-        await enqueueOptionalEmails(transaction, () => this.enqueueSubscriptionLifecycleEmails(transaction, {
+      if (this.purchaseEmails && currentSubscription.items[0] && this.isPurchaseEmailEvent(input.eventType)) {
+        await enqueueOptionalEmails(transaction, { paymentId, subscriptionId: currentSubscription.id }, () => this.enqueueSubscriptionLifecycleEmails(transaction, {
           input, paymentPayload, paymentId, providerSubscriptionId: providerSubscriptionId ?? currentSubscription.providerSubscriptionId,
           subscription: currentSubscription, accessUntil: end, amountCents: currentCharge?.grossCents ?? currentSubscription.items[0]!.priceCentsSnapshot,
         }));
@@ -463,6 +464,45 @@ export class PaymentEventRepository {
       return true;
     });
     return { updatedRows: applied ? 1 : 0, ...(applied ? { studentId: subscription.studentId } : {}) };
+  }
+
+  /** Recria só as intenções, sob o mesmo lock de pedido usado pelo webhook. */
+  async recoverPurchaseEmails(environment: string, candidate: PurchaseEmailReconciliationCandidate) {
+    if (!this.purchaseEmails) return false;
+    return transactionWithEmails(prisma, async (transaction) => {
+      const order = await transaction.paymentSubscription.findFirst({
+        where: { id: candidate.subscriptionId, environment }, select: { orderId: true },
+      });
+      if (!order) return false;
+      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment-order:${order.orderId}`}, 0)) IS NULL`;
+      const subscription = await transaction.paymentSubscription.findUnique({
+        where: { id: candidate.subscriptionId }, include: { items: { take: 1 } },
+      });
+      const item = subscription?.items[0];
+      if (!subscription || !item) return false;
+      const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId } }) : null;
+      const currentEventId = candidate.chargeId ? charge?.lastProviderEventId : subscription.lastProviderEventId;
+      if (currentEventId !== candidate.eventId) return false;
+
+      const event = await transaction.paymentWebhookEvent.findUniqueOrThrow({ where: { id: candidate.eventId } });
+      const paymentPayload = asRecord(asRecord(event.payload).payment);
+      if (charge && (charge.status === 'CONFIRMED' || charge.status === 'RECEIVED')) {
+        if (event.state !== 'PAYMENT_ACCESS_APPLIED' || !charge.servicePeriodEnd) return false;
+        await this.enqueuePaidEmails(transaction, {
+          payment: { ...paymentPayload, id: charge.providerPaymentId }, order: subscription, subscription, item,
+          chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: charge.servicePeriodEnd,
+          recurring: Boolean(subscription.providerSubscriptionId),
+        });
+        return true;
+      }
+      if (event.state !== 'SUBSCRIPTION_STATE_APPLIED' || !this.isPurchaseEmailEvent(event.eventType)) return false;
+      const occurredAt = charge?.lastProviderEventAt ?? subscription.lastProviderEventAt ?? event.createdAt;
+      await this.enqueueSubscriptionLifecycleEmails(transaction, {
+        input: event, paymentPayload, paymentId: charge?.providerPaymentId, providerSubscriptionId: subscription.providerSubscriptionId,
+        subscription, accessUntil: subscription.currentPeriodEnd ?? occurredAt, amountCents: charge?.grossCents ?? item.priceCentsSnapshot,
+      });
+      return true;
+    });
   }
 
   /** PAYMENT_OVERDUE, cancelamento e estorno/chargeback de uma assinatura comum (não patrocinada). */
@@ -885,7 +925,7 @@ export class PaymentEventRepository {
       console.log('Enrollment do aluno atualizado', { event: 'payments.student_enrollment_upserted', tableName: 'student_enrollments', eventId: input.eventId, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, paymentSubscriptionItemId: currentSubscriptionItem.id });
       await transaction.paymentOrder.update({ where: { id: currentOrder.id }, data: { status: 'PAYMENT_CONFIRMED' } });
       if (this.purchaseEmails) {
-        await enqueueOptionalEmails(transaction, () => this.enqueuePaidEmails(transaction, {
+        await enqueueOptionalEmails(transaction, { paymentId: providerPaymentId }, () => this.enqueuePaidEmails(transaction, {
           payment, order: currentOrder, subscription: currentSubscription, item: currentSubscriptionItem, chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: periodEnd,
           recurring: Boolean(providerSubscriptionId),
         }));

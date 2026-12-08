@@ -85,7 +85,7 @@ export function trackAfterCommit(tx: Tx, outboxId: string, purpose?: string) {
  * Isola a escrita opcional da outbox para preservar os efeitos do pagamento mesmo se ela falhar.
  * Itens revertidos no savepoint também saem da lista de tarefas pós-commit.
  */
-export async function enqueueOptionalEmails(tx: Tx, enqueue: () => Promise<void>) {
+export async function enqueueOptionalEmails(tx: Tx, context: { paymentId?: string; subscriptionId?: string }, enqueue: () => Promise<void>) {
   const pending = pendingByTransaction.get(tx);
   const originalLength = pending?.length ?? 0;
   await tx.$executeRaw`SAVEPOINT purchase_email_outbox`;
@@ -94,7 +94,7 @@ export async function enqueueOptionalEmails(tx: Tx, enqueue: () => Promise<void>
   } catch (error) {
     await tx.$executeRaw`ROLLBACK TO SAVEPOINT purchase_email_outbox`;
     if (pending) pending.length = originalLength;
-    console.warn({ event: 'email_outbox.purchase_enqueue_failed', errorType: error instanceof Error ? error.name : 'UnknownError' });
+    console.warn({ event: 'email_intent_write_failed', ...context, errorType: error instanceof Error ? error.name : 'UnknownError' });
   }
   await tx.$executeRaw`RELEASE SAVEPOINT purchase_email_outbox`;
 }

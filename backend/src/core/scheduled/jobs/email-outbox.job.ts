@@ -3,7 +3,7 @@ import { asItemError, ScheduledItemError } from './item-error.js';
 import type { ScheduledSummary } from '../scheduled-routes.js';
 
 type Input = { signal: AbortSignal; deadlineAt?: number; batchSize?: number };
-type Dependencies = { store: ScheduledLeaseStore; listPending: (limit: number) => Promise<Array<{ id: string }>>; process: (id: string) => Promise<{ claimed: boolean; status?: string }> };
+type Dependencies = { reconcile?: (input: { signal: AbortSignal; deadlineAt: number }) => Promise<number>; store: ScheduledLeaseStore; listPending: (limit: number) => Promise<Array<{ id: string }>>; process: (id: string) => Promise<{ claimed: boolean; status?: string }> };
 
 export function createEmailOutboxJob(deps: Dependencies) {
   return async (input: Input): Promise<ScheduledSummary> => {
@@ -12,6 +12,16 @@ export function createEmailOutboxJob(deps: Dependencies) {
     input.signal.throwIfAborted();
     const outcome = await runScheduledLease(deps.store, 'email-outbox', async (leaseSignal, owner) => {
       const summary = { processed: 0, skipped: 0, failed: 0 };
+      if (deps.reconcile) {
+        const signal = AbortSignal.any([input.signal, leaseSignal]);
+        try {
+          await deps.reconcile({ signal, deadlineAt: deadline });
+        } catch (error) {
+          signal.throwIfAborted();
+          summary.failed++;
+          console.error({ event: 'scheduled.email_reconciliation_failed', errorType: error instanceof Error ? error.name : 'UnknownError' });
+        }
+      }
       const items = await deps.listPending(batchSize);
       for (const item of items) {
         input.signal.throwIfAborted(); leaseSignal.throwIfAborted();
