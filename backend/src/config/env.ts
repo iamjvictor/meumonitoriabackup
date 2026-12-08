@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { databasePoolConfigSchema } from './db-pool-config.js';
 
 // No desenvolvimento, o .env do projeto prevalece sobre variáveis antigas do
 // terminal. Testes e produção preservam valores injetados, como URLs isoladas.
@@ -15,6 +16,7 @@ export function isValidAsaasCredentialEncryptionKey(value: string): boolean {
 }
 
 const envSchema = z.object({
+  ...databasePoolConfigSchema.shape,
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(3000),
