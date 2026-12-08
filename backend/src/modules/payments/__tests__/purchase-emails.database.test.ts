@@ -6,7 +6,7 @@ import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
 import { ProcessPaymentWebhookUseCase } from '../application/commands/process-webhook.use-case.js';
 import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
-import { purchaseEmailIdempotencyKey, PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
+import { paidPaymentEmailKey, purchaseEmailIdempotencyKey, PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
 
 // Mesma proteção dos outros testes de banco: só roda contra o banco descartável dedicado.
 const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
@@ -23,7 +23,7 @@ after(async () => { if (canRun) await prisma.$disconnect(); });
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-async function createFixture(teacherPercentage = 50) {
+async function createFixture(teacherPercentage = 50, options: { providerSubscriptionId?: string | null } = {}) {
   const runId = randomUUID();
   // Dados fictícios de teste; nunca uma conta ou um e-mail de cliente real.
   const student = await prisma.student.create({ data: {
@@ -41,7 +41,7 @@ async function createFixture(teacherPercentage = 50) {
     items: { create: { monitorId: monitor.id, teacherId: teacher.id, descriptionSnapshot: monitor.name, priceCentsSnapshot: 5990, teacherPercentageSnapshot: teacherPercentage } },
   }, include: { items: true } });
   const subscription = await prisma.paymentSubscription.create({ data: {
-    studentId: student.id, orderId: order.id, environment: 'SANDBOX', status: 'PENDING', providerSubscriptionId: `sub-${runId}`,
+    studentId: student.id, orderId: order.id, environment: 'SANDBOX', status: 'PENDING', providerSubscriptionId: options.providerSubscriptionId === null ? null : `sub-${runId}`,
     currentPeriodStart: new Date('2026-09-01T00:00:00.000Z'), currentPeriodEnd: new Date('2026-10-01T00:00:00.000Z'),
     items: { create: { studentId: student.id, monitorId: monitor.id, teacherId: teacher.id, priceCentsSnapshot: 5990, teacherPercentageSnapshot: teacherPercentage } },
   }, include: { items: true } });
@@ -70,9 +70,9 @@ async function readEmail(key: string) {
   return { row, payload, html: payload.html, text: payload.text ?? '' };
 }
 
-async function paidEvent(fixture: Fixture, paymentId: string, occurredAt: string, extra: Record<string, unknown> = {}) {
+async function paidEvent(fixture: Fixture, paymentId: string, occurredAt: string, extra: Record<string, unknown> = {}, eventType = 'PAYMENT_CONFIRMED') {
   return paymentEvents.applyPaymentEvent({
-    environment: 'SANDBOX', eventId: `evt-${paymentId}-${randomUUID()}`, eventType: 'PAYMENT_CONFIRMED', occurredAt: new Date(occurredAt),
+    environment: 'SANDBOX', eventId: `evt-${paymentId}-${randomUUID()}`, eventType, occurredAt: new Date(occurredAt),
     payload: { payment: {
       id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId,
       value: 59.9, netValue: 58.5, billingType: 'PIX', dueDate: occurredAt, clientPaymentDate: occurredAt, ...extra,
@@ -93,13 +93,14 @@ test('PURCHASE_CONFIRMED e TEACHER_NEW_SALE: 1ª cobrança gera um e-mail para o
     const result = await paidEvent(fixture, `pay-first-${fixture.runId}`, '2026-09-10T12:00:00.000Z');
     assert.equal(result.accessGranted, true);
 
-    const confirmed = await readEmail(purchaseEmailIdempotencyKey('PURCHASE_CONFIRMED', `pay-first-${fixture.runId}`, 'PAID'));
+    const confirmed = await readEmail(paidPaymentEmailKey(`pay-first-${fixture.runId}`));
     assert.equal(confirmed.payload.to, fixture.student.email);
     assert.equal(confirmed.payload.from, FROM);
     assert.match(confirmed.payload.subject, /Compra confirmada/);
     assert.ok(confirmed.html.includes(fixture.monitor.name));
     assert.ok(confirmed.html.includes('59,90'));
     assert.ok(confirmed.html.includes('Pix'));
+    // Assinatura de plano: o botão leva à área do aluno.
     assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno"/);
 
     const sale = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', `pay-first-${fixture.runId}`, 'PAID'));
@@ -125,14 +126,57 @@ test('SUBSCRIPTION_RENEWED: a 2ª cobrança da assinatura gera só a renovação
     const second = await paidEvent(fixture, `pay-renew-2-${fixture.runId}`, '2026-10-10T12:00:00.000Z');
     assert.equal(second.accessGranted, true);
 
-    const renewed = await readEmail(purchaseEmailIdempotencyKey('SUBSCRIPTION_RENEWED', `pay-renew-2-${fixture.runId}`, 'PAID'));
+    const renewed = await readEmail(paidPaymentEmailKey(`pay-renew-2-${fixture.runId}`));
     assert.equal(renewed.payload.to, fixture.student.email);
     assert.match(renewed.payload.subject, /Assinatura renovada/);
     assert.ok(renewed.html.includes(fixture.monitor.name));
     assert.match(renewed.html, /Próximo vencimento/);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: `PURCHASE_CONFIRMED:` , contains: fixture.runId } } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'PURCHASE_CONFIRMED', idempotencyKey: { contains: fixture.runId } } }), 1);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'TEACHER_NEW_SALE:', contains: fixture.runId } } }), 1);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 3);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('sequência de cobranças: 1ª CONFIRMED, renovação CONFIRMED, RECEIVED da 1ª e RECEIVED da renovação geram exatamente 1 PURCHASE_CONFIRMED e 1 RENEWED', skip, async () => {
+  const fixture = await createFixture();
+  const first = `pay-seq-1-${fixture.runId}`;
+  const renewal = `pay-seq-2-${fixture.runId}`;
+  try {
+    await paidEvent(fixture, first, '2026-09-10T12:00:00.000Z', { dueDate: '2026-09-10T00:00:00.000Z' });
+    await paidEvent(fixture, renewal, '2026-10-10T12:00:00.000Z', { dueDate: '2026-10-10T00:00:00.000Z' });
+    await paidEvent(fixture, first, '2026-09-10T14:00:00.000Z', { dueDate: '2026-09-10T00:00:00.000Z' }, 'PAYMENT_RECEIVED');
+    await paidEvent(fixture, renewal, '2026-10-10T14:00:00.000Z', { dueDate: '2026-10-10T00:00:00.000Z' }, 'PAYMENT_RECEIVED');
+
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'PURCHASE_CONFIRMED:', contains: fixture.runId } } }), 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'SUBSCRIPTION_RENEWED:', contains: fixture.runId } } }), 0);
+    const confirmed = await readEmail(paidPaymentEmailKey(first));
+    assert.equal(confirmed.row.purpose, 'PURCHASE_CONFIRMED');
+    assert.match(confirmed.payload.subject, /Compra confirmada/);
+    const renewed = await readEmail(paidPaymentEmailKey(renewal));
+    assert.equal(renewed.row.purpose, 'SUBSCRIPTION_RENEWED');
+    assert.match(renewed.payload.subject, /Assinatura renovada/);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'payment-success:', contains: fixture.runId } } }), 2);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 3);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('cobrança avulsa: o botão leva à página do monitor comprado, e o professor recebe a venda mesmo com repasse zero', skip, async () => {
+  const fixture = await createFixture(0, { providerSubscriptionId: null });
+  const paymentId = `pay-single-${fixture.runId}`;
+  try {
+    const result = await paidEvent(fixture, paymentId, '2026-09-10T12:00:00.000Z', { subscription: null });
+    assert.equal(result.accessGranted, true);
+
+    const confirmed = await readEmail(paidPaymentEmailKey(paymentId));
+    assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno\/materiais"/);
+    const sale = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', paymentId, 'PAID'));
+    assert.equal(sale.payload.to, fixture.teacher.email);
+    assert.ok(sale.html.includes('59,90'));
+    assert.ok(sale.html.includes('0,00'));
   } finally {
     await removeFixture(fixture);
   }
@@ -171,26 +215,44 @@ test('SUBSCRIPTION_CANCELED: aluno recebe o plano e até quando o acesso vale; D
   }
 });
 
-test('PAYMENT_REFUNDED: estorno total encerra o acesso, parcial mantém, e chargeback depois do estorno não gera outro e-mail', skip, async () => {
-  const total = await createFixture();
-  const partial = await createFixture();
+test('PAYMENT_REFUNDED total: valor estornado real, e chargeback pedido, em disputa ou aguardando reversão não geram e-mail', skip, async () => {
+  const withRefunds = await createFixture();
+  const withoutRefunds = await createFixture();
   try {
-    assert.equal((await subscriptionEvent(total, 'PAYMENT_REFUNDED', { id: `pay-refund-${total.runId}` })).updatedRows, 1);
-    assert.equal((await subscriptionEvent(total, 'PAYMENT_CHARGEBACK_REQUESTED', { id: `pay-refund-${total.runId}` }, '2026-10-06T12:00:00.000Z')).updatedRows, 1);
-    const refunded = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', `pay-refund-${total.runId}`, 'REFUNDED'));
-    assert.equal(refunded.payload.to, total.student.email);
-    assert.match(refunded.payload.subject, /Estorno realizado/);
-    assert.ok(refunded.html.includes(total.monitor.name));
-    assert.ok(refunded.html.includes('59,90'));
-    assert.ok(refunded.html.includes('acesso ao produto foi encerrado'));
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: total.runId } } }), 1);
+    const refundedPayment = { id: `pay-refund-${withRefunds.runId}`, value: 59.9, refunds: [{ value: 10, status: 'DONE' }, { value: 49.9, status: 'DONE' }, { value: 5, status: 'PENDING' }] };
+    assert.equal((await subscriptionEvent(withRefunds, 'PAYMENT_PARTIALLY_REFUNDED', { ...refundedPayment, refunds: [refundedPayment.refunds[0]] })).updatedRows, 1);
+    const partial = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', refundedPayment.id, 'PARTIALLY_REFUNDED:1'));
+    assert.ok(partial.html.includes('10,00'));
+    assert.equal(partial.html.includes('59,90'), false);
+    assert.ok(partial.html.includes('acesso ao produto permanece ativo'));
 
-    assert.equal((await subscriptionEvent(partial, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-partial-${partial.runId}` })).updatedRows, 1);
-    const partialEmail = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', `pay-partial-${partial.runId}`, 'PARTIALLY_REFUNDED'));
-    assert.ok(partialEmail.html.includes('acesso ao produto permanece ativo'));
+    assert.equal((await subscriptionEvent(withRefunds, 'PAYMENT_REFUNDED', refundedPayment, '2026-10-06T12:00:00.000Z')).updatedRows, 1);
+    const refunded = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', refundedPayment.id, 'REFUNDED'));
+    assert.equal(refunded.payload.to, withRefunds.student.email);
+    assert.match(refunded.payload.subject, /Estorno realizado/);
+    assert.equal(refunded.html.includes('59,90'), true);
+    assert.equal(refunded.html.includes('64,90'), false);
+    assert.ok(refunded.html.includes('acesso ao produto foi encerrado'));
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: withRefunds.runId } } }), 2);
+
+    const chargebackId = `pay-chargeback-${withoutRefunds.runId}`;
+    for (const [index, eventType] of ['PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL'].entries()) {
+      assert.equal((await subscriptionEvent(withoutRefunds, eventType, { id: chargebackId }, `2026-10-0${6 + index}T12:00:00.000Z`)).updatedRows, 1);
+    }
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: withoutRefunds.runId } } }), 0);
   } finally {
-    await removeFixture(total);
-    await removeFixture(partial);
+    await removeFixture(withRefunds);
+    await removeFixture(withoutRefunds);
+  }
+});
+
+test('PAYMENT_PARTIALLY_REFUNDED sem o valor estornado no webhook não gera e-mail com o valor total', skip, async () => {
+  const fixture = await createFixture();
+  try {
+    assert.equal((await subscriptionEvent(fixture, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-partial-novalue-${fixture.runId}`, value: 59.9 })).updatedRows, 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+  } finally {
+    await removeFixture(fixture);
   }
 });
 
@@ -214,7 +276,7 @@ test('webhook duplicado: o mesmo pagamento recebido duas vezes gera um único e-
     // Camada do repositório: dois eventos distintos para a mesma cobrança batem na mesma chave.
     await paidEvent(fixture, paymentId, '2026-09-10T12:05:00.000Z');
 
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'PURCHASE_CONFIRMED:', contains: fixture.runId } } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'payment-success:', contains: fixture.runId } } }), 1);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'TEACHER_NEW_SALE:', contains: fixture.runId } } }), 1);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 2);
   } finally {

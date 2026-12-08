@@ -13,8 +13,13 @@ import {
 /**
  * E-mails de compra (aluno e professor), gravados na caixa de saída dentro da mesma transação que aplica o webhook do Asaas.
  *
- * - Idempotência: `<purpose>:<asaasPaymentId | subscriptionId>:<evento>`. O webhook repetido gera um único e-mail.
- * - Assinatura: a 1ª cobrança paga dispara PURCHASE_CONFIRMED (+ TEACHER_NEW_SALE); as seguintes, SUBSCRIPTION_RENEWED.
+ * - Idempotência: `payment-success:<asaasPaymentId>` para o e-mail de pagamento aceito e
+ *   `<purpose>:<asaasPaymentId | subscriptionId>:<evento>` nos demais. O webhook repetido gera um único e-mail.
+ * - Assinatura: a 1ª cobrança da assinatura (por vencimento) dispara PURCHASE_CONFIRMED (+ TEACHER_NEW_SALE); as
+ *   seguintes, SUBSCRIPTION_RENEWED. As duas dividem a mesma chave por cobrança, então uma cobrança nunca gera as duas,
+ *   mesmo recebendo CONFIRMED e depois RECEIVED.
+ * - Estorno: só PAYMENT_REFUNDED e PAYMENT_PARTIALLY_REFUNDED avisam o aluno. Chargeback pedido, em disputa ou
+ *   aguardando reversão não gera e-mail.
  * - Turma patrocinada tem e-mails próprios (SponsoredSeatEmailIntents) e nunca passa por aqui.
  * - O professor recebe apenas nome do aluno, produto e valores; nunca e-mail ou CPF.
  * - Ambiente: com ASAAS_ENV=sandbox o processador da outbox só envia para EMAIL_SANDBOX_ALLOWED_RECIPIENTS; os demais
@@ -27,6 +32,12 @@ export type PurchaseEmailIntentsOptions = TransactionalEmailDeps & { frontBaseUr
 export const PURCHASE_EMAIL_PURPOSES = [
   'PURCHASE_CONFIRMED', 'TEACHER_NEW_SALE', 'PAYMENT_OVERDUE', 'SUBSCRIPTION_RENEWED', 'SUBSCRIPTION_CANCELED', 'PAYMENT_REFUNDED',
 ] as const;
+
+/** Chave única do e-mail de pagamento aceito, dividida por PURCHASE_CONFIRMED e SUBSCRIPTION_RENEWED. */
+export function paidPaymentEmailKey(paymentId: string) {
+  if (!paymentId.trim()) throw new Error('Paid payment email key requires a payment id');
+  return `payment-success:${paymentId.trim()}`;
+}
 export type PurchaseEmailPurpose = typeof PURCHASE_EMAIL_PURPOSES[number];
 
 /** Chave estável do e-mail. Eventos distintos da mesma cobrança (ex.: estorno total e parcial) geram e-mails distintos. */
@@ -37,7 +48,7 @@ export function purchaseEmailIdempotencyKey(purpose: PurchaseEmailPurpose, resou
 
 export type PurchaseConfirmedInput = {
   paymentId: string; studentName: string; studentEmail: string; productName: string; amountCents: number;
-  paymentMethod: string;
+  paymentMethod: string; accessUrl: string;
 };
 export type TeacherNewSaleInput = {
   paymentId: string; teacherName: string; teacherEmail: string; studentName: string; productName: string;
@@ -53,7 +64,7 @@ export type SubscriptionCanceledInput = {
   resourceId: string; studentName: string; studentEmail: string; planName: string; accessUntil: Date;
 };
 export type PaymentRefundedInput = {
-  paymentId: string; event: 'REFUNDED' | 'PARTIALLY_REFUNDED' | 'CHARGEBACK';
+  paymentId: string; event: 'REFUNDED' | `PARTIALLY_REFUNDED:${number}`;
   studentName: string; studentEmail: string; productName: string; refundedAmountCents: number; accessEffect: 'REVOKED' | 'KEPT';
 };
 
@@ -67,21 +78,21 @@ export class PurchaseEmailIntents {
     this.frontBaseUrl = (frontBaseUrl ?? process.env.PUBLIC_FRONT_URL ?? '').trim().replace(/\/+$/, '');
   }
 
-  /** Confirmação da 1ª cobrança que libera o acesso. Aluno. */
+  /** Confirmação da 1ª cobrança que libera o acesso. Aluno. O botão leva à página do produto comprado. */
   enqueuePurchaseConfirmed(tx: PurchaseEmailTransaction, input: PurchaseConfirmedInput) {
     return enqueueTransactionalEmail(tx, {
       purpose: 'PURCHASE_CONFIRMED',
       recipient: input.studentEmail,
-      idempotencyKey: purchaseEmailIdempotencyKey('PURCHASE_CONFIRMED', input.paymentId, 'PAID'),
+      idempotencyKey: paidPaymentEmailKey(input.paymentId),
       template: renderPurchaseConfirmedEmail,
       data: {
         studentName: input.studentName, productName: input.productName, amountCents: input.amountCents,
-        paymentMethod: input.paymentMethod, accessUrl: this.accessUrl(),
+        paymentMethod: input.paymentMethod, accessUrl: input.accessUrl,
       },
     }, this.deps);
   }
 
-  /** Nova venda para o dono do produto. Sem e-mail nem CPF do aluno. */
+  /** Nova venda para o dono do produto, mesmo com repasse zero. Sem e-mail nem CPF do aluno. */
   enqueueTeacherNewSale(tx: PurchaseEmailTransaction, input: TeacherNewSaleInput) {
     return enqueueTransactionalEmail(tx, {
       purpose: 'TEACHER_NEW_SALE',
@@ -112,7 +123,7 @@ export class PurchaseEmailIntents {
     return enqueueTransactionalEmail(tx, {
       purpose: 'SUBSCRIPTION_RENEWED',
       recipient: input.studentEmail,
-      idempotencyKey: purchaseEmailIdempotencyKey('SUBSCRIPTION_RENEWED', input.paymentId, 'PAID'),
+      idempotencyKey: paidPaymentEmailKey(input.paymentId),
       template: renderSubscriptionRenewedEmail,
       data: { studentName: input.studentName, planName: input.planName, amountCents: input.amountCents, nextDueAt: input.nextDueAt },
     }, this.deps);
@@ -141,8 +152,13 @@ export class PurchaseEmailIntents {
     }, this.deps);
   }
 
-  /** Página inicial do aluno logado; o monitor comprado aparece lá junto dos demais. */
-  private accessUrl() {
+  /** Página do aluno com o conteúdo dos monitores comprados. Não existe rota pública por monitor. */
+  monitorUrl() {
+    return `${this.frontBaseUrl}/areadoaluno/materiais`;
+  }
+
+  /** Área do aluno, usada quando a compra é uma assinatura de plano. */
+  studentAreaUrl() {
     return `${this.frontBaseUrl}/areadoaluno`;
   }
 }

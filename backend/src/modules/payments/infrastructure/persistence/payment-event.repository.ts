@@ -493,24 +493,30 @@ export class PaymentEventRepository {
       return;
     }
 
-    // Estorno e chargeback são revogação: um segundo evento de revogação não gera outro e-mail.
-    const alreadyRevoked = context.subscription.accessRevocationReason === 'REFUND' || context.subscription.accessRevocationReason === 'CHARGEBACK';
-    if (alreadyRevoked || !context.paymentId) return;
+    // Só o estorno concluído (total ou parcial) avisa o aluno; chargeback em andamento não gera e-mail.
+    if (input.eventType === 'PAYMENT_PARTIALLY_REFUNDED' && context.subscription.accessRevocationReason === 'REFUND') return;
+    if (!context.paymentId) return;
     const partial = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
+    const refund = readRefundedCents(paymentPayload);
+    const refundedAmountCents = refund?.totalDoneCents ?? (partial ? null : context.amountCents);
+    // Estorno parcial sem o valor no webhook: sem o valor real, não há e-mail a enviar.
+    if (refundedAmountCents === null) return;
     await purchaseEmails.enqueuePaymentRefunded(transaction, {
-      ...common, paymentId: context.paymentId, event: input.eventType === 'PAYMENT_REFUNDED' ? 'REFUNDED' : partial ? 'PARTIALLY_REFUNDED' : 'CHARGEBACK',
-      // O webhook do Asaas lido aqui não traz o valor estornado; usa-se o valor da cobrança.
-      refundedAmountCents: context.amountCents, accessEffect: partial ? 'KEPT' : 'REVOKED',
+      ...common, paymentId: context.paymentId,
+      event: partial ? `PARTIALLY_REFUNDED:${refund?.doneCount ?? 0}` : 'REFUNDED',
+      refundedAmountCents, accessEffect: partial ? 'KEPT' : 'REVOKED',
     });
   }
 
   private isPurchaseEmailEvent(eventType: string) {
     return eventType === 'PAYMENT_OVERDUE' || eventType === 'SUBSCRIPTION_DELETED' || eventType === 'SUBSCRIPTION_INACTIVATED'
-      || eventType === 'PAYMENT_REFUNDED' || eventType === 'PAYMENT_PARTIALLY_REFUNDED'
-      || eventType === 'PAYMENT_CHARGEBACK_REQUESTED' || eventType === 'PAYMENT_CHARGEBACK_DISPUTE';
+      || eventType === 'PAYMENT_REFUNDED' || eventType === 'PAYMENT_PARTIALLY_REFUNDED';
   }
 
-  /** Confirmação de pagamento de uma compra comum (não patrocinada): 1ª cobrança = compra, seguintes = renovação. */
+  /**
+   * Pagamento aceito de uma compra comum (não patrocinada). A decisão entre compra e renovação vem só da posição da
+   * própria cobrança na assinatura, pelo vencimento vindo do Asaas (dado estável), e nunca do estado das outras.
+   */
   private async enqueuePaidEmails(transaction: Prisma.TransactionClient, context: {
     input: { eventType: string }; payment: Record<string, unknown>;
     order: { studentId: string }; subscription: { id: string; providerSubscriptionId: string | null };
@@ -521,29 +527,41 @@ export class PaymentEventRepository {
     const purchaseEmails = this.purchaseEmails!;
     const providerPaymentId = readString(payment.id);
     if (!providerPaymentId) return;
-    const priorPaidCharges = await transaction.paymentCharge.count({
-      where: { subscriptionId: context.subscription.id, id: { not: context.chargeId }, status: { in: ['CONFIRMED', 'RECEIVED'] } },
+    const ownCharge = await transaction.paymentCharge.findUnique({
+      where: { id: context.chargeId }, select: { dueDate: true, createdAt: true },
     });
-    const isSubscriptionCharge = Boolean(readString(payment.subscription) ?? context.subscription.providerSubscriptionId);
-    if (priorPaidCharges > 0 && !isSubscriptionCharge) return;
+    const earlierCharge = await transaction.paymentCharge.findFirst({
+      where: {
+        subscriptionId: context.subscription.id,
+        id: { not: context.chargeId },
+        ...(ownCharge?.dueDate
+          ? { OR: [{ dueDate: { lt: ownCharge.dueDate } }, { dueDate: ownCharge.dueDate, createdAt: { lt: ownCharge.createdAt } }] }
+          : { createdAt: { lt: ownCharge?.createdAt ?? new Date() } }),
+      },
+      select: { id: true },
+    });
+    const isFirstCharge = !earlierCharge;
+    const isPlanSubscription = Boolean(readString(payment.subscription) ?? context.subscription.providerSubscriptionId);
+    // Cobrança avulsa de um pedido que já tem outras cobranças: não é compra nova nem renovação de plano.
+    if (!isFirstCharge && !isPlanSubscription) return;
     const student = await transaction.student.findUnique({ where: { id: context.order.studentId }, select: { fullName: true, email: true } });
     const monitor = await transaction.monitor.findUnique({ where: { id: context.item.monitorId }, select: { name: true } });
     if (!student || !monitor) return;
 
-    if (priorPaidCharges === 0) {
+    if (isFirstCharge) {
       await purchaseEmails.enqueuePurchaseConfirmed(transaction, {
         paymentId: providerPaymentId, studentName: student.fullName, studentEmail: student.email, productName: monitor.name,
         amountCents: context.amountCents, paymentMethod: readString(payment.billingType) ?? '',
+        accessUrl: isPlanSubscription ? purchaseEmails.studentAreaUrl() : purchaseEmails.monitorUrl(),
       });
-      const teacherPercentage = Number(context.item.teacherPercentageSnapshot);
-      // Sem repasse ao professor (split 100% plataforma) não há venda para notificar.
-      if (teacherPercentage <= 0) return;
+      // Sem professor dono do produto não há venda a notificar; com repasse zero, o valor líquido vai como R$ 0,00.
       const teacher = await transaction.teacher.findUnique({ where: { id: context.item.teacherId }, select: { fullName: true, email: true } });
       if (!teacher) return;
       const split = await transaction.paymentSplit.findFirst({ where: { chargeId: context.chargeId, role: 'TEACHER' }, select: { expectedCents: true } });
       await purchaseEmails.enqueueTeacherNewSale(transaction, {
         paymentId: providerPaymentId, teacherName: teacher.fullName, teacherEmail: teacher.email, studentName: student.fullName, productName: monitor.name,
-        grossAmountCents: context.amountCents, teacherNetAmountCents: split?.expectedCents ?? Math.round(context.amountCents * teacherPercentage / 100),
+        grossAmountCents: context.amountCents,
+        teacherNetAmountCents: split?.expectedCents ?? Math.round(context.amountCents * Number(context.item.teacherPercentageSnapshot) / 100),
       });
       return;
     }
@@ -919,6 +937,23 @@ export type EffectivePaymentSplit = {
   settledCents: number | null;
   status: string;
 };
+
+/** Estornos concluídos informados no webhook (`payment.refunds[]`), ou null quando o webhook não traz a lista. */
+export function readRefundedCents(payment: Record<string, unknown>): { totalDoneCents: number; doneCount: number } | null {
+  if (!Array.isArray(payment.refunds)) return null;
+  let totalDoneCents = 0;
+  let doneCount = 0;
+  for (const entry of payment.refunds) {
+    const refund = asRecord(entry);
+    const status = readString(refund.status);
+    if (status && status.toUpperCase() !== 'DONE') continue;
+    const cents = readMoneyInCents(refund.value);
+    if (cents === null) continue;
+    totalDoneCents += cents;
+    doneCount += 1;
+  }
+  return { totalDoneCents, doneCount };
+}
 
 export function readEffectiveSplits(payload: unknown, grossCents: number, eventType: string): EffectivePaymentSplit[] {
   const root = asRecord(payload);
