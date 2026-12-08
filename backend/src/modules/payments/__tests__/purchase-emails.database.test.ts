@@ -5,7 +5,7 @@ import { prisma } from '../../../lib/prisma.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
 import { ProcessPaymentWebhookUseCase } from '../application/commands/process-webhook.use-case.js';
-import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
+import { PaymentEventRepository, type SubscriptionChargesLister } from '../infrastructure/persistence/payment-event.repository.js';
 import { paidPaymentEmailKey, purchaseEmailIdempotencyKey, PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
 
 // Mesma proteção dos outros testes de banco: só roda contra o banco descartável dedicado.
@@ -17,7 +17,16 @@ const cipher = new EmailOutboxCipher(Buffer.alloc(32, 21).toString('base64'));
 const outbox = new EmailOutboxRepository(cipher, undefined, 'SANDBOX');
 const FROM = 'MeuMonitor <noreply@example.test>';
 const purchaseEmails = new PurchaseEmailIntents({ outbox, from: FROM, frontBaseUrl: 'https://app.example.test' });
-const paymentEvents = new PaymentEventRepository(undefined, purchaseEmails);
+// Asaas mockado: por assinatura, a lista de cobranças ou null para simular indisponibilidade. Nunca uma chamada real.
+const asaasSubscriptions = new Map<string, Array<{ id: string; dueDate: Date | null }> | null>();
+const asaasCalls: string[] = [];
+const listSubscriptionCharges: SubscriptionChargesLister = async (subscriptionId) => {
+  asaasCalls.push(subscriptionId);
+  const listed = asaasSubscriptions.get(subscriptionId);
+  if (!listed) throw new Error('Asaas indisponível (mock)');
+  return listed;
+};
+const paymentEvents = new PaymentEventRepository(undefined, purchaseEmails, listSubscriptionCharges);
 
 after(async () => { if (canRun) await prisma.$disconnect(); });
 
@@ -48,9 +57,15 @@ async function createFixture(teacherPercentage = 50, options: { providerSubscrip
   return { runId, student, teacher, monitor, order, subscription, externalReference };
 }
 
+/** Cadastro no Asaas mockado das cobranças da assinatura do fixture, na ordem em que foram criadas. */
+function asaasCharges(fixture: Fixture, payments: Array<{ id: string; dueDate: string }>) {
+  if (fixture.subscription.providerSubscriptionId) asaasSubscriptions.set(fixture.subscription.providerSubscriptionId, payments.map((p) => ({ id: p.id, dueDate: new Date(p.dueDate) })));
+}
+
 async function removeFixture(fixture: Fixture) {
   const { student, teacher, monitor, order, subscription } = fixture;
   await prisma.emailOutboxMessage.deleteMany({ where: { idempotencyKey: { contains: fixture.runId } } });
+  if (subscription.providerSubscriptionId) asaasSubscriptions.delete(subscription.providerSubscriptionId);
   await prisma.paymentAuditEntry.deleteMany({ where: { studentId: student.id } });
   await prisma.studentEnrollment.deleteMany({ where: { studentId: student.id } });
   await prisma.studentSubscription.deleteMany({ where: { studentId: student.id } });
@@ -61,6 +76,11 @@ async function removeFixture(fixture: Fixture) {
   await prisma.monitor.deleteMany({ where: { id: monitor.id } });
   await prisma.teacher.deleteMany({ where: { id: teacher.id } });
   await prisma.student.deleteMany({ where: { id: student.id } });
+}
+
+async function readEmailAfter(key: string, apply: () => Promise<unknown>) {
+  await apply();
+  return readEmail(key);
 }
 
 async function readEmail(key: string) {
@@ -89,6 +109,7 @@ function subscriptionEvent(fixture: Fixture, eventType: string, payment: Record<
 
 test('PURCHASE_CONFIRMED e TEACHER_NEW_SALE: 1ª cobrança gera um e-mail para o aluno e um para o professor, sem e-mail nem CPF do aluno', skip, async () => {
   const fixture = await createFixture();
+  asaasCharges(fixture, [{ id: `pay-first-${fixture.runId}`, dueDate: '2026-09-10' }]);
   try {
     const result = await paidEvent(fixture, `pay-first-${fixture.runId}`, '2026-09-10T12:00:00.000Z');
     assert.equal(result.accessGranted, true);
@@ -100,8 +121,8 @@ test('PURCHASE_CONFIRMED e TEACHER_NEW_SALE: 1ª cobrança gera um e-mail para o
     assert.ok(confirmed.html.includes(fixture.monitor.name));
     assert.ok(confirmed.html.includes('59,90'));
     assert.ok(confirmed.html.includes('Pix'));
-    // Assinatura de plano: o botão leva à área do aluno.
-    assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno"/);
+    // Compra de monitor: o botão leva aos agentes do aluno.
+    assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno\/agentes"/);
 
     const sale = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', `pay-first-${fixture.runId}`, 'PAID'));
     assert.equal(sale.payload.to, fixture.teacher.email);
@@ -121,6 +142,7 @@ test('PURCHASE_CONFIRMED e TEACHER_NEW_SALE: 1ª cobrança gera um e-mail para o
 
 test('SUBSCRIPTION_RENEWED: a 2ª cobrança da assinatura gera só a renovação, nunca outra confirmação de compra', skip, async () => {
   const fixture = await createFixture();
+  asaasCharges(fixture, [{ id: `pay-renew-1-${fixture.runId}`, dueDate: '2026-09-10' }, { id: `pay-renew-2-${fixture.runId}`, dueDate: '2026-10-10' }]);
   try {
     await paidEvent(fixture, `pay-renew-1-${fixture.runId}`, '2026-09-10T12:00:00.000Z');
     const second = await paidEvent(fixture, `pay-renew-2-${fixture.runId}`, '2026-10-10T12:00:00.000Z');
@@ -143,6 +165,8 @@ test('sequência de cobranças: 1ª CONFIRMED, renovação CONFIRMED, RECEIVED d
   const fixture = await createFixture();
   const first = `pay-seq-1-${fixture.runId}`;
   const renewal = `pay-seq-2-${fixture.runId}`;
+  asaasCharges(fixture, [{ id: first, dueDate: '2026-09-10' }, { id: renewal, dueDate: '2026-10-10' }]);
+  asaasCalls.length = 0;
   try {
     await paidEvent(fixture, first, '2026-09-10T12:00:00.000Z', { dueDate: '2026-09-10T00:00:00.000Z' });
     await paidEvent(fixture, renewal, '2026-10-10T12:00:00.000Z', { dueDate: '2026-10-10T00:00:00.000Z' });
@@ -159,6 +183,58 @@ test('sequência de cobranças: 1ª CONFIRMED, renovação CONFIRMED, RECEIVED d
     assert.match(renewed.payload.subject, /Assinatura renovada/);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'payment-success:', contains: fixture.runId } } }), 2);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 3);
+    // A identidade da 1ª cobrança é consultada no Asaas uma vez e gravada na assinatura.
+    assert.equal(asaasCalls.length, 1);
+    assert.equal((await prisma.paymentSubscription.findUnique({ where: { id: fixture.subscription.id }, select: { firstChargePaymentId: true } }))?.firstChargePaymentId, first);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('renovação antes da 1ª cobrança: com a lista do Asaas, gera só SUBSCRIPTION_RENEWED e nenhum aviso ao professor; a 1ª chegando depois gera a compra', skip, async () => {
+  const fixture = await createFixture();
+  const first = `pay-late-1-${fixture.runId}`;
+  const renewal = `pay-late-2-${fixture.runId}`;
+  asaasCharges(fixture, [{ id: first, dueDate: '2026-09-10' }, { id: renewal, dueDate: '2026-10-10' }]);
+  try {
+    await paidEvent(fixture, renewal, '2026-10-10T12:00:00.000Z');
+    const renewed = await readEmail(paidPaymentEmailKey(renewal));
+    assert.equal(renewed.row.purpose, 'SUBSCRIPTION_RENEWED');
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 1);
+
+    await paidEvent(fixture, first, '2026-09-10T12:00:00.000Z');
+    assert.equal((await readEmail(paidPaymentEmailKey(first))).row.purpose, 'PURCHASE_CONFIRMED');
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 1);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('Asaas indisponível: o webhook falha para ser reprocessado, sem e-mail e sem gravar a cobrança', skip, async () => {
+  const fixture = await createFixture();
+  const paymentId = `pay-asdown-${fixture.runId}`;
+  const payload = { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9, netValue: 58.5, billingType: 'PIX', clientPaymentDate: '2026-09-10T12:00:00.000Z' } };
+  try {
+    await assert.rejects(paidEvent(fixture, paymentId, '2026-09-10T12:00:00.000Z'), /indisponível/);
+    assert.equal(await prisma.paymentCharge.count({ where: { providerPaymentId: paymentId } }), 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+
+    // Pela camada do use case: o evento é marcado como falha (nova tentativa pela fila) e o erro segue para a task.
+    let failed: string[] = [];
+    const inbox = {
+      claim: async () => ({ id: `evt-asdown-${fixture.runId}`, eventType: 'PAYMENT_CONFIRMED', environment: 'SANDBOX', attempts: 0, payload, createdAt: new Date('2026-09-10T12:00:00.000Z') }),
+      markProcessed: async () => {}, markWaitingCorrelation: async () => {}, markIgnored: async () => {},
+      markFailed: async (eventId: string) => { failed.push(eventId); },
+    };
+    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, paymentEvents);
+    await assert.rejects(useCase.execute(`evt-asdown-${fixture.runId}`), /indisponível/);
+    assert.deepEqual(failed, [`evt-asdown-${fixture.runId}`]);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+
+    // Com o Asaas de volta, o reprocessamento envia normalmente.
+    asaasCharges(fixture, [{ id: paymentId, dueDate: '2026-09-10' }]);
+    assert.equal((await readEmailAfter(paidPaymentEmailKey(paymentId), () => paidEvent(fixture, paymentId, '2026-09-10T12:00:00.000Z'))).row.purpose, 'PURCHASE_CONFIRMED');
   } finally {
     await removeFixture(fixture);
   }
@@ -172,7 +248,7 @@ test('cobrança avulsa: o botão leva à página do monitor comprado, e o profes
     assert.equal(result.accessGranted, true);
 
     const confirmed = await readEmail(paidPaymentEmailKey(paymentId));
-    assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno\/materiais"/);
+    assert.match(confirmed.html, /href="https:\/\/app\.example\.test\/areadoaluno\/agentes"/);
     const sale = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', paymentId, 'PAID'));
     assert.equal(sale.payload.to, fixture.teacher.email);
     assert.ok(sale.html.includes('59,90'));
@@ -221,7 +297,7 @@ test('PAYMENT_REFUNDED total: valor estornado real, e chargeback pedido, em disp
   try {
     const refundedPayment = { id: `pay-refund-${withRefunds.runId}`, value: 59.9, refunds: [{ value: 10, status: 'DONE' }, { value: 49.9, status: 'DONE' }, { value: 5, status: 'PENDING' }] };
     assert.equal((await subscriptionEvent(withRefunds, 'PAYMENT_PARTIALLY_REFUNDED', { ...refundedPayment, refunds: [refundedPayment.refunds[0]] })).updatedRows, 1);
-    const partial = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', refundedPayment.id, 'PARTIALLY_REFUNDED:1'));
+    const partial = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', refundedPayment.id, 'PARTIALLY_REFUNDED'));
     assert.ok(partial.html.includes('10,00'));
     assert.equal(partial.html.includes('59,90'), false);
     assert.ok(partial.html.includes('acesso ao produto permanece ativo'));
@@ -246,19 +322,53 @@ test('PAYMENT_REFUNDED total: valor estornado real, e chargeback pedido, em disp
   }
 });
 
-test('PAYMENT_PARTIALLY_REFUNDED sem o valor estornado no webhook não gera e-mail com o valor total', skip, async () => {
-  const fixture = await createFixture();
+test('estorno com valor ausente: refunds vazio ou ausente nunca vira R$ 0,00; total usa payment.value, parcial não envia', skip, async () => {
+  const totalEmpty = await createFixture();
+  const totalNoValue = await createFixture();
+  const partialEmpty = await createFixture();
+  const partialAbsent = await createFixture();
   try {
-    assert.equal((await subscriptionEvent(fixture, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-partial-novalue-${fixture.runId}`, value: 59.9 })).updatedRows, 1);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+    // Total com refunds:[] e payment.value diferente do preço do item: usa o valor do pagamento.
+    assert.equal((await subscriptionEvent(totalEmpty, 'PAYMENT_REFUNDED', { id: `pay-ref-empty-${totalEmpty.runId}`, value: 45, refunds: [] })).updatedRows, 1);
+    const email = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', `pay-ref-empty-${totalEmpty.runId}`, 'REFUNDED'));
+    assert.ok(email.html.includes('45,00'));
+    assert.equal(email.html.includes('59,90'), false);
+    assert.equal(email.html.includes('R$ 0,00'), false);
+
+    // Total sem refunds e sem payment.value: não envia, em vez de usar o preço do item.
+    assert.equal((await subscriptionEvent(totalNoValue, 'PAYMENT_REFUNDED', { id: `pay-ref-novalue-${totalNoValue.runId}` })).updatedRows, 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: totalNoValue.runId } } }), 0);
+
+    assert.equal((await subscriptionEvent(partialEmpty, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-par-empty-${partialEmpty.runId}`, value: 45, refunds: [] })).updatedRows, 1);
+    assert.equal((await subscriptionEvent(partialEmpty, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-par-invalid-${partialEmpty.runId}`, value: 45, refunds: [{ value: 'x', status: 'DONE' }] }, '2026-10-07T12:00:00.000Z')).updatedRows, 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: partialEmpty.runId } } }), 0);
+
+    assert.equal((await subscriptionEvent(partialAbsent, 'PAYMENT_PARTIALLY_REFUNDED', { id: `pay-par-absent-${partialAbsent.runId}`, value: 45 })).updatedRows, 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: partialAbsent.runId } } }), 0);
   } finally {
-    await removeFixture(fixture);
+    for (const fixture of [totalEmpty, totalNoValue, partialEmpty, partialAbsent]) await removeFixture(fixture);
   }
+});
+
+test('botão de acesso por tipo de compra: monitor, curso e plano', skip, async () => {
+  const enqueued: Array<{ key: string; html: string }> = [];
+  const intents = new PurchaseEmailIntents({
+    from: FROM, frontBaseUrl: 'https://app.example.test',
+    outbox: { enqueue: async (_tx: never, input: { idempotencyKey: string; payload: { html: string } }) => { enqueued.push({ key: input.idempotencyKey, html: input.payload.html }); return { id: randomUUID(), duplicate: false }; } },
+  });
+  const base = { paymentId: randomUUID(), studentName: 'Aluno de Teste', studentEmail: 'aluno@example.test', productName: 'Produto de Teste', amountCents: 5990, paymentMethod: 'PIX' };
+  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.monitorUrl() });
+  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.courseUrl('curso-123') });
+  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.studentAreaUrl() });
+  assert.match(enqueued[0]!.html, /href="https:\/\/app\.example\.test\/areadoaluno\/agentes"/);
+  assert.match(enqueued[1]!.html, /href="https:\/\/app\.example\.test\/areadoaluno\/cursos\/curso-123"/);
+  assert.match(enqueued[2]!.html, /href="https:\/\/app\.example\.test\/areadoaluno"/);
 });
 
 test('webhook duplicado: o mesmo pagamento recebido duas vezes gera um único e-mail de cada', skip, async () => {
   const fixture = await createFixture();
   const paymentId = `pay-duplicate-${fixture.runId}`;
+  asaasCharges(fixture, [{ id: paymentId, dueDate: '2026-09-10' }]);
   const payload = { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9, netValue: 58.5, billingType: 'PIX', clientPaymentDate: '2026-09-10T12:00:00.000Z' } };
   try {
     // Camada do use case: a 2ª entrega não consegue reivindicar o evento e é ignorada.
@@ -269,7 +379,7 @@ test('webhook duplicado: o mesmo pagamento recebido duas vezes gera um único e-
       markWaitingCorrelation: async () => {},
       markFailed: async () => {},
     };
-    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, new PaymentEventRepository(undefined, purchaseEmails));
+    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, new PaymentEventRepository(undefined, purchaseEmails, listSubscriptionCharges));
     assert.equal((await useCase.execute(`evt-duplicate-${fixture.runId}`)).skipped, false);
     assert.deepEqual(await useCase.execute(`evt-duplicate-${fixture.runId}`), { skipped: true });
 

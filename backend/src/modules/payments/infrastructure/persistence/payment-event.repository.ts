@@ -42,8 +42,38 @@ export function isSponsoredBatchTerminalForPayment(status: string, billingInterv
   return status === 'EXPIRED' && !(billingInterval === 'MONTHLY' && billingType === 'PIX');
 }
 
+/** Cobranças de uma assinatura no Asaas (GET /subscriptions/{id}/payments), com o vencimento de cada uma. */
+export type SubscriptionChargesLister = (providerSubscriptionId: string) => Promise<Array<{ id: string; dueDate: Date | null }>>;
+
+export class TransientPurchaseEmailError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransientPurchaseEmailError';
+  }
+}
+
+/**
+ * Menor vencimento da lista é a 1ª cobrança; no empate, o menor id. Lança erro transitório quando a lista não permite
+ * concluir, para o webhook ser reprocessado sem e-mail.
+ */
+export function resolveFirstSubscriptionCharge(paymentId: string, charges: Array<{ id: string; dueDate: Date | null }>): string {
+  if (!charges.length || !charges.some((charge) => charge.id === paymentId)) {
+    throw new TransientPurchaseEmailError('Asaas subscription charge list does not include the payment');
+  }
+  const sorted = [...charges].sort((a, b) => {
+    const aTime = a.dueDate?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const bTime = b.dueDate?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    return aTime - bTime || a.id.localeCompare(b.id);
+  });
+  return sorted[0]!.id;
+}
+
 export class PaymentEventRepository {
-  constructor(private readonly sponsoredEmails?: SponsoredSeatEmailIntents, private readonly purchaseEmails?: PurchaseEmailIntents) {}
+  constructor(
+    private readonly sponsoredEmails?: SponsoredSeatEmailIntents,
+    private readonly purchaseEmails?: PurchaseEmailIntents,
+    private readonly listSubscriptionCharges?: SubscriptionChargesLister,
+  ) {}
 
   async applyCheckoutEvent(input: { environment: string; eventId: string; eventType: string; payload: unknown; occurredAt: Date }): Promise<CheckoutEventResult> {
     const payload = asRecord(input.payload);
@@ -497,13 +527,14 @@ export class PaymentEventRepository {
     if (input.eventType === 'PAYMENT_PARTIALLY_REFUNDED' && context.subscription.accessRevocationReason === 'REFUND') return;
     if (!context.paymentId) return;
     const partial = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
-    const refund = readRefundedCents(paymentPayload);
-    const refundedAmountCents = refund?.totalDoneCents ?? (partial ? null : context.amountCents);
-    // Estorno parcial sem o valor no webhook: sem o valor real, não há e-mail a enviar.
+    // Valor estornado real: estornos concluídos do webhook; no estorno total sem eles, o valor do próprio pagamento.
+    const refundedAmountCents = readRefundedCents(paymentPayload)
+      ?? (partial ? null : readMoneyInCents(paymentPayload.value));
+    // Sem o valor real não há e-mail a enviar: nunca se usa o preço do item nem R$ 0,00.
     if (refundedAmountCents === null) return;
     await purchaseEmails.enqueuePaymentRefunded(transaction, {
       ...common, paymentId: context.paymentId,
-      event: partial ? `PARTIALLY_REFUNDED:${refund?.doneCount ?? 0}` : 'REFUNDED',
+      event: partial ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
       refundedAmountCents, accessEffect: partial ? 'KEPT' : 'REVOKED',
     });
   }
@@ -514,33 +545,33 @@ export class PaymentEventRepository {
   }
 
   /**
-   * Pagamento aceito de uma compra comum (não patrocinada). A decisão entre compra e renovação vem só da posição da
-   * própria cobrança na assinatura, pelo vencimento vindo do Asaas (dado estável), e nunca do estado das outras.
+   * 1ª cobrança da assinatura. Compra avulsa (sem assinatura no Asaas) é sempre a 1ª. Sem a identidade gravada, consulta
+   * o Asaas; se ele falhar ou não responder de forma usável, o erro sobe para o webhook ser reprocessado sem e-mail.
+   */
+  private async resolveFirstCharge(input: { providerPaymentId: string; providerSubscriptionId: string | null; known: string | null }) {
+    if (!input.providerSubscriptionId) return { first: input.providerPaymentId, toRecord: false };
+    if (input.known) return { first: input.known, toRecord: false };
+    if (!this.purchaseEmails) return { first: input.providerPaymentId, toRecord: false };
+    if (!this.listSubscriptionCharges) throw new TransientPurchaseEmailError('Asaas subscription charge lister is not configured');
+    const first = resolveFirstSubscriptionCharge(input.providerPaymentId, await this.listSubscriptionCharges(input.providerSubscriptionId));
+    return { first, toRecord: true };
+  }
+
+  /**
+   * Pagamento aceito de uma compra comum (não patrocinada). A decisão entre compra e renovação vem da identidade da
+   * 1ª cobrança da assinatura (resolvida com o Asaas e gravada em firstChargePaymentId), nunca do estado das outras.
    */
   private async enqueuePaidEmails(transaction: Prisma.TransactionClient, context: {
     input: { eventType: string }; payment: Record<string, unknown>;
     order: { studentId: string }; subscription: { id: string; providerSubscriptionId: string | null };
     item: { monitorId: string; teacherId: string; teacherPercentageSnapshot: Prisma.Decimal };
-    chargeId: string; amountCents: number; nextDueAt: Date;
+    chargeId: string; amountCents: number; nextDueAt: Date; isFirstCharge: boolean; isPlanSubscription: boolean;
   }) {
     const { payment } = context;
     const purchaseEmails = this.purchaseEmails!;
     const providerPaymentId = readString(payment.id);
     if (!providerPaymentId) return;
-    const ownCharge = await transaction.paymentCharge.findUnique({
-      where: { id: context.chargeId }, select: { dueDate: true, createdAt: true },
-    });
-    const earlierCharge = await transaction.paymentCharge.findFirst({
-      where: {
-        subscriptionId: context.subscription.id,
-        id: { not: context.chargeId },
-        ...(ownCharge?.dueDate
-          ? { OR: [{ dueDate: { lt: ownCharge.dueDate } }, { dueDate: ownCharge.dueDate, createdAt: { lt: ownCharge.createdAt } }] }
-          : { createdAt: { lt: ownCharge?.createdAt ?? new Date() } }),
-      },
-      select: { id: true },
-    });
-    const isFirstCharge = !earlierCharge;
+    const isFirstCharge = context.isFirstCharge;
     const isPlanSubscription = Boolean(readString(payment.subscription) ?? context.subscription.providerSubscriptionId);
     // Cobrança avulsa de um pedido que já tem outras cobranças: não é compra nova nem renovação de plano.
     if (!isFirstCharge && !isPlanSubscription) return;
@@ -552,7 +583,7 @@ export class PaymentEventRepository {
       await purchaseEmails.enqueuePurchaseConfirmed(transaction, {
         paymentId: providerPaymentId, studentName: student.fullName, studentEmail: student.email, productName: monitor.name,
         amountCents: context.amountCents, paymentMethod: readString(payment.billingType) ?? '',
-        accessUrl: isPlanSubscription ? purchaseEmails.studentAreaUrl() : purchaseEmails.monitorUrl(),
+        accessUrl: context.item.monitorId ? purchaseEmails.monitorUrl() : purchaseEmails.studentAreaUrl(),
       });
       // Sem professor dono do produto não há venda a notificar; com repasse zero, o valor líquido vai como R$ 0,00.
       const teacher = await transaction.teacher.findUnique({ where: { id: context.item.teacherId }, select: { fullName: true, email: true } });
@@ -769,7 +800,7 @@ export class PaymentEventRepository {
         billingInterval: true,
         serviceMonths: true,
         items: { take: 1, select: { id: true, monitorId: true, priceCentsSnapshot: true } },
-        subscription: { select: { id: true, status: true, accessRevocationReason: true, providerSubscriptionId: true, currentPeriodStart: true, currentPeriodEnd: true, items: { take: 1, select: { id: true, monitorId: true, teacherId: true, teacherPercentageSnapshot: true, priceCentsSnapshot: true } } } },
+        subscription: { select: { id: true, status: true, accessRevocationReason: true, providerSubscriptionId: true, firstChargePaymentId: true, currentPeriodStart: true, currentPeriodEnd: true, items: { take: 1, select: { id: true, monitorId: true, teacherId: true, teacherPercentageSnapshot: true, priceCentsSnapshot: true } } } },
       },
     });
     if (!order?.subscription || !order.items[0] || !order.subscription.items[0]) {
@@ -780,6 +811,9 @@ export class PaymentEventRepository {
     const orderItem = order.items[0];
     const subscription = order.subscription;
     const subscriptionItem = subscription.items[0]!;
+    const providerSubscriptionId = readString(payment.subscription) ?? subscription.providerSubscriptionId ?? null;
+    // Identidade da 1ª cobrança: consultada no Asaas uma vez por assinatura, antes da transação, e gravada nela.
+    const firstChargePaymentId = await this.resolveFirstCharge({ providerPaymentId, providerSubscriptionId, known: subscription.firstChargePaymentId });
     const valueCents = readMoneyInCents(payment.value) ?? orderItem.priceCentsSnapshot;
     const providerPaymentDate = readDate(payment.clientPaymentDate) ?? readDate(payment.paymentDate) ?? readDate(payment.dateCreated);
     const paymentPeriodStart = providerPaymentDate ?? input.occurredAt;
@@ -800,7 +834,6 @@ export class PaymentEventRepository {
     }
     const status = input.eventType === 'PAYMENT_RECEIVED' ? 'RECEIVED' : 'CONFIRMED';
     const dueDate = readDate(payment.dueDate);
-    const providerSubscriptionId = readString(payment.subscription);
     const netCents = readMoneyInCents(payment.netValue);
     const feeCents = netCents === null ? null : valueCents - netCents;
 
@@ -896,7 +929,7 @@ export class PaymentEventRepository {
         else await transaction.paymentSplit.create({ data: { chargeId: charge.id, contractedPercentage: index === 0 ? teacherPercentage : observed.effectivePercentage, ...observedData } });
       }
 
-      await transaction.paymentSubscription.update({ where: { id: currentSubscription.id }, data: { status: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? 'CANCELLED' : 'ACTIVE', accessRevocationReason: recoveredFromChargeback ? null : undefined, cancelledAt: recoveredFromChargeback ? null : undefined, cancelAtPeriodEnd: recoveredFromChargeback ? false : undefined, providerSubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, nextDueDate: periodEnd, lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId } });
+      await transaction.paymentSubscription.update({ where: { id: currentSubscription.id }, data: { ...(firstChargePaymentId.toRecord ? { firstChargePaymentId: firstChargePaymentId.first } : {}), status: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? 'CANCELLED' : 'ACTIVE', accessRevocationReason: recoveredFromChargeback ? null : undefined, cancelledAt: recoveredFromChargeback ? null : undefined, cancelAtPeriodEnd: recoveredFromChargeback ? false : undefined, providerSubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, nextDueDate: periodEnd, lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId } });
       console.log('Assinatura financeira ativada', { event: 'payments.subscription_activated', tableName: 'payment_subscriptions', eventId: input.eventId, subscriptionId: currentSubscription.id, providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd });
       await transaction.paymentSubscriptionItem.update({ where: { id: currentSubscriptionItem.id }, data: { status: 'ACTIVE' } });
 
@@ -915,7 +948,10 @@ export class PaymentEventRepository {
       console.log('Enrollment do aluno atualizado', { event: 'payments.student_enrollment_upserted', tableName: 'student_enrollments', eventId: input.eventId, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, paymentSubscriptionItemId: currentSubscriptionItem.id });
       await transaction.paymentOrder.update({ where: { id: currentOrder.id }, data: { status: 'PAYMENT_CONFIRMED' } });
       if (this.purchaseEmails) {
-        await this.enqueuePaidEmails(transaction, { input, payment, order: currentOrder, subscription: currentSubscription, item: currentSubscriptionItem, chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: periodEnd });
+        await this.enqueuePaidEmails(transaction, {
+          input, payment, order: currentOrder, subscription: currentSubscription, item: currentSubscriptionItem, chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: periodEnd,
+          isFirstCharge: providerPaymentId === firstChargePaymentId.first, isPlanSubscription: Boolean(providerSubscriptionId),
+        });
       }
       return { charge, accessGranted: true, state: 'PAYMENT_ACCESS_APPLIED' };
     });
@@ -938,21 +974,22 @@ export type EffectivePaymentSplit = {
   status: string;
 };
 
-/** Estornos concluídos informados no webhook (`payment.refunds[]`), ou null quando o webhook não traz a lista. */
-export function readRefundedCents(payment: Record<string, unknown>): { totalDoneCents: number; doneCount: number } | null {
+/**
+ * Soma dos estornos concluídos (`payment.refunds[]` com status DONE) informados no webhook. Lista ausente, vazia ou sem
+ * entrada válida é valor AUSENTE (null), nunca R$ 0,00.
+ */
+export function readRefundedCents(payment: Record<string, unknown>): number | null {
   if (!Array.isArray(payment.refunds)) return null;
-  let totalDoneCents = 0;
-  let doneCount = 0;
+  let totalDoneCents: number | null = null;
   for (const entry of payment.refunds) {
     const refund = asRecord(entry);
     const status = readString(refund.status);
     if (status && status.toUpperCase() !== 'DONE') continue;
     const cents = readMoneyInCents(refund.value);
     if (cents === null) continue;
-    totalDoneCents += cents;
-    doneCount += 1;
+    totalDoneCents = (totalDoneCents ?? 0) + cents;
   }
-  return { totalDoneCents, doneCount };
+  return totalDoneCents;
 }
 
 export function readEffectiveSplits(payload: unknown, grossCents: number, eventType: string): EffectivePaymentSplit[] {

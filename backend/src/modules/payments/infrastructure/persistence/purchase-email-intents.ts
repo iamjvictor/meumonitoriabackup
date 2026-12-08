@@ -15,7 +15,7 @@ import {
  *
  * - Idempotência: `payment-success:<asaasPaymentId>` para o e-mail de pagamento aceito e
  *   `<purpose>:<asaasPaymentId | subscriptionId>:<evento>` nos demais. O webhook repetido gera um único e-mail.
- * - Assinatura: a 1ª cobrança da assinatura (por vencimento) dispara PURCHASE_CONFIRMED (+ TEACHER_NEW_SALE); as
+ * - Assinatura: a 1ª cobrança da assinatura (identidade consultada no Asaas e gravada) dispara PURCHASE_CONFIRMED (+ TEACHER_NEW_SALE); as
  *   seguintes, SUBSCRIPTION_RENEWED. As duas dividem a mesma chave por cobrança, então uma cobrança nunca gera as duas,
  *   mesmo recebendo CONFIRMED e depois RECEIVED.
  * - Estorno: só PAYMENT_REFUNDED e PAYMENT_PARTIALLY_REFUNDED avisam o aluno. Chargeback pedido, em disputa ou
@@ -64,7 +64,7 @@ export type SubscriptionCanceledInput = {
   resourceId: string; studentName: string; studentEmail: string; planName: string; accessUntil: Date;
 };
 export type PaymentRefundedInput = {
-  paymentId: string; event: 'REFUNDED' | `PARTIALLY_REFUNDED:${number}`;
+  paymentId: string; event: 'REFUNDED' | 'PARTIALLY_REFUNDED';
   studentName: string; studentEmail: string; productName: string; refundedAmountCents: number; accessEffect: 'REVOKED' | 'KEPT';
 };
 
@@ -152,9 +152,14 @@ export class PurchaseEmailIntents {
     }, this.deps);
   }
 
-  /** Página do aluno com o conteúdo dos monitores comprados. Não existe rota pública por monitor. */
+  /** Página dos agentes do aluno, onde os monitores comprados aparecem. A página não aceita parâmetro de monitor. */
   monitorUrl() {
-    return `${this.frontBaseUrl}/areadoaluno/materiais`;
+    return `${this.frontBaseUrl}/areadoaluno/agentes`;
+  }
+
+  /** Página de um curso comprado. */
+  courseUrl(courseId: string) {
+    return `${this.frontBaseUrl}/areadoaluno/cursos/${encodeURIComponent(courseId)}`;
   }
 
   /** Área do aluno, usada quando a compra é uma assinatura de plano. */

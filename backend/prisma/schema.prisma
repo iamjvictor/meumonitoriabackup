@@ -2521,6 +2521,7 @@ model PaymentSubscription {
   customerId             String?                   @map("customer_id") @db.Uuid
   environment            String                    @default("SANDBOX")
   providerSubscriptionId String?                   @map("provider_subscription_id")
+  firstChargePaymentId   String?                   @map("first_charge_payment_id") @db.VarChar(64)
   status                 String                    @default("PENDING")
   splitStatus            String?                   @map("split_status")
   accessRevocationReason String?                   @map("access_revocation_reason")
