@@ -23,6 +23,7 @@ import { ChatImageCleanupService } from './modules/chat/services/chat-image-clea
 import { EmailOutboxCipher } from './modules/email/outbox-crypto.js';
 import { EmailOutboxRepository } from './modules/email/outbox.repository.js';
 import { EmailOutboxProcessor, PrismaEmailOutboxStore } from './modules/email/outbox.processor.js';
+import { createPurchaseEmailClassifier } from './modules/payments/jobs/payment-webhook-processor.js';
 import { ResendEmailProvider } from './modules/email/resend-email.provider.js';
 import { scheduledMode, startScheduledInterval } from './core/scheduled/scheduled-mode.js';
 

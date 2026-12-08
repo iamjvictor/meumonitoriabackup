@@ -9,33 +9,12 @@ import { PurchaseEmailIntents } from '../infrastructure/persistence/purchase-ema
 import { RedisEntitlementCache } from '../../access/infrastructure/redis-entitlement-cache.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
+import { TransientEmailError } from '../../email/transient-email-error.js';
 import type { TaskHandler } from '../../../core/tasks/task-queue.js';
+import { PurchaseEmailClassifier } from '../infrastructure/persistence/purchase-email-classifier.js';
+import { listSubscriptionCharges } from '../infrastructure/providers/asaas/asaas-subscription-charges.js';
 import { AsaasHttpClient } from '../infrastructure/providers/asaas/asaas-http.client.js';
 import { getAsaasBaseUrl, selectAsaasApiKey } from '../infrastructure/providers/asaas/asaas.config.js';
-import type { SubscriptionChargesLister } from '../infrastructure/persistence/payment-event.repository.js';
-
-/** Cobranças de uma assinatura no Asaas, na conta da plataforma (os checkouts usam a chave da plataforma). */
-export function createAsaasSubscriptionChargesLister(): SubscriptionChargesLister | undefined {
-  const apiKey = selectAsaasApiKey(env.ASAAS_ENV, { sandbox: env.ASAAS_API_KEY_SANDBOX, production: env.ASAAS_API_KEY });
-  if (!apiKey) return undefined;
-  const client = new AsaasHttpClient({ apiKey, baseUrl: getAsaasBaseUrl(env.ASAAS_ENV), environment: env.ASAAS_ENV, timeoutMs: env.ASAAS_HTTP_TIMEOUT_MS });
-  return async (providerSubscriptionId) => {
-    const charges: Array<{ id: string; dueDate: Date | null }> = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = await client.request<{ data?: unknown; hasMore?: boolean }>(`/subscriptions/${encodeURIComponent(providerSubscriptionId)}/payments?limit=100&offset=${offset}`, { method: 'GET' });
-      if (!Array.isArray(page?.data)) throw new Error('Incomplete Asaas subscription payments response');
-      for (const entry of page.data) {
-        const charge = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
-        if (typeof charge.id !== 'string' || !charge.id) continue;
-        const dueDate = typeof charge.dueDate === 'string' ? new Date(charge.dueDate) : null;
-        charges.push({ id: charge.id, dueDate: dueDate && !Number.isNaN(dueDate.getTime()) ? dueDate : null });
-      }
-      if (!page.hasMore) return charges;
-    }
-  };
-}
-
-
 /** Mesma composição usada antes no worker.ts; compartilhada pelo Worker BullMQ e pela rota interna. */
 export function createPaymentWebhookProcessor(redis: Redis, repository = new PrismaPaymentWebhookRepository(env.ASAAS_ENV.toUpperCase())) {
   const emailOutboxCipher = env.EMAIL_ENABLED ? new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!) : null;
@@ -46,7 +25,7 @@ export function createPaymentWebhookProcessor(redis: Redis, repository = new Pri
     : undefined;
   const entitlementCache = new RedisEntitlementCache(redis, env.ASAAS_ENV);
   const purchaseEmailIntents = new PurchaseEmailIntents({ outbox: emailOutboxRepository ?? undefined, from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL });
-  const paymentEvents = new PaymentEventRepository(sponsoredSeatEmailIntents, purchaseEmailIntents, createAsaasSubscriptionChargesLister());
+  const paymentEvents = new PaymentEventRepository(sponsoredSeatEmailIntents, purchaseEmailIntents);
   const useCase = new ProcessPaymentWebhookUseCase(repository, new PaymentAccountRepository(), paymentEvents, async (studentId, reason) => {
     await entitlementCache.invalidateOrThrow(studentId);
     console.log('Snapshot de acesso invalidado após webhook', { event: 'access.snapshot_invalidated', studentId, reason });
@@ -56,4 +35,21 @@ export function createPaymentWebhookProcessor(redis: Redis, repository = new Pri
 
 export function createPaymentWebhookTaskHandler(useCase: Pick<ProcessPaymentWebhookUseCase, 'execute'>): TaskHandler<'payments-webhooks'> {
   return async ({ eventId }) => useCase.execute(eventId);
+}
+
+/**
+ * Classificação dos e-mails de pagamento, usada no envio pela outbox (fora do webhook). Consulta o Asaas com a chave da
+ * plataforma (a mesma dos checkouts), com paginação limitada. Sem e-mail habilitado, retorna undefined.
+ */
+export function createPurchaseEmailClassifier(): PurchaseEmailClassifier | undefined {
+  if (!env.EMAIL_ENABLED) return undefined;
+  const apiKey = selectAsaasApiKey(env.ASAAS_ENV, { sandbox: env.ASAAS_API_KEY_SANDBOX, production: env.ASAAS_API_KEY });
+  const emailEnvironment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
+  const emailOutboxRepository = new EmailOutboxRepository(new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!), undefined, emailEnvironment);
+  const intents = new PurchaseEmailIntents({ outbox: emailOutboxRepository, from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL });
+  // Sem chave do Asaas a consulta sempre falha: o e-mail fica em retry e nunca é adivinhado.
+  const lister = apiKey
+    ? (() => { const client = new AsaasHttpClient({ apiKey, baseUrl: getAsaasBaseUrl(env.ASAAS_ENV), environment: env.ASAAS_ENV, timeoutMs: Math.min(env.ASAAS_HTTP_TIMEOUT_MS, 15_000) }); return (subscriptionId: string) => listSubscriptionCharges(client, subscriptionId); })()
+    : async () => { throw new TransientEmailError('Asaas API key is not configured'); };
+  return new PurchaseEmailClassifier(lister, intents);
 }

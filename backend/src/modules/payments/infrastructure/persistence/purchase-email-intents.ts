@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
+import type { EmailPayload } from '../../../email/outbox-crypto.js';
 import type { EmailOutboxRepository } from '../../../email/outbox.repository.js';
-import { enqueueTransactionalEmail } from '../../../email/transactional-email.js';
+import { enqueueTransactionalEmail, trackAfterCommit } from '../../../email/transactional-email.js';
 import {
   renderPaymentOverdueEmail,
   renderPaymentRefundedEmail,
@@ -15,9 +16,11 @@ import {
  *
  * - Idempotência: `payment-success:<asaasPaymentId>` para o e-mail de pagamento aceito e
  *   `<purpose>:<asaasPaymentId | subscriptionId>:<evento>` nos demais. O webhook repetido gera um único e-mail.
- * - Assinatura: a 1ª cobrança da assinatura (identidade consultada no Asaas e gravada) dispara PURCHASE_CONFIRMED (+ TEACHER_NEW_SALE); as
- *   seguintes, SUBSCRIPTION_RENEWED. As duas dividem a mesma chave por cobrança, então uma cobrança nunca gera as duas,
- *   mesmo recebendo CONFIRMED e depois RECEIVED.
+ * - Assinatura: a 1ª cobrança dispara PURCHASE_CONFIRMED e o aviso "Nova venda" ao professor; as seguintes disparam
+ *   SUBSCRIPTION_RENEWED e o aviso "Renovação". O aluno recebe um só e-mail de pagamento por cobrança (chave
+ *   `payment-success:<paymentId>`), mesmo com CONFIRMED e depois RECEIVED.
+ * - O webhook nunca consulta o Asaas. Quando a identidade da 1ª cobrança ainda não está gravada, os dois e-mails ficam
+ *   pendentes na caixa de saída e são classificados no envio (PurchaseEmailClassifier), fora do caminho do acesso.
  * - Estorno: só PAYMENT_REFUNDED e PAYMENT_PARTIALLY_REFUNDED avisam o aluno. Chargeback pedido, em disputa ou
  *   aguardando reversão não gera e-mail.
  * - Turma patrocinada tem e-mails próprios (SponsoredSeatEmailIntents) e nunca passa por aqui.
@@ -30,7 +33,7 @@ export type TransactionalEmailDeps = { outbox?: Pick<EmailOutboxRepository, 'enq
 export type PurchaseEmailIntentsOptions = TransactionalEmailDeps & { frontBaseUrl?: string };
 
 export const PURCHASE_EMAIL_PURPOSES = [
-  'PURCHASE_CONFIRMED', 'TEACHER_NEW_SALE', 'PAYMENT_OVERDUE', 'SUBSCRIPTION_RENEWED', 'SUBSCRIPTION_CANCELED', 'PAYMENT_REFUNDED',
+  'PAYMENT_SUCCESS', 'PURCHASE_CONFIRMED', 'TEACHER_NEW_SALE', 'PAYMENT_OVERDUE', 'SUBSCRIPTION_RENEWED', 'SUBSCRIPTION_CANCELED', 'PAYMENT_REFUNDED',
 ] as const;
 
 /** Chave única do e-mail de pagamento aceito, dividida por PURCHASE_CONFIRMED e SUBSCRIPTION_RENEWED. */
@@ -46,14 +49,21 @@ export function purchaseEmailIdempotencyKey(purpose: PurchaseEmailPurpose, resou
   return `${purpose}:${resourceId.trim()}:${event.trim()}`;
 }
 
-export type PurchaseConfirmedInput = {
-  paymentId: string; studentName: string; studentEmail: string; productName: string; amountCents: number;
-  paymentMethod: string; accessUrl: string;
+/** Dados de uma cobrança paga de uma compra comum, usados na classificação (no webhook ou no envio). */
+export type PaidPaymentInput = {
+  paymentId: string; subscriptionId: string; studentName: string; studentEmail: string; productName: string;
+  amountCents: number; paymentMethod: string; nextDueAt: Date;
+  teacher: { name: string; email: string } | null; teacherNetAmountCents: number;
 };
-export type TeacherNewSaleInput = {
-  paymentId: string; teacherName: string; teacherEmail: string; studentName: string; productName: string;
-  grossAmountCents: number; teacherNetAmountCents: number;
-};
+
+/** E-mail de pagamento ainda sem classificação (compra ou renovação); resolvido no envio, fora do webhook. */
+export type PendingPaidEmailPayload = EmailPayload & { pending: 'STUDENT' | 'TEACHER'; input: PaidPaymentInput };
+
+export function isPendingPaidEmailPayload(payload: EmailPayload): payload is PendingPaidEmailPayload {
+  const pending = (payload as { pending?: unknown }).pending;
+  return pending === 'STUDENT' || pending === 'TEACHER';
+}
+
 export type PaymentOverdueInput = {
   paymentId: string; studentName: string; studentEmail: string; productName: string; amountCents: number; dueAt: Date; invoiceUrl: string;
 };
@@ -78,30 +88,70 @@ export class PurchaseEmailIntents {
     this.frontBaseUrl = (frontBaseUrl ?? process.env.PUBLIC_FRONT_URL ?? '').trim().replace(/\/+$/, '');
   }
 
-  /** Confirmação da 1ª cobrança que libera o acesso. Aluno. O botão leva à página do produto comprado. */
-  enqueuePurchaseConfirmed(tx: PurchaseEmailTransaction, input: PurchaseConfirmedInput) {
-    return enqueueTransactionalEmail(tx, {
-      purpose: 'PURCHASE_CONFIRMED',
-      recipient: input.studentEmail,
-      idempotencyKey: paidPaymentEmailKey(input.paymentId),
-      template: renderPurchaseConfirmedEmail,
-      data: {
-        studentName: input.studentName, productName: input.productName, amountCents: input.amountCents,
-        paymentMethod: input.paymentMethod, accessUrl: input.accessUrl,
-      },
-    }, this.deps);
+  /** E-mails já classificados. 1ª cobrança = compra + "Nova venda"; seguintes = renovação + "Renovação". */
+  async enqueueClassifiedPaidEmails(tx: PurchaseEmailTransaction, input: PaidPaymentInput, isFirstCharge: boolean) {
+    const student = isFirstCharge
+      ? await enqueueTransactionalEmail(tx, {
+        purpose: 'PURCHASE_CONFIRMED', recipient: input.studentEmail, idempotencyKey: paidPaymentEmailKey(input.paymentId), template: renderPurchaseConfirmedEmail,
+        data: { studentName: input.studentName, productName: input.productName, amountCents: input.amountCents, paymentMethod: input.paymentMethod, accessUrl: this.monitorUrl() },
+      }, this.deps)
+      : await enqueueTransactionalEmail(tx, {
+        purpose: 'SUBSCRIPTION_RENEWED', recipient: input.studentEmail, idempotencyKey: paidPaymentEmailKey(input.paymentId), template: renderSubscriptionRenewedEmail,
+        data: { studentName: input.studentName, planName: input.productName, amountCents: input.amountCents, nextDueAt: input.nextDueAt },
+      }, this.deps);
+    return [student, await this.enqueueTeacherPaymentNotice(tx, input, isFirstCharge)];
   }
 
-  /** Nova venda para o dono do produto, mesmo com repasse zero. Sem e-mail nem CPF do aluno. */
-  enqueueTeacherNewSale(tx: PurchaseEmailTransaction, input: TeacherNewSaleInput) {
+  /**
+   * E-mails sem classificação: o webhook só os registra na caixa de saída, na mesma transação, e a classificação
+   * (com a consulta ao Asaas, se preciso) acontece no envio.
+   */
+  async enqueuePendingPaidEmails(tx: PurchaseEmailTransaction, input: PaidPaymentInput) {
+    if (!this.deps.outbox || !this.deps.from) return [];
+    const pending = (kind: 'STUDENT' | 'TEACHER', recipient: string): PendingPaidEmailPayload =>
+      ({ from: this.deps.from!, to: recipient, subject: 'Pagamento recebido', html: '', text: '', pending: kind, input });
+    const student = await this.deps.outbox.enqueue(tx, {
+      idempotencyKey: paidPaymentEmailKey(input.paymentId), purpose: 'PAYMENT_SUCCESS', recipient: input.studentEmail,
+      payload: pending('STUDENT', input.studentEmail),
+    });
+    trackAfterCommit(tx, student.id, 'PAYMENT_SUCCESS');
+    if (!input.teacher) return [student, null];
+    const teacher = await this.deps.outbox.enqueue(tx, {
+      idempotencyKey: purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', input.paymentId, 'PAID'), purpose: 'TEACHER_NEW_SALE', recipient: input.teacher.email,
+      payload: pending('TEACHER', input.teacher.email),
+    });
+    trackAfterCommit(tx, teacher.id, 'TEACHER_NEW_SALE');
+    return [student, teacher];
+  }
+
+  /** Conteúdo final do e-mail do aluno para uma cobrança classificada. */
+  renderStudentPaidEmail(input: PaidPaymentInput, isFirstCharge: boolean): EmailPayload {
+    const content = isFirstCharge
+      ? renderPurchaseConfirmedEmail({ studentName: input.studentName, productName: input.productName, amountCents: input.amountCents, paymentMethod: input.paymentMethod, accessUrl: this.monitorUrl() })
+      : renderSubscriptionRenewedEmail({ studentName: input.studentName, planName: input.productName, amountCents: input.amountCents, nextDueAt: input.nextDueAt });
+    return { from: this.deps.from ?? '', to: input.studentEmail, subject: content.subject, html: content.html, text: content.text };
+  }
+
+  /** Conteúdo final do aviso ao professor para uma cobrança classificada. */
+  renderTeacherPaidEmail(input: PaidPaymentInput, isFirstCharge: boolean): EmailPayload {
+    const content = renderTeacherNewSaleEmail({
+      teacherName: input.teacher!.name, studentName: input.studentName, productName: input.productName,
+      grossAmountCents: input.amountCents, teacherNetAmountCents: input.teacherNetAmountCents, kind: isFirstCharge ? 'NEW_SALE' : 'RENEWAL',
+    });
+    return { from: this.deps.from ?? '', to: input.teacher!.email, subject: content.subject, html: content.html, text: content.text };
+  }
+
+  /** Aviso ao dono do produto a cada cobrança paga, mesmo com repasse zero. Sem e-mail nem CPF do aluno. */
+  private enqueueTeacherPaymentNotice(tx: PurchaseEmailTransaction, input: PaidPaymentInput, isFirstCharge: boolean) {
+    if (!input.teacher) return Promise.resolve(null);
     return enqueueTransactionalEmail(tx, {
       purpose: 'TEACHER_NEW_SALE',
-      recipient: input.teacherEmail,
+      recipient: input.teacher.email,
       idempotencyKey: purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', input.paymentId, 'PAID'),
       template: renderTeacherNewSaleEmail,
       data: {
-        teacherName: input.teacherName, studentName: input.studentName, productName: input.productName,
-        grossAmountCents: input.grossAmountCents, teacherNetAmountCents: input.teacherNetAmountCents,
+        teacherName: input.teacher.name, studentName: input.studentName, productName: input.productName,
+        grossAmountCents: input.amountCents, teacherNetAmountCents: input.teacherNetAmountCents, kind: isFirstCharge ? 'NEW_SALE' : 'RENEWAL',
       },
     }, this.deps);
   }
@@ -152,18 +202,12 @@ export class PurchaseEmailIntents {
     }, this.deps);
   }
 
-  /** Página dos agentes do aluno, onde os monitores comprados aparecem. A página não aceita parâmetro de monitor. */
+  /**
+   * Página dos agentes do aluno, onde os monitores comprados aparecem. A página não aceita parâmetro de monitor.
+   * TODO(curso): quando o webhook passar a vender cursos, apontar para /areadoaluno/cursos/<courseId>.
+   */
   monitorUrl() {
     return `${this.frontBaseUrl}/areadoaluno/agentes`;
   }
 
-  /** Página de um curso comprado. */
-  courseUrl(courseId: string) {
-    return `${this.frontBaseUrl}/areadoaluno/cursos/${encodeURIComponent(courseId)}`;
-  }
-
-  /** Área do aluno, usada quando a compra é uma assinatura de plano. */
-  studentAreaUrl() {
-    return `${this.frontBaseUrl}/areadoaluno`;
-  }
 }
