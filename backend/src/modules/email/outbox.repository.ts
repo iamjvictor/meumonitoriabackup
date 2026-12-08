@@ -35,12 +35,18 @@ export class EmailOutboxRepository {
     return this.database.$transaction((tx) => this.enqueue(tx, input));
   }
 
-  async listPending(limit = 20) {
+  /**
+   * Rede de segurança. minPendingAgeMs > 0 (driver cloudtasks): PENDING só depois desse tempo, porque a tarefa
+   * disparada após o commit é o caminho normal; RETRY vencido e PROCESSING com lease expirado entram sempre.
+   */
+  async listPending(limit = 20, options: { minPendingAgeMs?: number } = {}) {
+    const now = new Date();
+    const pendingAge = options.minPendingAgeMs && options.minPendingAgeMs > 0 ? { createdAt: { lte: new Date(now.getTime() - options.minPendingAgeMs) } } : {};
     return this.database.emailOutboxMessage.findMany({
       where: { environment: this.environment, OR: [
-        { status: 'PENDING', OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] },
-        { status: 'RETRY', nextAttemptAt: { lte: new Date() } },
-        { status: 'PROCESSING', leaseUntil: { lt: new Date() } },
+        { status: 'PENDING', ...pendingAge, OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+        { status: 'RETRY', nextAttemptAt: { lte: now } },
+        { status: 'PROCESSING', leaseUntil: { lt: now } },
       ] },
       orderBy: { createdAt: 'asc' }, take: limit, select: { id: true },
     });

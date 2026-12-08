@@ -13,6 +13,8 @@ export const TASK_QUEUES = {
   'document-stage-check': { route: 'document-stage-check', envSuffix: 'DOCUMENT_STAGE_CHECK' },
   /** bullmq = legado: o worker de vídeo por polling (video_course_processing_jobs); não há fila BullMQ para ela. */
   'video-processing': { route: 'video-processing', envSuffix: 'VIDEO_PROCESSING' },
+  /** scheduler (padrão) = legado: nenhuma tarefa é criada; o Cloud Scheduler email-outbox processa a caixa de saída. */
+  'email-outbox': { route: 'email-outbox', envSuffix: 'EMAIL_OUTBOX' },
 } as const;
 
 export type QueueName = keyof typeof TASK_QUEUES;
@@ -24,6 +26,7 @@ export const TASK_QUEUE_RETRY_POLICY = {
   'monitor-weekly-simulations': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'document-stage-check': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
   'video-processing': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
+  'email-outbox': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 10 },
 } as const satisfies Record<QueueName, { maxAttempts: number; minBackoffSeconds: number; maxBackoffSeconds: number; maxConcurrentDispatches: number }>;
 
 export function retryWindowSeconds(queue: QueueName): number {
@@ -38,6 +41,7 @@ export type TaskPayloads = {
   'monitor-weekly-simulations': { simulationId: string };
   'document-stage-check': { jobId: string; documentId: string; attempts: number; stage: string; /** início da etapa que originou a tarefa (ISO), usado para reagendar. */ stageStartedAt?: string };
   'video-processing': { videoId: string; version: number; dispatchKey: string };
+  'email-outbox': { outboxId: string };
 };
 
 export type EnqueueOptions = {
@@ -68,6 +72,8 @@ export function queueFromRoute(route: string): QueueName | null {
 export function resolveTaskQueueDriver(queue: QueueName, source: NodeJS.ProcessEnv = process.env): TaskQueueDriverName {
   const raw = source[`TASK_QUEUE_DRIVER_${TASK_QUEUES[queue].envSuffix}`]?.trim().toLowerCase();
   if (!raw || raw === 'bullmq') return 'bullmq';
+  // email-outbox: "scheduler" é o nome documentado do modo legado (sem tarefa; o Cloud Scheduler processa).
+  if (raw === 'scheduler' && queue === 'email-outbox') return 'bullmq';
   if (raw === 'cloudtasks') return 'cloudtasks';
   throw new Error(`TASK_QUEUE_DRIVER_${TASK_QUEUES[queue].envSuffix} inválido: ${raw}`);
 }

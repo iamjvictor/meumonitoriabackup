@@ -149,6 +149,7 @@ const envSchema = z.object({
   ASAAS_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
   PAYMENTS_SIMULATION_ENABLED: z.preprocess((value) => value === 'true', z.boolean()).default(false),
   PAYMENTS_TEST_PRICE_CENTS: z.coerce.number().int().positive().default(1990),
+  EMAIL_RECONCILE_SINCE: z.iso.datetime({ offset: true }).optional(),
   EMAIL_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   RESEND_API_KEY: z.string().min(1).optional(),
   RESEND_WEBHOOK_SECRET: z.string().regex(/^whsec_[A-Za-z0-9+/]+={0,2}$/).optional(),

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { EmailOutboxRepository } from '../../../email/outbox.repository.js';
+import { trackAfterCommit } from '../../../email/transactional-email.js';
 import { buildSponsoredSeatInviteEmail, buildSponsoredTeacherNotice, type SponsoredTeacherNoticeKind } from '../../../email/templates/sponsored-seat-emails.js';
 
 export type SponsoredSeatEmailTransaction = Prisma.TransactionClient;
@@ -50,7 +51,8 @@ export class SponsoredSeatEmailIntents {
         monitorName: batch.monitor.name, interval: batch.billingInterval, startsAt: input.periodStart, endsAt: input.periodEnd,
         invitationUrl, existingAccount: Boolean(existingStudent),
       });
-      await this.outbox.enqueue(tx, { idempotencyKey, purpose: 'SPONSORED_SEAT_INVITATION', recipient: seat.emailNormalized, payload });
+      const queued = await this.outbox.enqueue(tx, { idempotencyKey, purpose: 'SPONSORED_SEAT_INVITATION', recipient: seat.emailNormalized, payload });
+      trackAfterCommit(tx, queued.id, 'SPONSORED_SEAT_INVITATION');
     }
 
     await this.enqueueTeacherNotice(tx, {
@@ -74,12 +76,14 @@ export class SponsoredSeatEmailIntents {
       monitorName: input.monitorName, interval: input.interval, startsAt: input.startsAt,
       endsAt: input.endsAt, invitationUrl, existingAccount: Boolean(existingStudent),
     });
-    return this.outbox.enqueue(tx, {
+    const queued = await this.outbox.enqueue(tx, {
       idempotencyKey: input.idempotencyKey,
       purpose: 'SPONSORED_SEAT_INVITATION_REISSUE',
       recipient: input.email,
       payload,
     });
+    trackAfterCommit(tx, queued.id, 'SPONSORED_SEAT_INVITATION_REISSUE');
+    return queued;
   }
 
   async enqueueTeacherNotice(tx: SponsoredSeatEmailTransaction, input: { batchId: string; kind: SponsoredTeacherNoticeKind; eventKey: string; occurredAt: Date; seatCount?: number }) {
@@ -97,6 +101,7 @@ export class SponsoredSeatEmailIntents {
       monitorName: batch.monitor.name, interval: batch.billingInterval, kind: input.kind,
       seatCount: input.seatCount ?? batch.seatCount, occurredAt: input.occurredAt,
     });
-    await this.outbox.enqueue(tx, { idempotencyKey, purpose: `SPONSORED_TEACHER_${input.kind}`, recipient: batch.teacher.email, payload });
+    const queued = await this.outbox.enqueue(tx, { idempotencyKey, purpose: `SPONSORED_TEACHER_${input.kind}`, recipient: batch.teacher.email, payload });
+    trackAfterCommit(tx, queued.id, `SPONSORED_TEACHER_${input.kind}`);
   }
 }

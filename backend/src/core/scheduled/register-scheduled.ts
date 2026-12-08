@@ -12,6 +12,8 @@ type JobInput = { signal: AbortSignal; deadlineAt: number; batchSize: number };
 type Job = (input: JobInput) => Promise<ScheduledSummary>;
 
 export const SCHEDULED_DEADLINE_MS = 20_000;
+/** PENDING mais antigo que isto é pego pela rede de segurança quando TASK_QUEUE_DRIVER_EMAIL_OUTBOX=cloudtasks. */
+export const EMAIL_SAFETY_NET_PENDING_AGE_MS = 2 * 60_000;
 export const SCHEDULED_BATCH_SIZE: Record<ScheduledName, number> = {
   'email-outbox': 10, 'payment-webhooks-recovery': 100, 'payment-account-webhooks-sync': 20,
   'question-bank-recovery': 50, 'chat-images-cleanup': 100, 'daily-challenge': 1,
@@ -26,17 +28,33 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
     'email-outbox': async () => {
       const { env } = await import('../../config/env.js');
       if (!env.EMAIL_ENABLED) return async () => ({ processed: 0, skipped: 0, failed: 0 });
-      const [{ createEmailOutboxJob }, { EmailOutboxCipher }, { EmailOutboxRepository }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }] = await Promise.all([
+      const [{ createEmailOutboxJob }, { EmailOutboxCipher }, { EmailOutboxRepository }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createPurchaseEmailClassifier }] = await Promise.all([
         import('./jobs/email-outbox.job.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.repository.js'),
-        import('../../modules/email/outbox.processor.js'), import('../../modules/email/resend-email.provider.js'),
+        import('../../modules/email/outbox.processor.js'), import('../../modules/email/resend-email.provider.js'), import('../../modules/payments/jobs/payment-webhook.processor.js'),
       ]);
       const environment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
       const cipher = new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!);
       const repository = new EmailOutboxRepository(cipher, undefined, environment);
       const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), cipher, new ResendEmailProvider(env.RESEND_API_KEY!), {
-        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
+        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined, prepare: createPurchaseEmailClassifier()?.classify,
       });
-      return createEmailOutboxJob({ store, listPending: (limit) => repository.listPending(limit), process: (id) => processor.process(id) as never });
+      const { resolveTaskQueueDriver } = await import('../tasks/task-queue.js');
+      // Com Cloud Tasks o Scheduler é só rede de segurança: PENDING recente fica para a tarefa disparada após o commit.
+      const minPendingAgeMs = resolveTaskQueueDriver('email-outbox') === 'cloudtasks' ? EMAIL_SAFETY_NET_PENDING_AGE_MS : 0;
+      let reconcile;
+      if (env.EMAIL_RECONCILE_SINCE) {
+        const [{ createPurchaseEmailReconciler }, { PaymentEventRepository }, { PurchaseEmailIntents }] = await Promise.all([
+          import('../../modules/payments/infrastructure/persistence/purchase-email-reconciler.js'),
+          import('../../modules/payments/infrastructure/persistence/payment-event.repository.js'),
+          import('../../modules/payments/infrastructure/persistence/purchase-email-intents.js'),
+        ]);
+        const intents = new PurchaseEmailIntents({ outbox: repository, from: env.EMAIL_FROM, frontBaseUrl: env.PUBLIC_FRONT_URL });
+        reconcile = createPurchaseEmailReconciler(
+          { enabled: env.EMAIL_ENABLED, since: new Date(env.EMAIL_RECONCILE_SINCE), environment },
+          new PaymentEventRepository(undefined, intents),
+        );
+      }
+      return createEmailOutboxJob({ store, reconcile, listPending: (limit) => repository.listPending(limit, { minPendingAgeMs }), process: (id) => processor.process(id) as never });
     },
     'chat-images-cleanup': async () => {
       const [{ createChatImagesCleanupJob }, { ChatImageCleanupService }] = await Promise.all([import('./jobs/chat-images-cleanup.job.js'), import('../../modules/chat/services/chat-image-cleanup.service.js')]);
