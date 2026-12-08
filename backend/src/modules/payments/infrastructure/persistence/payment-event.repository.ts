@@ -2,7 +2,8 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
 import { enqueueOptionalEmails, transactionWithEmails } from '../../../email/transactional-email.js';
 import type { PurchaseEmailReconciliationCandidate } from './purchase-email-reconciler.js';
-import type { PurchaseEmailIntents } from './purchase-email-intents.js';
+import { paidPaymentEmailKey, purchaseEmailIdempotencyKey, type PurchaseEmailIntents } from './purchase-email-intents.js';
+import { PURCHASE_EMAIL_SUPPRESSION_REASON, shouldSuppressPaidEmail } from './purchase-email-suppression.js';
 import type { SponsoredSeatEmailIntents } from './sponsored-seat-email-intents.js';
 import type { SponsoredTeacherNoticeKind } from '../../../email/templates/sponsored-seat-emails.js';
 
@@ -481,13 +482,24 @@ export class PaymentEventRepository {
       const item = subscription?.items[0];
       if (!subscription || !item) return false;
       const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId } }) : null;
-      const currentEventId = candidate.chargeId ? charge?.lastProviderEventId : subscription.lastProviderEventId;
-      if (currentEventId !== candidate.eventId) return false;
-
       const event = await transaction.paymentWebhookEvent.findUniqueOrThrow({ where: { id: candidate.eventId } });
+      if (event.environment !== environment || (candidate.chargeId && charge?.subscriptionId !== subscription.id)) return false;
       const paymentPayload = asRecord(asRecord(event.payload).payment);
-      if (charge && (charge.status === 'CONFIRMED' || charge.status === 'RECEIVED')) {
-        if (event.state !== 'PAYMENT_ACCESS_APPLIED' || !charge.servicePeriodEnd) return false;
+      if (event.eventType === 'PAYMENT_CONFIRMED' || event.eventType === 'PAYMENT_RECEIVED') {
+        if (event.state !== 'PAYMENT_ACCESS_APPLIED' || !charge?.servicePeriodEnd) return false;
+        if (await shouldSuppressPaidEmail(transaction, environment, charge.providerPaymentId, charge)) {
+          const keys = [
+            { idempotencyKey: paidPaymentEmailKey(charge.providerPaymentId), purpose: 'PAYMENT_SUCCESS' },
+            { idempotencyKey: purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', charge.providerPaymentId, 'PAID'), purpose: 'TEACHER_NEW_SALE' },
+          ];
+          await transaction.emailOutboxMessage.createMany({
+            data: keys.map((key) => ({
+              ...key, environment, status: 'BLOCKED', lastError: PURCHASE_EMAIL_SUPPRESSION_REASON, encryptedPayload: '', recipientHash: '',
+            })),
+            skipDuplicates: true,
+          });
+          return true;
+        }
         await this.enqueuePaidEmails(transaction, {
           payment: { ...paymentPayload, id: charge.providerPaymentId }, order: subscription, subscription, item,
           chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: charge.servicePeriodEnd,
@@ -496,10 +508,12 @@ export class PaymentEventRepository {
         return true;
       }
       if (event.state !== 'SUBSCRIPTION_STATE_APPLIED' || !this.isPurchaseEmailEvent(event.eventType)) return false;
-      const occurredAt = charge?.lastProviderEventAt ?? subscription.lastProviderEventAt ?? event.createdAt;
+      const occurredAt = readDate(asRecord(event.payload).dateCreated) ?? event.createdAt;
       await this.enqueueSubscriptionLifecycleEmails(transaction, {
-        input: event, paymentPayload, paymentId: charge?.providerPaymentId, providerSubscriptionId: subscription.providerSubscriptionId,
-        subscription, accessUntil: subscription.currentPeriodEnd ?? occurredAt, amountCents: charge?.grossCents ?? item.priceCentsSnapshot,
+        input: event, paymentPayload, paymentId: charge?.providerPaymentId, providerSubscriptionId: candidate.resourceId,
+        subscription, accessUntil: subscription.currentPeriodEnd ?? occurredAt,
+        amountCents: readMoneyInCents(paymentPayload.value) ?? charge?.grossCents ?? item.priceCentsSnapshot,
+        recovering: true,
       });
       return true;
     });
@@ -509,7 +523,7 @@ export class PaymentEventRepository {
   private async enqueueSubscriptionLifecycleEmails(transaction: Prisma.TransactionClient, context: {
     input: { eventType: string }; paymentPayload: Record<string, unknown>; paymentId?: string; providerSubscriptionId?: string | null;
     subscription: { id: string; studentId: string; accessRevocationReason: string | null; items: Array<{ monitorId: string }> };
-    accessUntil: Date; amountCents: number;
+    accessUntil: Date; amountCents: number; recovering?: boolean;
   }) {
     const { input, paymentPayload } = context;
     const purchaseEmails = this.purchaseEmails!;
@@ -537,7 +551,7 @@ export class PaymentEventRepository {
     }
 
     // Só o estorno concluído (total ou parcial) avisa o aluno; chargeback em andamento não gera e-mail.
-    if (input.eventType === 'PAYMENT_PARTIALLY_REFUNDED' && context.subscription.accessRevocationReason === 'REFUND') return;
+    if (!context.recovering && input.eventType === 'PAYMENT_PARTIALLY_REFUNDED' && context.subscription.accessRevocationReason === 'REFUND') return;
     if (!context.paymentId) return;
     const partial = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
     // Valor estornado real: estornos concluídos do webhook; no estorno total sem eles, o valor do próprio pagamento.

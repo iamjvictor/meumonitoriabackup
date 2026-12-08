@@ -386,6 +386,69 @@ test('erro SQL preserva acesso e a reconciliação recupera os dois e-mails sem 
   }
 });
 
+for (const { lostIntent, transition, refundEvent } of [
+  { lostIntent: true, transition: 'PAYMENT_REFUNDED', refundEvent: 'REFUNDED' },
+  { lostIntent: false, transition: 'PAYMENT_REFUNDED', refundEvent: 'REFUNDED' },
+  { lostIntent: false, transition: 'PAYMENT_PARTIALLY_REFUNDED', refundEvent: 'PARTIALLY_REFUNDED' },
+  { lostIntent: false, transition: 'PAYMENT_CHARGEBACK_REQUESTED', refundEvent: null },
+] as const) {
+  const stage = lostIntent ? 'antes da reconciliação' : 'antes do envio';
+  test(`${transition} ${stage} suprime os avisos de compra`, skip, async () => {
+    const fixture = await createFixture();
+    const paymentId = `pay-before-refund-${fixture.runId}`;
+    const paidAt = new Date('2026-09-10T12:00:00Z');
+    const refundedAt = new Date('2026-09-10T12:01:00Z');
+    const payment = {
+      id: paymentId, subscription: fixture.subscription.providerSubscriptionId, externalReference: fixture.externalReference,
+      value: 59.9, ...(transition === 'PAYMENT_PARTIALLY_REFUNDED' ? { refunds: [{ status: 'DONE', value: 12.34 }] } : {}),
+    };
+    const events: string[] = [];
+    const studentKey = paidPaymentEmailKey(paymentId);
+    const teacherKey = purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', paymentId, 'PAID');
+    const refundKey = refundEvent && purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', paymentId, refundEvent);
+    try {
+      const intents = lostIntent ? new PurchaseEmailIntents({
+        from: FROM, outbox: { enqueue: async (tx, input) => {
+          if (input.purpose === 'TEACHER_NEW_SALE') await tx.$queryRaw`SELECT 1 / 0`;
+          return outbox.enqueue(tx, input);
+        } },
+      }) : purchaseEmails;
+      const inbox = new PrismaPaymentWebhookRepository('SANDBOX');
+      for (const [type, createdAt] of [['PAYMENT_CONFIRMED', paidAt], [transition, refundedAt]] as const) {
+        const event = await prisma.paymentWebhookEvent.create({ data: {
+          environment: 'SANDBOX', providerEventId: `${type}-${paymentId}`, eventType: type, payload: { payment }, createdAt,
+        } });
+        events.push(event.id);
+        const repository = type === 'PAYMENT_CONFIRMED' ? new PaymentEventRepository(undefined, intents) : new PaymentEventRepository();
+        assert.equal((await new ProcessPaymentWebhookUseCase(inbox, undefined, repository).execute(event.id)).skipped, false);
+        if (type === 'PAYMENT_CONFIRMED') {
+          assert.equal(await prisma.studentEnrollment.count({ where: { studentId: fixture.student.id, status: 'ACTIVE' } }), 1);
+          assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { in: [studentKey, teacherKey] } } }), lostIntent ? 0 : 2);
+        }
+      }
+      const reconcile = createPurchaseEmailReconciler({ enabled: true, since: new Date('2026-09-09T00:00:00Z'), environment: 'SANDBOX' }, paymentEvents);
+      const run = { now: new Date('2026-09-11T00:00:00Z'), signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 };
+      assert.equal(await reconcile(run), Number(lostIntent) + Number(Boolean(refundEvent)));
+      for (const key of [studentKey, teacherKey]) {
+        const existing = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(key) });
+        if (!lostIntent) assert.equal((await processor.process(existing.id)).status, 'BLOCKED');
+        const suppressed = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(key) });
+        assert.equal(suppressed.status, 'BLOCKED');
+        assert.equal(suppressed.lastError, 'refunded_before_send');
+        assert.equal(suppressed.encryptedPayload, '');
+        assert.equal(suppressed.recipientHash, '');
+        assert.equal(delivered.has(key), false);
+      }
+      if (refundKey) assert.match((await readEmail(refundKey)).payload.subject, /Estorno realizado/);
+      else assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'PAYMENT_REFUNDED', idempotencyKey: { contains: fixture.runId } } }), 0);
+      assert.equal(await reconcile(run), 0);
+    } finally {
+      await prisma.paymentWebhookEvent.deleteMany({ where: { id: { in: events } } });
+      await removeFixture(fixture);
+    }
+  });
+}
+
 test('reconciliação limita o lote e restaura vencimento, estorno e cancelamento após o corte', skip, async () => {
   const cases = [
     { type: 'PAYMENT_OVERDUE', date: '2026-09-01T12:00:00Z', purpose: 'PAYMENT_OVERDUE', suffix: 'OVERDUE' },

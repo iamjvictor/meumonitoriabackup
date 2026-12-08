@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { paymentIdForPaidEmail, PURCHASE_EMAIL_SUPPRESSION_REASON, shouldSuppressPaidEmail } from '../payments/infrastructure/persistence/purchase-email-suppression.js';
 import { prisma } from '../../lib/prisma.js';
 import { ResendEmailProvider } from './resend-email.provider.js';
 import { TransientEmailError } from './transient-email-error.js';
@@ -8,6 +9,7 @@ export type EmailOutboxStore = {
   claim(id: string, now: Date): Promise<{ id: string; encryptedPayload: string; idempotencyKey: string; createdAt: Date; attempts: number } | null>;
   markAccepted(id: string, providerMessageId: string, sentAt: Date): Promise<void>;
   markFailure(id: string, message: string, retryAt: Date | null, uncertain: boolean): Promise<void>;
+  suppressRefundedPurchase?(id: string, key: string): Promise<boolean>;
   /** E-mail preparado fora do webhook: guarda o conteúdo final e o purpose definitivo. */
   markPrepared?(id: string, purpose: string, encryptedPayload: string): Promise<void>;
 };
@@ -40,6 +42,19 @@ export class PrismaEmailOutboxStore implements EmailOutboxStore {
   async markFailure(id: string, message: string, retryAt: Date | null, uncertain: boolean) {
     await this.database.emailOutboxMessage.updateMany({ where: { id, environment: this.environment, status: 'PROCESSING' }, data: { status: uncertain ? 'UNCERTAIN' : retryAt ? 'RETRY' : 'FAILED', lastError: message.slice(0, 1000), nextAttemptAt: retryAt, leaseUntil: null } });
   }
+  async suppressRefundedPurchase(id: string, key: string) {
+    const paymentId = paymentIdForPaidEmail(key);
+    if (!paymentId) return false;
+    if (!await shouldSuppressPaidEmail(this.database, this.environment, paymentId)) return false;
+    await this.database.emailOutboxMessage.updateMany({
+      where: { id, environment: this.environment, status: 'PROCESSING' },
+      data: {
+        status: 'BLOCKED', lastError: PURCHASE_EMAIL_SUPPRESSION_REASON, encryptedPayload: '', recipientHash: '',
+        nextAttemptAt: null, leaseUntil: null,
+      },
+    });
+    return true;
+  }
   async markPrepared(id: string, purpose: string, encryptedPayload: string) {
     await this.database.emailOutboxMessage.updateMany({ where: { id, environment: this.environment, status: 'PROCESSING' }, data: { purpose, encryptedPayload } });
   }
@@ -51,11 +66,14 @@ export class EmailOutboxProcessor {
     const message = await this.store.claim(id, new Date());
     if (!message) return { claimed: false as const };
     const idempotencyDeadline = message.createdAt.getTime() + 24 * 60 * 60_000;
-    if (Date.now() >= idempotencyDeadline) {
-      await this.store.markFailure(message.id, 'Resend idempotency window expired; manual reconciliation required', null, true);
-      return { claimed: true as const, status: 'UNCERTAIN' as const };
-    }
     try {
+      if (await this.suppressRefundedPurchase(message.id, message.idempotencyKey)) {
+        return { claimed: true as const, status: 'BLOCKED' as const };
+      }
+      if (Date.now() >= idempotencyDeadline) {
+        await this.store.markFailure(message.id, 'Resend idempotency window expired; manual reconciliation required', null, true);
+        return { claimed: true as const, status: 'UNCERTAIN' as const };
+      }
       let payload = this.cipher.decrypt(message.encryptedPayload);
       if (this.options.sandboxAllowedRecipients) {
         const allowed = new Set(this.options.sandboxAllowedRecipients.map((email) => email.trim().toLowerCase()));
@@ -73,6 +91,10 @@ export class EmailOutboxProcessor {
         await this.store.markPrepared?.(message.id, prepared.purpose, this.cipher.encrypt(prepared.payload));
         payload = prepared.payload;
       }
+      // A classificação pode consultar o Asaas; verifique novamente antes de enviar o conteúdo preparado.
+      if (pending !== undefined && await this.suppressRefundedPurchase(message.id, message.idempotencyKey)) {
+        return { claimed: true as const, status: 'BLOCKED' as const };
+      }
       const sent = await this.provider.send({ ...payload, idempotencyKey: message.idempotencyKey });
       await this.store.markAccepted(message.id, sent.id, new Date());
       return { claimed: true as const, status: 'ACCEPTED' as const, providerMessageId: sent.id };
@@ -87,6 +109,14 @@ export class EmailOutboxProcessor {
       const uncertain = retryable && (!insideIdempotencyWindow || message.attempts >= 5 || proposedRetryAt >= idempotencyDeadline);
       await this.store.markFailure(message.id, errorMessage, retryAt, uncertain);
       return { claimed: true as const, status: uncertain ? 'UNCERTAIN' as const : retryAt ? 'RETRY' as const : 'FAILED' as const };
+    }
+  }
+
+  private async suppressRefundedPurchase(id: string, key: string) {
+    try {
+      return await this.store.suppressRefundedPurchase?.(id, key);
+    } catch {
+      throw new TransientEmailError('Could not check the payment status before sending');
     }
   }
 }
