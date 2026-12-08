@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import { prisma } from '../../../lib/prisma.js';
-import { EmailOutboxCipher, type EmailPayload } from '../../email/outbox-crypto.js';
+import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
 import { ProcessPaymentWebhookUseCase } from '../application/commands/process-webhook.use-case.js';
 import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
