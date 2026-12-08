@@ -3,15 +3,26 @@ import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import { prisma } from '../../../lib/prisma.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
+import { createEmailOutboxTaskHandler } from '../../email/email-outbox-task.js';
+import { EmailOutboxProcessor, PrismaEmailOutboxStore } from '../../email/outbox.processor.js';
+import { ResendEmailProvider } from '../../email/resend-email.provider.js';
+import { PurchaseEmailClassifier, type SubscriptionChargesLister } from '../infrastructure/persistence/purchase-email-classifier.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
+import { createPaymentWebhookProcessor } from '../jobs/payment-webhook.processor.js';
 import { ProcessPaymentWebhookUseCase } from '../application/commands/process-webhook.use-case.js';
-import { PaymentEventRepository, type SubscriptionChargesLister } from '../infrastructure/persistence/payment-event.repository.js';
+import { PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
 import { paidPaymentEmailKey, purchaseEmailIdempotencyKey, PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
 
 // Mesma proteção dos outros testes de banco: só roda contra o banco descartável dedicado.
 const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
 const canRun = Boolean(databaseUrl && process.env.DATABASE_URL === databaseUrl && databaseUrl.includes('mm_asaas_flow_test'));
 const skip = { skip: !canRun };
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 const cipher = new EmailOutboxCipher(Buffer.alloc(32, 21).toString('base64'));
 const outbox = new EmailOutboxRepository(cipher, undefined, 'SANDBOX');
@@ -26,7 +37,7 @@ const listSubscriptionCharges: SubscriptionChargesLister = async (subscriptionId
   if (!listed) throw new Error('Asaas indisponível (mock)');
   return listed;
 };
-const paymentEvents = new PaymentEventRepository(undefined, purchaseEmails, listSubscriptionCharges);
+const paymentEvents = new PaymentEventRepository(undefined, purchaseEmails);
 
 after(async () => { if (canRun) await prisma.$disconnect(); });
 
@@ -78,15 +89,27 @@ async function removeFixture(fixture: Fixture) {
   await prisma.student.deleteMany({ where: { id: student.id } });
 }
 
-async function readEmailAfter(key: string, apply: () => Promise<unknown>) {
-  await apply();
-  return readEmail(key);
-}
+const classifier = new PurchaseEmailClassifier(listSubscriptionCharges, purchaseEmails);
+const delivered = new Map<string, ReturnType<EmailOutboxCipher['decrypt']>>();
+const provider = new ResendEmailProvider('synthetic', async (_url, options) => {
+  const key = new Headers(options?.headers).get('Idempotency-Key');
+  assert.ok(key);
+  const payload = JSON.parse(String(options?.body));
+  assert.match(payload.to[0], /@example[.]test$/);
+  delivered.set(key, { ...payload, to: payload.to[0] });
+  return Response.json({ id: 'mock-message' });
+});
+const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore('SANDBOX'), cipher, provider, { prepare: classifier.classify });
+const emailWhere = (key: string) => ({ environment_idempotencyKey: { environment: 'SANDBOX', idempotencyKey: key } } as const);
 
 async function readEmail(key: string) {
-  const row = await prisma.emailOutboxMessage.findUnique({ where: { environment_idempotencyKey: { environment: 'SANDBOX', idempotencyKey: key } } });
-  assert.ok(row, `e-mail esperado na outbox: ${key}`);
-  const payload = cipher.decrypt(row.encryptedPayload);
+  const original = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(key) });
+  if (original.status !== 'ACCEPTED') {
+    assert.equal((await processor.process(original.id)).status, 'ACCEPTED');
+  }
+  const row = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(key) });
+  const payload = delivered.get(key);
+  assert.ok(payload);
   return { row, payload, html: payload.html, text: payload.text ?? '' };
 }
 
@@ -147,6 +170,9 @@ test('SUBSCRIPTION_RENEWED: a 2ª cobrança da assinatura gera só a renovação
     await paidEvent(fixture, `pay-renew-1-${fixture.runId}`, '2026-09-10T12:00:00.000Z');
     const second = await paidEvent(fixture, `pay-renew-2-${fixture.runId}`, '2026-10-10T12:00:00.000Z');
     assert.equal(second.accessGranted, true);
+    await readEmail(paidPaymentEmailKey(`pay-renew-1-${fixture.runId}`));
+    const teacher = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', `pay-renew-2-${fixture.runId}`, 'PAID'));
+    assert.match(teacher.payload.subject, /Renovação/);
 
     const renewed = await readEmail(paidPaymentEmailKey(`pay-renew-2-${fixture.runId}`));
     assert.equal(renewed.payload.to, fixture.student.email);
@@ -154,8 +180,8 @@ test('SUBSCRIPTION_RENEWED: a 2ª cobrança da assinatura gera só a renovação
     assert.ok(renewed.html.includes(fixture.monitor.name));
     assert.match(renewed.html, /Próximo vencimento/);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'PURCHASE_CONFIRMED', idempotencyKey: { contains: fixture.runId } } }), 1);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'TEACHER_NEW_SALE:', contains: fixture.runId } } }), 1);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 3);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'TEACHER_NEW_SALE:', contains: fixture.runId } } }), 2);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 4);
   } finally {
     await removeFixture(fixture);
   }
@@ -182,7 +208,7 @@ test('sequência de cobranças: 1ª CONFIRMED, renovação CONFIRMED, RECEIVED d
     assert.equal(renewed.row.purpose, 'SUBSCRIPTION_RENEWED');
     assert.match(renewed.payload.subject, /Assinatura renovada/);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { startsWith: 'payment-success:', contains: fixture.runId } } }), 2);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 3);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 4);
     // A identidade da 1ª cobrança é consultada no Asaas uma vez e gravada na assinatura.
     assert.equal(asaasCalls.length, 1);
     assert.equal((await prisma.paymentSubscription.findUnique({ where: { id: fixture.subscription.id }, select: { firstChargePaymentId: true } }))?.firstChargePaymentId, first);
@@ -191,7 +217,7 @@ test('sequência de cobranças: 1ª CONFIRMED, renovação CONFIRMED, RECEIVED d
   }
 });
 
-test('renovação antes da 1ª cobrança: com a lista do Asaas, gera só SUBSCRIPTION_RENEWED e nenhum aviso ao professor; a 1ª chegando depois gera a compra', skip, async () => {
+test('renovação antes da 1ª cobrança: com a lista do Asaas, gera SUBSCRIPTION_RENEWED e aviso de renovação ao professor; a 1ª chegando depois gera a compra', skip, async () => {
   const fixture = await createFixture();
   const first = `pay-late-1-${fixture.runId}`;
   const renewal = `pay-late-2-${fixture.runId}`;
@@ -200,41 +226,145 @@ test('renovação antes da 1ª cobrança: com a lista do Asaas, gera só SUBSCRI
     await paidEvent(fixture, renewal, '2026-10-10T12:00:00.000Z');
     const renewed = await readEmail(paidPaymentEmailKey(renewal));
     assert.equal(renewed.row.purpose, 'SUBSCRIPTION_RENEWED');
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 0);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 2);
 
     await paidEvent(fixture, first, '2026-09-10T12:00:00.000Z');
     assert.equal((await readEmail(paidPaymentEmailKey(first))).row.purpose, 'PURCHASE_CONFIRMED');
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'TEACHER_NEW_SALE', idempotencyKey: { contains: fixture.runId } } }), 2);
   } finally {
     await removeFixture(fixture);
   }
 });
 
-test('Asaas indisponível: o webhook falha para ser reprocessado, sem e-mail e sem gravar a cobrança', skip, async () => {
+test('Asaas indisponível: acesso confirmado e e-mail em RETRY até classificar corretamente', skip, async () => {
   const fixture = await createFixture();
-  const paymentId = `pay-asdown-${fixture.runId}`;
-  const payload = { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9, netValue: 58.5, billingType: 'PIX', clientPaymentDate: '2026-09-10T12:00:00.000Z' } };
+  const first = `pay-first-${fixture.runId}`;
+  const renewal = `pay-renewal-${fixture.runId}`;
+  const key = paidPaymentEmailKey(renewal);
+  asaasCalls.length = 0;
   try {
-    await assert.rejects(paidEvent(fixture, paymentId, '2026-09-10T12:00:00.000Z'), /indisponível/);
-    assert.equal(await prisma.paymentCharge.count({ where: { providerPaymentId: paymentId } }), 0);
-    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+    assert.equal((await paidEvent(fixture, renewal, '2026-10-10T12:00:00.000Z')).accessGranted, true);
+    assert.equal(await prisma.studentEnrollment.count({ where: { studentId: fixture.student.id, status: 'ACTIVE' } }), 1);
+    assert.equal(asaasCalls.length, 0);
+    const pending = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(key) });
+    assert.equal(pending.purpose, 'PAYMENT_SUCCESS');
+    const retries: Array<{ ids: readonly string[]; attempt?: number; runAt?: Date | null }> = [];
+    const handler = createEmailOutboxTaskHandler({
+      process: (id) => processor.process(id),
+      findSchedule: (id) => prisma.emailOutboxMessage.findUnique({ where: { id } }),
+      reschedule: async (ids, _dispatch, schedule) => { retries.push({ ids, ...schedule }); return 1; },
+    });
+    assert.deepEqual(await handler({ outboxId: pending.id }), { outcome: 'RETRY' });
+    assert.equal(retries.length, 1);
+    assert.deepEqual(retries[0]?.ids, [pending.id]);
+    assert.equal(retries[0]?.attempt, 1);
+    assert.ok(retries[0]?.runAt && retries[0].runAt.getTime() > Date.now());
+    assert.equal(delivered.has(key), false);
+    assert.equal((await prisma.paymentSubscription.findUniqueOrThrow({ where: { id: fixture.subscription.id } })).firstChargePaymentId, null);
 
-    // Pela camada do use case: o evento é marcado como falha (nova tentativa pela fila) e o erro segue para a task.
-    let failed: string[] = [];
+    asaasCharges(fixture, [{ id: first, dueDate: '2026-09-10' }, { id: renewal, dueDate: '2026-10-10' }]);
+    await prisma.emailOutboxMessage.update({ where: { id: pending.id }, data: { nextAttemptAt: new Date(0) } });
+    assert.equal((await readEmail(key)).row.purpose, 'SUBSCRIPTION_RENEWED');
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('dados inválidos da paginação deixam e-mail em RETRY e não gravam primeira cobrança', skip, async () => {
+  const fixture = await createFixture();
+  const paymentId = `pay-invalid-list-${fixture.runId}`;
+  try {
+    asaasSubscriptions.set(fixture.subscription.providerSubscriptionId!, [{ id: paymentId, dueDate: null }]);
+    assert.equal((await paidEvent(fixture, paymentId, '2026-10-10T12:00:00.000Z')).accessGranted, true);
+    const pending = await prisma.emailOutboxMessage.findUniqueOrThrow({ where: emailWhere(paidPaymentEmailKey(paymentId)) });
+    assert.equal((await processor.process(pending.id)).status, 'RETRY');
+    assert.equal((await prisma.paymentSubscription.findUniqueOrThrow({ where: { id: fixture.subscription.id } })).firstChargePaymentId, null);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('classificações concorrentes relêem a mesma identidade gravada na assinatura', skip, async () => {
+  const fixture = await createFixture();
+  const first = `pay-race-first-${fixture.runId}`;
+  const other = `pay-race-other-${fixture.runId}`;
+  try {
+    await paidEvent(fixture, first, '2026-09-10T12:00:00.000Z');
+    const rows = await prisma.emailOutboxMessage.findMany({ where: { idempotencyKey: { contains: fixture.runId } } });
+    assert.equal(rows.length, 2);
+    let calls = 0;
+    const firstStarted = deferred();
+    const bothRead = deferred();
+    const otherCanReturn = deferred();
+    const concurrent = new PurchaseEmailClassifier(async () => {
+      const call = ++calls;
+      if (call === 1) firstStarted.resolve();
+      if (call === 2) bothRead.resolve();
+      await bothRead.promise;
+      if (call === 2) await otherCanReturn.promise;
+      return [
+        { id: first, dueDate: new Date(call === 1 ? '2026-09-10' : '2026-10-10') },
+        { id: other, dueDate: new Date(call === 1 ? '2026-10-10' : '2026-09-10') },
+      ];
+    }, purchaseEmails);
+    const student = rows.find((row) => row.idempotencyKey === paidPaymentEmailKey(first))!;
+    const teacher = rows.find((row) => row.id !== student.id)!;
+    const studentResult = concurrent.classify(cipher.decrypt(student.encryptedPayload));
+    await firstStarted.promise;
+    const teacherResult = concurrent.classify(cipher.decrypt(teacher.encryptedPayload));
+    await studentResult.finally(() => otherCanReturn.resolve());
+    assert.equal((await studentResult).purpose, 'PURCHASE_CONFIRMED');
+    assert.match((await teacherResult).payload.subject, /Nova venda/);
+    assert.equal((await prisma.paymentSubscription.findUniqueOrThrow({ where: { id: fixture.subscription.id } })).firstChargePaymentId, first);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('erro de banco na outbox preserva pagamento e acesso', skip, async () => {
+  const fixture = await createFixture();
+  const paymentId = `pay-outbox-error-${fixture.runId}`;
+  try {
+    const intents = new PurchaseEmailIntents({
+      from: FROM,
+      outbox: { enqueue: async (tx, input) => {
+        if (input.purpose === 'TEACHER_NEW_SALE') await tx.$queryRaw`SELECT 1 / 0`;
+        return outbox.enqueue(tx, input);
+      } },
+    });
+    const result = await new PaymentEventRepository(undefined, intents).applyPaymentEvent({
+      environment: 'SANDBOX', eventId: paymentId, eventType: 'PAYMENT_CONFIRMED', occurredAt: new Date('2026-09-10T12:00:00Z'),
+      payload: { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9 } },
+    });
+    assert.equal(result.accessGranted, true);
+    assert.equal(await prisma.paymentCharge.count({ where: { providerPaymentId: paymentId } }), 1);
+    assert.equal(await prisma.studentEnrollment.count({ where: { studentId: fixture.student.id, status: 'ACTIVE' } }), 1);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test('e-mails desligados: pagamento confirma acesso sem consultar o Asaas ou criar outbox', skip, async () => {
+  const fixture = await createFixture();
+  const paymentId = `pay-disabled-${fixture.runId}`;
+  asaasCalls.length = 0;
+  try {
     const inbox = {
-      claim: async () => ({ id: `evt-asdown-${fixture.runId}`, eventType: 'PAYMENT_CONFIRMED', environment: 'SANDBOX', attempts: 0, payload, createdAt: new Date('2026-09-10T12:00:00.000Z') }),
-      markProcessed: async () => {}, markWaitingCorrelation: async () => {}, markIgnored: async () => {},
-      markFailed: async (eventId: string) => { failed.push(eventId); },
+      claim: async () => ({
+        id: paymentId, eventType: 'PAYMENT_CONFIRMED', environment: 'SANDBOX', attempts: 1,
+        createdAt: new Date('2026-09-10T12:00:00Z'),
+        payload: { payment: { id: paymentId, externalReference: fixture.externalReference, subscription: fixture.subscription.providerSubscriptionId, value: 59.9 } },
+      }),
+      markProcessed: async () => {},
+      markFailed: async () => { assert.fail('webhook failed with e-mail disabled'); },
     };
-    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, paymentEvents);
-    await assert.rejects(useCase.execute(`evt-asdown-${fixture.runId}`), /indisponível/);
-    assert.deepEqual(failed, [`evt-asdown-${fixture.runId}`]);
+    const { useCase } = createPaymentWebhookProcessor({ del: async () => 1 } as never, inbox as never);
+    assert.equal((await useCase.execute(paymentId)).skipped, false);
+    assert.equal(await prisma.studentEnrollment.count({ where: { studentId: fixture.student.id, status: 'ACTIVE' } }), 1);
+    assert.equal(asaasCalls.length, 0);
     assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 0);
-
-    // Com o Asaas de volta, o reprocessamento envia normalmente.
-    asaasCharges(fixture, [{ id: paymentId, dueDate: '2026-09-10' }]);
-    assert.equal((await readEmailAfter(paidPaymentEmailKey(paymentId), () => paidEvent(fixture, paymentId, '2026-09-10T12:00:00.000Z'))).row.purpose, 'PURCHASE_CONFIRMED');
   } finally {
     await removeFixture(fixture);
   }
@@ -350,21 +480,6 @@ test('estorno com valor ausente: refunds vazio ou ausente nunca vira R$ 0,00; to
   }
 });
 
-test('botão de acesso por tipo de compra: monitor, curso e plano', skip, async () => {
-  const enqueued: Array<{ key: string; html: string }> = [];
-  const intents = new PurchaseEmailIntents({
-    from: FROM, frontBaseUrl: 'https://app.example.test',
-    outbox: { enqueue: async (_tx: never, input: { idempotencyKey: string; payload: { html: string } }) => { enqueued.push({ key: input.idempotencyKey, html: input.payload.html }); return { id: randomUUID(), duplicate: false }; } },
-  });
-  const base = { paymentId: randomUUID(), studentName: 'Aluno de Teste', studentEmail: 'aluno@example.test', productName: 'Produto de Teste', amountCents: 5990, paymentMethod: 'PIX' };
-  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.monitorUrl() });
-  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.courseUrl('curso-123') });
-  await intents.enqueuePurchaseConfirmed({} as never, { ...base, accessUrl: intents.studentAreaUrl() });
-  assert.match(enqueued[0]!.html, /href="https:\/\/app\.example\.test\/areadoaluno\/agentes"/);
-  assert.match(enqueued[1]!.html, /href="https:\/\/app\.example\.test\/areadoaluno\/cursos\/curso-123"/);
-  assert.match(enqueued[2]!.html, /href="https:\/\/app\.example\.test\/areadoaluno"/);
-});
-
 test('webhook duplicado: o mesmo pagamento recebido duas vezes gera um único e-mail de cada', skip, async () => {
   const fixture = await createFixture();
   const paymentId = `pay-duplicate-${fixture.runId}`;
@@ -379,7 +494,7 @@ test('webhook duplicado: o mesmo pagamento recebido duas vezes gera um único e-
       markWaitingCorrelation: async () => {},
       markFailed: async () => {},
     };
-    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, new PaymentEventRepository(undefined, purchaseEmails, listSubscriptionCharges));
+    const useCase = new ProcessPaymentWebhookUseCase(inbox as never, undefined, new PaymentEventRepository(undefined, purchaseEmails));
     assert.equal((await useCase.execute(`evt-duplicate-${fixture.runId}`)).skipped, false);
     assert.deepEqual(await useCase.execute(`evt-duplicate-${fixture.runId}`), { skipped: true });
 

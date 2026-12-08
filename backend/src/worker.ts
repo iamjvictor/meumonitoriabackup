@@ -23,6 +23,7 @@ import { ChatImageCleanupService } from './modules/chat/services/chat-image-clea
 import { EmailOutboxCipher } from './modules/email/outbox-crypto.js';
 import { EmailOutboxRepository } from './modules/email/outbox.repository.js';
 import { EmailOutboxProcessor, PrismaEmailOutboxStore } from './modules/email/outbox.processor.js';
+import { createPurchaseEmailClassifier } from './modules/payments/jobs/payment-webhook.processor.js';
 import { ResendEmailProvider } from './modules/email/resend-email.provider.js';
 import { scheduledMode, startScheduledInterval } from './core/scheduled/scheduled-mode.js';
 
@@ -111,7 +112,7 @@ const recoverPaymentWebhooks = () => {
 const paymentWebhookRecoveryTimer = startScheduledInterval('payment-webhooks-recovery', async () => recoverPaymentWebhooks(), 60_000);
 const questionBankMaterializationRecoveryTimer = startScheduledInterval('question-bank-recovery', async () => recoverQuestionBankMaterializations(), 30_000);
 
-const emailOutboxProcessor = env.EMAIL_ENABLED ? new EmailOutboxProcessor(new PrismaEmailOutboxStore(emailEnvironment), new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!), new ResendEmailProvider(env.RESEND_API_KEY!), { sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined }) : null;
+const emailOutboxProcessor = env.EMAIL_ENABLED ? new EmailOutboxProcessor(new PrismaEmailOutboxStore(emailEnvironment), new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!), new ResendEmailProvider(env.RESEND_API_KEY!), { prepare: createPurchaseEmailClassifier()?.classify, sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined }) : null;
 let emailPollRunning = false;
 const recoverEmailOutbox = async () => {
   if (!emailOutboxRepository || !emailOutboxProcessor || emailPollRunning) return;

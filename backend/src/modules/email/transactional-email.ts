@@ -82,6 +82,24 @@ export function trackAfterCommit(tx: Tx, outboxId: string, purpose?: string) {
 }
 
 /**
+ * Isola a escrita opcional da outbox para preservar os efeitos do pagamento mesmo se ela falhar.
+ * Itens revertidos no savepoint também saem da lista de tarefas pós-commit.
+ */
+export async function enqueueOptionalEmails(tx: Tx, enqueue: () => Promise<void>) {
+  const pending = pendingByTransaction.get(tx);
+  const originalLength = pending?.length ?? 0;
+  await tx.$executeRaw`SAVEPOINT purchase_email_outbox`;
+  try {
+    await enqueue();
+  } catch (error) {
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT purchase_email_outbox`;
+    if (pending) pending.length = originalLength;
+    console.warn({ event: 'email_outbox.purchase_enqueue_failed', errorType: error instanceof Error ? error.name : 'UnknownError' });
+  }
+  await tx.$executeRaw`RELEASE SAVEPOINT purchase_email_outbox`;
+}
+
+/**
  * Igual a database.$transaction(fn), mas dispara as tarefas dos e-mails gravados depois do commit.
  * Rollback → nenhuma tarefa. Falha ao enfileirar → só log (a rede de segurança envia depois).
  */

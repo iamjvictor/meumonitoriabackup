@@ -1,6 +1,7 @@
 export type AsaasHttpRequest = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  timeoutMs?: number;
   /** Credential for a scoped subaccount request; never included in logs. */
   credential?: string;
   environment?: 'sandbox' | 'production';
@@ -44,7 +45,7 @@ export class AsaasHttpClient {
       hasBody: request.body !== undefined,
     });
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), Math.min(this.config.timeoutMs, request.timeoutMs ?? this.config.timeoutMs));
 
     try {
       const response = await this.fetchImpl(`${this.config.baseUrl.replace(/\/$/, '')}${path}`, {

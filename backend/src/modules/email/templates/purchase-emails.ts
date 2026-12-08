@@ -13,6 +13,8 @@ export type TeacherNewSaleEmailData = {
   productName: string;
   grossAmountCents: number;
   teacherNetAmountCents: number;
+  /** Padrão "Nova venda" (1ª cobrança); "Renovação" nas cobranças seguintes da assinatura. */
+  kind?: 'NEW_SALE' | 'RENEWAL';
 };
 
 export type PaymentOverdueEmailData = {
@@ -66,11 +68,13 @@ export function renderPurchaseConfirmedEmail(data: PurchaseConfirmedEmailData): 
 export function renderTeacherNewSaleEmail(data: TeacherNewSaleEmailData): PurchaseEmailContent {
   const grossAmount = formatBrl(data.grossAmountCents);
   const teacherNetAmount = formatBrl(data.teacherNetAmountCents);
-  const subject = formatSubject('Nova venda', data.productName);
+  const title = data.kind === 'RENEWAL' ? 'Renovação' : 'Nova venda';
+  const sentence = data.kind === 'RENEWAL' ? 'Uma renovação de assinatura foi paga.' : 'Uma nova venda foi realizada.';
+  const subject = formatSubject(title, data.productName);
   return {
     subject,
-    html: `<main><h1>Nova venda</h1><p>Olá, ${escapeHtml(data.teacherName)}.</p><p>Aluno: ${escapeHtml(data.studentName)}</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor bruto: ${grossAmount}</p><p>Valor líquido: ${teacherNetAmount}</p></main>`,
-    text: `Olá, ${data.teacherName}. Uma nova venda foi realizada. Aluno: ${data.studentName}. Produto: ${data.productName}. Valor bruto: ${grossAmount}. Valor líquido: ${teacherNetAmount}.`,
+    html: `<main><h1>${title}</h1><p>Olá, ${escapeHtml(data.teacherName)}.</p><p>Aluno: ${escapeHtml(data.studentName)}</p><p>Produto: ${escapeHtml(data.productName)}</p><p>Valor bruto: ${grossAmount}</p><p>Valor líquido: ${teacherNetAmount}</p></main>`,
+    text: `Olá, ${data.teacherName}. ${sentence} Aluno: ${data.studentName}. Produto: ${data.productName}. Valor bruto: ${grossAmount}. Valor líquido: ${teacherNetAmount}.`,
   };
 }
 

@@ -28,15 +28,15 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
     'email-outbox': async () => {
       const { env } = await import('../../config/env.js');
       if (!env.EMAIL_ENABLED) return async () => ({ processed: 0, skipped: 0, failed: 0 });
-      const [{ createEmailOutboxJob }, { EmailOutboxCipher }, { EmailOutboxRepository }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }] = await Promise.all([
+      const [{ createEmailOutboxJob }, { EmailOutboxCipher }, { EmailOutboxRepository }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createPurchaseEmailClassifier }] = await Promise.all([
         import('./jobs/email-outbox.job.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.repository.js'),
-        import('../../modules/email/outbox.processor.js'), import('../../modules/email/resend-email.provider.js'),
+        import('../../modules/email/outbox.processor.js'), import('../../modules/email/resend-email.provider.js'), import('../../modules/payments/jobs/payment-webhook.processor.js'),
       ]);
       const environment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
       const cipher = new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!);
       const repository = new EmailOutboxRepository(cipher, undefined, environment);
       const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), cipher, new ResendEmailProvider(env.RESEND_API_KEY!), {
-        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
+        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined, prepare: createPurchaseEmailClassifier()?.classify,
       });
       const { resolveTaskQueueDriver } = await import('../tasks/task-queue.js');
       // Com Cloud Tasks o Scheduler é só rede de segurança: PENDING recente fica para a tarefa disparada após o commit.

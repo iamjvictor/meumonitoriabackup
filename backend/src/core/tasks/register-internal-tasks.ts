@@ -41,14 +41,14 @@ export function createDefaultQueueHandlers(): TaskHandlers {
       return async (payload) => handle(payload);
     }),
     'email-outbox': lazy(async () => {
-      const [{ env }, { EmailOutboxCipher }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createEmailOutboxTaskHandler }] = await Promise.all([
+      const [{ env }, { EmailOutboxCipher }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createEmailOutboxTaskHandler }, { createPurchaseEmailClassifier }] = await Promise.all([
         import('../../config/env.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.processor.js'),
-        import('../../modules/email/resend-email.provider.js'), import('../../modules/email/email-outbox-task.js'),
+        import('../../modules/email/resend-email.provider.js'), import('../../modules/email/email-outbox-task.js'), import('../../modules/payments/jobs/payment-webhook.processor.js'),
       ]);
       if (!env.EMAIL_ENABLED) throw new PermanentTaskError('EMAIL_ENABLED=false', 'email_disabled');
       const environment = env.ASAAS_ENV.toUpperCase() as 'SANDBOX' | 'PRODUCTION';
       const processor = new EmailOutboxProcessor(new PrismaEmailOutboxStore(environment), new EmailOutboxCipher(env.EMAIL_OUTBOX_ENCRYPTION_KEY!), new ResendEmailProvider(env.RESEND_API_KEY!), {
-        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined,
+        sandboxAllowedRecipients: env.ASAAS_ENV === 'sandbox' ? env.EMAIL_SANDBOX_ALLOWED_RECIPIENTS.split(',').map((email) => email.trim()).filter(Boolean) : undefined, prepare: createPurchaseEmailClassifier()?.classify,
       });
       return createEmailOutboxTaskHandler({
         process: (id) => processor.process(id),
