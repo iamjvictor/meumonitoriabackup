@@ -60,8 +60,8 @@ const sendMessageBody = z.object({
   imageAttachmentIds: z.array(z.string().uuid()).max(1).optional(),
 });
 
-const chatHistory = new RedisChatHistoryRepository(chatHistoryRedis);
-const chatEvidenceCache = new RedisChatEvidenceRepository(chatHistoryRedis);
+const chatHistory = new RedisChatHistoryRepository(chatHistoryRedis, env.ASAAS_ENV);
+const chatEvidenceCache = new RedisChatEvidenceRepository(chatHistoryRedis, env.ASAAS_ENV);
 const questionEvidenceProvider = new PrismaQuestionEvidenceProvider(prisma);
 const flashcardEvidenceProvider = new PrismaFlashcardEvidenceProvider(prisma);
 const chatImageAttachments = new ChatImageAttachmentRepository();

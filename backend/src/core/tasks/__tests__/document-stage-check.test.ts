@@ -53,11 +53,11 @@ test('R4: /health/worker sob demanda não depende do heartbeat; padrão mantém 
   const empty = { get: async () => null }; const alive = { get: async () => 'ts' }; const broken = { get: async () => { throw new Error('redis down'); } };
   assert.equal(workerHeartbeatRequired({}), true);
   assert.equal(workerHeartbeatRequired({ WORKER_HEARTBEAT_REQUIRED: 'false' }), false);
-  assert.deepEqual(await resolveWorkerHealthResponse(broken, { WORKER_HEARTBEAT_REQUIRED: 'false' }), { statusCode: 200, body: { status: 'ok', worker: 'on-demand' } });
-  assert.deepEqual(await resolveWorkerHealthResponse(empty, { WORKER_HEARTBEAT_REQUIRED: 'false' }), { statusCode: 200, body: { status: 'ok', worker: 'on-demand' } });
-  assert.deepEqual(await resolveWorkerHealthResponse(empty, {}), { statusCode: 503, body: { status: 'unavailable', worker: 'not_ready' } });
-  assert.deepEqual(await resolveWorkerHealthResponse(alive, {}), { statusCode: 200, body: { status: 'ok', worker: 'ready' } });
-  assert.deepEqual(await resolveWorkerHealthResponse(broken, {}), { statusCode: 503, body: { status: 'unavailable', worker: 'health_check_failed' } });
+  assert.deepEqual(await resolveWorkerHealthResponse(broken, 'production', { WORKER_HEARTBEAT_REQUIRED: 'false' }), { statusCode: 200, body: { status: 'ok', worker: 'on-demand' } });
+  assert.deepEqual(await resolveWorkerHealthResponse(empty, 'production', { WORKER_HEARTBEAT_REQUIRED: 'false' }), { statusCode: 200, body: { status: 'ok', worker: 'on-demand' } });
+  assert.deepEqual(await resolveWorkerHealthResponse(empty, 'production', {}), { statusCode: 503, body: { status: 'unavailable', worker: 'not_ready' } });
+  assert.deepEqual(await resolveWorkerHealthResponse(alive, 'production', {}), { statusCode: 200, body: { status: 'ok', worker: 'ready' } });
+  assert.deepEqual(await resolveWorkerHealthResponse(broken, 'production', {}), { statusCode: 503, body: { status: 'unavailable', worker: 'health_check_failed' } });
 });
 
 test('R2: rota interna valida o payload e autentica via OIDC; entrega duplicada é deduplicada', async () => {

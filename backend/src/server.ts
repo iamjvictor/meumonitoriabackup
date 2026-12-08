@@ -92,7 +92,7 @@ if (env.EMAIL_ENABLED && env.RESEND_WEBHOOK_SECRET) {
   await app.register(async (webhookApp) => resendWebhookRoutes(webhookApp, resendWebhookController), { prefix: '/api/v1' });
 }
 app.get('/health/worker', async (_request, reply) => {
-  const result = await resolveWorkerHealthResponse(entitlementRedis);
+  const result = await resolveWorkerHealthResponse(entitlementRedis, env.ASAAS_ENV, process.env);
   return reply.code(result.statusCode).send(result.body);
 });
 // Cadastro e login permanecem publicos. Rotas autenticadas devem ser registradas

@@ -5,6 +5,7 @@
  */
 import { resolveTaskQueueDriver, type QueueName } from '../core/tasks/task-queue.js';
 import { createQueueWorkerOptions, type QueueKind } from './worker-options.js';
+import { bullMqPrefix, type RedisEnvironment } from '../core/redis-environment.js';
 
 export type ConsumerJob<T> = { id?: string; data: T; attemptsMade: number; opts: { attempts?: number } };
 export type ConsumerWorker = { on(event: string, listener: (...args: any[]) => void): unknown; close(): Promise<void> };
@@ -75,13 +76,14 @@ export async function startQueueConsumers(deps: {
   /** Fecha recursos próprios da fila (ex.: Queue de produção), só para filas iniciadas. */
   closeExtra?: (queue: QueueName) => Promise<void>;
   env?: NodeJS.ProcessEnv;
+  environment: RedisEnvironment;
 }) {
   const env = deps.env ?? process.env;
   const started: Array<{ queue: QueueName; worker: ConsumerWorker }> = [];
   for (const spec of SPECS) {
     if (resolveTaskQueueDriver(spec.queue, env) !== 'bullmq') continue;
     const connection = await deps.connectionFor(spec.queue);
-    const worker = new deps.Worker(spec.queue, (job) => spec.process(deps.handlers, job), createQueueWorkerOptions(connection, spec.concurrency, spec.kind));
+    const worker = new deps.Worker(spec.queue, (job) => spec.process(deps.handlers, job), createQueueWorkerOptions(connection, spec.concurrency, spec.kind, bullMqPrefix(deps.environment)));
     spec.listen(worker);
     started.push({ queue: spec.queue, worker });
   }

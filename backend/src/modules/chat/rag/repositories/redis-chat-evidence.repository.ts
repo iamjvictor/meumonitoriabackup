@@ -4,6 +4,7 @@ import type {
   FlashcardEvidenceCacheInput,
   QuestionEvidenceCacheInput,
 } from '../ports/question-evidence.port.js';
+import { environmentScopedRedisKey, type RedisEnvironment } from '../../../../core/redis-environment.js';
 
 export const CHAT_EVIDENCE_CACHE_TTL_SECONDS = 5 * 60 * 60;
 
@@ -25,7 +26,7 @@ type StoredEvidence = {
 };
 
 export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
-  constructor(private readonly redis: RedisEvidenceClient) {}
+  constructor(private readonly redis: RedisEvidenceClient, private readonly environment: RedisEnvironment) {}
 
   getQuestion(input: QuestionEvidenceCacheInput) {
     return this.get('QUESTION', input.questionId, input);
@@ -48,7 +49,7 @@ export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
     evidenceId: string,
     scope: { teacherId: string; monitorId: string; subjectId: string },
   ): Promise<ChatRagResult | null> {
-    const value = await this.redis.get(buildChatEvidenceKey(kind, { ...scope, evidenceId }));
+    const value = await this.redis.get(buildChatEvidenceKey(kind, { ...scope, evidenceId }, this.environment));
     if (!value) return null;
 
     try {
@@ -87,7 +88,7 @@ export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
       },
     };
     await this.redis.set(
-      buildChatEvidenceKey(kind, { ...scope, evidenceId }),
+      buildChatEvidenceKey(kind, { ...scope, evidenceId }, this.environment),
       JSON.stringify(stored),
       'EX',
       CHAT_EVIDENCE_CACHE_TTL_SECONDS,
@@ -98,6 +99,7 @@ export class RedisChatEvidenceRepository implements ChatEvidenceCachePort {
 export function buildChatEvidenceKey(
   kind: EvidenceKind,
   input: { teacherId: string; monitorId: string; subjectId: string; evidenceId: string },
+  environment: RedisEnvironment,
 ) {
-  return `chat:rag:evidence:v1:${kind}:${input.teacherId}:${input.monitorId}:${input.subjectId}:${input.evidenceId}`;
+  return environmentScopedRedisKey(`chat:rag:evidence:v1:${kind}:${input.teacherId}:${input.monitorId}:${input.subjectId}:${input.evidenceId}`, environment);
 }
