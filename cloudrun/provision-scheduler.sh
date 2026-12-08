@@ -22,8 +22,11 @@ for i in "${!names[@]}"; do
   describe=(scheduler jobs describe "$name" --project "$PROJECT" --location "$LOCATION" --format='value(name)')
   printf 'gcloud'; printf ' %q' "${describe[@]}"; printf '\n'
   for action in create update; do
+    # create usa --headers; update usa --update-headers. Sem Content-Type: application/json a API responde 500 (FST_ERR_CTP_INVALID_MEDIA_TYPE).
+    headers_flag=headers; [[ "$action" == update ]] && headers_flag=update-headers
     run scheduler jobs "$action" http "$name" --project "$PROJECT" --location "$LOCATION" \
       --schedule "$cron" --time-zone America/Sao_Paulo --uri "$url" --http-method POST --message-body='{}' \
+      "--${headers_flag}" 'Content-Type=application/json' \
       --oidc-service-account-email "$INVOKER_SA" --oidc-token-audience "$url"
   done
 done
