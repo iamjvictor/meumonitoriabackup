@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { teacherPreviewStudentId } from '../ports/chat-access.port.js';
 import { env } from '../../../config/env.js';
 import { legacyStudentEnrollmentEnvironmentFilter, legacyStudentSubscriptionEnvironmentFilter } from '../../access/infrastructure/legacy-access-environment.js';
 import type { ChatAccessInput, ChatAccessPort } from '../ports/chat-access.port.js';
@@ -31,7 +32,7 @@ export class PrismaChatAccessRepository implements ChatAccessPort {
 
     if (teacher && subject.monitor.teacherId === teacher.id) {
       return {
-        studentId: `teacher-preview:${input.userId}`,
+        studentId: teacherPreviewStudentId(input.userId),
         teacherId: subject.monitor.teacherId,
         monitorId: input.monitorId,
         subjectId: input.subjectId,

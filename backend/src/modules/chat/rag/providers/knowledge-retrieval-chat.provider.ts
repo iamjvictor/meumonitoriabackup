@@ -1,4 +1,6 @@
 import type { OpenRouterClient } from '../../../../worker/client/openrouter.client.js';
+import { isTeacherPreviewStudentId } from '../../ports/chat-access.port.js';
+import type { KnowledgeViewer } from '../../../../repositories/knowledge-retrieval.repository.js';
 import type { KnowledgeSearchInput } from '../../../../repositories/knowledge-retrieval.repository.js';
 import type { KnowledgeRetrievalService } from '../../../../services/knowledge-retrieval.service.js';
 import type { ChatKnowledgePort } from '../ports/chat-knowledge.port.js';
@@ -70,7 +72,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       });
 
       const retrievalInput: KnowledgeSearchInput = {
-        viewer: { kind: 'student', studentId: input.studentId },
+        viewer: knowledgeViewerForChat(input.studentId),
         teacherId: input.teacherId,
         monitorId: input.monitorId,
         subjectId: input.subjectId,
@@ -178,4 +180,12 @@ function formatPageRange(start: number | null, end: number | null) {
 function average(values: number[]) {
   if (values.length === 0) return null;
   return values.reduce((total, value) => total + value, 0) / values.length;
+}
+
+/**
+ * O escopo do chat só usa o studentId sintético de pré-visualização depois de confirmar que o usuário é o
+ * professor dono do monitor (PrismaChatAccessRepository), então ele enxerga o material como dono.
+ */
+export function knowledgeViewerForChat(studentId: string): KnowledgeViewer {
+  return isTeacherPreviewStudentId(studentId) ? { kind: 'owner' } : { kind: 'student', studentId };
 }
