@@ -64,3 +64,16 @@ test('ticket assinado com o segredo próprio é aceito por ele e rejeitado com a
   const confirmed = await issuer.confirmUpload(USER, MONITOR, created.ticket);
   assert.ok(confirmed);
 });
+
+test('DIRECT_UPLOAD_TICKET_SECRET vazia ou só espaços é tratada como ausente; valor curto continua inválido', async () => {
+  const { directUploadTicketSecretSchema } = await import('../direct-upload-ticket-secret.js');
+  assert.equal(directUploadTicketSecretSchema.parse(''), undefined);
+  assert.equal(directUploadTicketSecretSchema.parse('   '), undefined);
+  assert.equal(directUploadTicketSecretSchema.parse(undefined), undefined);
+  assert.equal(directUploadTicketSecretSchema.parse(NEW_SECRET), NEW_SECRET);
+  assert.throws(() => directUploadTicketSecretSchema.parse('curto-demais'));
+  const logged: string[] = [];
+  const secret = resolveDirectUploadTicketSecret({ DIRECT_UPLOAD_TICKET_SECRET: '   ', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY }, (event) => logged.push(event));
+  assert.equal(secret, SERVICE_KEY);
+  assert.deepEqual(logged, ['document.direct_upload_secret_fallback']);
+});
