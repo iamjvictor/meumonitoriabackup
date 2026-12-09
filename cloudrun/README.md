@@ -53,14 +53,16 @@ Cada `SCHEDULED_<ROTINA>_MODE` aceita `worker` ou `http` e assume `worker` quand
 
 | Rota | Cron sugerido | Fuso |
 | --- | --- | --- |
-| `POST /internal/scheduled/email-outbox` | `* * * * *` (1 min) | `America/Sao_Paulo` |
-| `POST /internal/scheduled/payment-webhooks-recovery` | `*/2 * * * *` (2 min) | `America/Sao_Paulo` |
-| `POST /internal/scheduled/payment-account-webhooks-sync` | `*/5 * * * *` (5 min) | `America/Sao_Paulo` |
-| `POST /internal/scheduled/question-bank-recovery` | `*/2 * * * *` (2 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/email-outbox` | `*/15 * * * *` (15 min; só aplicar em prod depois da release e9c3d7d com `TASK_QUEUE_DRIVER_EMAIL_OUTBOX=cloudtasks`) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/payment-webhooks-recovery` | `*/5 * * * *` (5 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/payment-account-webhooks-sync` | `*/15 * * * *` (15 min) | `America/Sao_Paulo` |
+| `POST /internal/scheduled/question-bank-recovery` | `*/10 * * * *` (10 min) | `America/Sao_Paulo` |
 | `POST /internal/scheduled/chat-images-cleanup` | `0 * * * *` (1 h) | `America/Sao_Paulo` |
 | `POST /internal/scheduled/daily-challenge` | `0 0 * * *` (conforme regra diária atual) | `America/Sao_Paulo` |
 | `POST /internal/tasks/reconcile-documents` | `*/15 * * * *` (15 min) | `America/Sao_Paulo` |
 
+
+Cadências sobrescrevíveis por variável ao rodar `provision-scheduler.sh`: `CRON_EMAIL_OUTBOX`, `CRON_PAYMENT_WEBHOOKS_RECOVERY`, `CRON_PAYMENT_ACCOUNT_WEBHOOKS_SYNC`, `CRON_QUESTION_BANK_RECOVERY`, `CRON_CHAT_IMAGES_CLEANUP`, `CRON_DAILY_CHALLENGE`, `CRON_RECONCILE_DOCUMENTS`. Recuperações são por estado (lease/nextAttemptAt/janela de 7 dias), não dependem do intervalo; só aumentam a latência máxima.
 Configure `SCHEDULED_EMAIL_OUTBOX_MODE`, `SCHEDULED_PAYMENT_WEBHOOKS_RECOVERY_MODE`, `SCHEDULED_PAYMENT_ACCOUNT_WEBHOOKS_SYNC_MODE`, `SCHEDULED_QUESTION_BANK_RECOVERY_MODE`, `SCHEDULED_CHAT_IMAGES_CLEANUP_MODE` e `SCHEDULED_DAILY_CHALLENGE_MODE`. `provision-scheduler.sh` imprime os comandos de criação/atualização por padrão; `--apply` é explícito e não deve ser usado fora do fluxo operacional autorizado. O audience OIDC de cada job é a URL completa da rota.
 
 ## Ordem do rollout das filas no Cloud Tasks
