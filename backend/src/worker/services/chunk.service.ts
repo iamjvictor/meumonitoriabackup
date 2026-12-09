@@ -443,7 +443,8 @@ export class ChunkService {
     }
 
     if (chunks.length === 0) {
-      throw new Error('Nenhum chunk recuperavel foi produzido apos a validacao de qualidade.');
+      const skipped = Object.entries({ ...skippedBlocksByReason, ...skippedChunksByReason }).map(([reason, count]) => `${reason}=${count}`).join(', ');
+      throw new Error(`Nenhum chunk recuperavel foi produzido apos a validacao de qualidade${skipped ? ` (descartados: ${skipped})` : ''}. O material precisa ter texto suficiente para estudo (ao menos um paragrafo ou varios pares Pergunta/Resposta).`);
     }
 
     console.log('Blocos divididos em chunks semanticos', {

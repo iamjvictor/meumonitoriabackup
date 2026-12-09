@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/prisma.js';
 import { replaceDocumentBlocks, type DocumentBlockInput } from '../../repositories/document-block.repository.js';
+import { extractQuestionAnswerPairs } from './flashcard/question-answer-pairs.js';
 
 type BlockType = DocumentBlockInput['type'];
 type DetectionMethod = DocumentBlockInput['detectionMethod'];
@@ -464,8 +465,13 @@ function contentFrom(parts: DocumentElement[]) {
     .trim();
 }
 
+// Material de flashcards em formato "Pergunta: … Resposta: …" (ou "P:"/"R:"): os rótulos não são gabarito nem questão de prova.
+// Só vale quando o documento todo contém ao menos um par válido, para não afetar gabaritos reais ("Resposta: B").
+const QA_LABEL_LINE = /^\s*(?:pergunta|resposta|P|R)\s*:/iu;
+
 export function assembleStructuralBlocks(documentId: string, documentTextId: string, pages: StructuralPage[]): DocumentBlockInput[] {
   const elements = createElements(pages);
+  const qaDocument = extractQuestionAnswerPairs(elements.map((element) => element.text).join('\n')).length > 0;
   const blocks: DocumentBlockInput[] = [];
   const sectionStack: SectionContext[] = [];
   let current: DraftBlock | null = null;
@@ -541,6 +547,14 @@ export function assembleStructuralBlocks(documentId: string, documentTextId: str
     if (activeBlock && /\b\d[\d.]*,\s*$/u.test(activeBlock.parts.at(-1)?.text ?? '')
       && /^\d{2}\.\s/u.test(element.text)) {
       append(element);
+      continue;
+    }
+
+    if (qaDocument && QA_LABEL_LINE.test(element.text)) {
+      const currentQa = current as DraftBlock | null;
+      if (currentQa?.type === 'THEORY') append(element);
+      else { flush(); open('THEORY', element, { detectionMethod: 'HEURISTIC', confidence: 0.85 }); }
+      state = 'IN_CONTENT';
       continue;
     }
 
