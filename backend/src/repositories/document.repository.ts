@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createOrExisting } from '../modules/documents/create-or-existing.js';
 import { prisma } from '../lib/prisma.js';
 import { supabaseAdmin } from '../lib/supabase.js';
 import type { UploadDocumentInput } from '../models/document.model.js';
@@ -145,16 +146,17 @@ export class DocumentRepository {
 
   /** Registra no banco um documento cujo arquivo já está no Storage (upload direto). Idempotente por documentId. */
   async createFromStoredObject(input: { documentId: string; teacherId: string; monitorId: string; subjectId: string; topicId: string | null; tag: UploadDocumentInput['tag']; originalName: string; storagePath: string; mimeType: string; sizeBytes: number }) {
-    const existing = await prisma.monitorDocument.findUnique({ where: { id: input.documentId } });
+    const find = () => prisma.monitorDocument.findUnique({ where: { id: input.documentId } });
+    const existing = await find();
     if (existing) return existing;
-    return prisma.monitorDocument.create({
+    return createOrExisting(() => prisma.monitorDocument.create({
       data: {
         id: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, subjectId: input.subjectId, topicId: input.topicId,
         tag: documentTagToDatabase[input.tag], originalName: input.originalName, storagePath: input.storagePath, mimeType: input.mimeType,
         sizeBytes: input.sizeBytes, status: 'QUEUED', processingVersion: DOCUMENT_PROCESSING_VERSION,
         ...(input.topicId ? { topicLinks: { create: [{ topicId: input.topicId }] } } : {}),
       },
-    });
+    }), find);
   }
 
   /**

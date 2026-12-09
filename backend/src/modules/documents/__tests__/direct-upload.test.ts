@@ -10,14 +10,15 @@ const USER = '11111111-1111-4111-8111-111111111111'; const OTHER = '22222222-222
 const MONITOR = '33333333-3333-4333-8333-333333333333'; const SUBJECT = '44444444-4444-4444-8444-444444444444'; const TOPIC = '55555555-5555-4555-8555-555555555555';
 const MB = 1024 * 1024;
 
-function build(overrides: { sizes?: Map<string, number>; scope?: boolean; now?: { value: Date }; enqueueError?: Error } = {}) {
+function build(overrides: { sizes?: Map<string, number>; types?: Map<string, string>; scope?: boolean; now?: { value: Date }; enqueueError?: Error } = {}) {
   const sizes = overrides.sizes ?? new Map<string, number>(); const removed: string[] = []; const enqueued: string[] = []; const created = new Map<string, Record<string, unknown>>(); const signed: string[] = [];
+  const types = overrides.types ?? new Map<string, string>();
   const clock = overrides.now ?? { value: new Date('2026-12-09T12:00:00Z') };
   const deps: DirectUploadDeps = {
     secret: 'segredo-de-teste', now: () => clock.value,
     storage: {
       async createSignedUploadUrl(path) { signed.push(path); return { signedUrl: `https://storage.example.test/upload/sign/${path}?token=t`, token: 't' }; },
-      async getObjectSize(path) { return sizes.get(path) ?? null; },
+      async getObject(path) { const size = sizes.get(path); return size === undefined ? null : { size, contentType: types.get(path) ?? 'application/pdf' }; },
       async remove(path) { removed.push(path); sizes.delete(path); },
     },
     repository: {
@@ -26,7 +27,7 @@ function build(overrides: { sizes?: Map<string, number>; scope?: boolean; now?: 
     },
     enqueue: async (id) => { if (overrides.enqueueError) throw overrides.enqueueError; enqueued.push(id); },
   };
-  return { service: new DirectUploadService(deps), sizes, removed, enqueued, created, signed, clock };
+  return { service: new DirectUploadService(deps), types, sizes, removed, enqueued, created, signed, clock };
 }
 const request = (size: number, mimeType = 'application/pdf') => ({ subjectId: SUBJECT, topicId: TOPIC, tag: 'knowledge' as const, fileName: 'Apostila grande.pdf', mimeType, sizeBytes: size });
 const rejects = (promise: Promise<unknown>, code: string, status: number) => assert.rejects(promise, (error) => error instanceof AppError && error.code === code && error.statusCode === status);
@@ -138,4 +139,24 @@ test('rotas devolvem JSON claro: 413 acima do limite, 400 em validação, 404 se
   const done = await app.inject({ method: 'POST', url: `/${MONITOR}/documents/confirm`, payload: { ticket: ok.json().data.ticket } });
   assert.equal(done.statusCode, 201);
   await app.close();
+});
+
+test('tipo real diferente do declarado é removido e recusado com 415; parâmetros e caixa são ignorados', async () => {
+  const { service, sizes, types, removed, created, enqueued } = build();
+  const bad = await service.createUpload(USER, MONITOR, request(MB)); sizes.set(bad.upload.path, MB); types.set(bad.upload.path, 'application/zip');
+  await rejects(service.confirmUpload(USER, MONITOR, bad.ticket), 'UNSUPPORTED_DOCUMENT_TYPE', 415);
+  assert.deepEqual(removed, [bad.upload.path]); assert.equal(created.size, 0); assert.equal(enqueued.length, 0);
+  const ok = await service.createUpload(USER, MONITOR, request(MB)); sizes.set(ok.upload.path, MB); types.set(ok.upload.path, 'Application/PDF; charset=binary');
+  assert.equal((await service.confirmUpload(USER, MONITOR, ok.ticket)).id, ok.documentId);
+});
+
+test('createOrExisting: P2002 de confirmação simultânea devolve o registro existente; outros erros propagam', async () => {
+  const { createOrExisting } = await import('../create-or-existing.js');
+  let stored: { id: string } | null = null; let creates = 0;
+  const create = async () => { creates += 1; await new Promise((r) => setTimeout(r, 5)); if (stored) throw Object.assign(new Error('unique'), { code: 'P2002' }); stored = { id: 'doc-1' }; return stored; };
+  const find = async () => stored;
+  const [a, b] = await Promise.all([createOrExisting(create, find), createOrExisting(create, find)]);
+  assert.equal(creates, 2); assert.equal(a.id, 'doc-1'); assert.equal(b.id, 'doc-1');
+  await assert.rejects(createOrExisting(async () => { throw new Error('outro'); }, find), /outro/);
+  await assert.rejects(createOrExisting(async () => { throw Object.assign(new Error('u'), { code: 'P2002' }); }, async () => null), /u/);
 });

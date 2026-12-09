@@ -21,8 +21,8 @@ type TicketPayload = { uid: string; mid: string; did: string; sid: string; tid: 
 
 export interface DirectUploadStorage {
   createSignedUploadUrl(path: string): Promise<{ signedUrl: string; token: string }>;
-  /** Tamanho real do objeto enviado, ou null se ele não existe. */
-  getObjectSize(path: string): Promise<number | null>;
+  /** Tamanho e tipo reais do objeto enviado, ou null se ele não existe. */
+  getObject(path: string): Promise<{ size: number; contentType: string | null } | null>;
   remove(path: string): Promise<void>;
 }
 export interface DirectUploadRepository {
@@ -74,8 +74,9 @@ export class DirectUploadService {
 
   async confirmUpload(userId: string, monitorId: string, ticket: string) {
     const payload = this.readTicket(userId, monitorId, ticket);
-    const actualSize = await this.deps.storage.getObjectSize(payload.path);
-    if (actualSize === null) throw fail('UPLOAD_NOT_FOUND', 404, 'O arquivo ainda não foi recebido pelo armazenamento. Reenvie o arquivo.');
+    const object = await this.deps.storage.getObject(payload.path);
+    const actualSize = object?.size ?? null;
+    if (!object || actualSize === null) throw fail('UPLOAD_NOT_FOUND', 404, 'O arquivo ainda não foi recebido pelo armazenamento. Reenvie o arquivo.');
     if (actualSize > DOCUMENT_UPLOAD_MAX_BYTES) {
       await this.deps.storage.remove(payload.path);
       throw fail('DOCUMENT_TOO_LARGE', 413, `O arquivo tem ${formatMegabytes(actualSize)}; o limite é ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)}.`);
@@ -83,6 +84,12 @@ export class DirectUploadService {
     if (actualSize !== payload.size) {
       await this.deps.storage.remove(payload.path);
       throw fail('UPLOAD_SIZE_MISMATCH', 400, 'O tamanho do arquivo enviado não confere com o informado. Reenvie o arquivo.');
+    }
+    // A URL assinada não amarra o content-type: confere o tipo real gravado com o declarado no ticket.
+    const baseType = (value: string | null) => (value ?? '').split(';')[0]!.trim().toLowerCase();
+    if (baseType(object.contentType) !== baseType(payload.mime)) {
+      await this.deps.storage.remove(payload.path);
+      throw fail('UNSUPPORTED_DOCUMENT_TYPE', 415, 'O tipo do arquivo enviado não confere com o informado. Envie PDF, DOC, DOCX ou TXT válidos.');
     }
     const scope = await this.deps.repository.findScope(userId, monitorId, payload.sid, payload.tid ?? undefined);
     if (!scope) throw fail('DOCUMENT_SCOPE_NOT_FOUND', 404, 'A matéria ou específica não pertence a este Monitor de IA.');

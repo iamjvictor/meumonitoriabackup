@@ -17,7 +17,7 @@ export async function documentRoutes(app: FastifyInstance) {
     repository: { findScope: (userId, monitorId, subjectId, topicId) => repository.findDirectUploadScope(userId, monitorId, subjectId, topicId), createFromStoredObject: (input) => repository.createFromStoredObject(input) },
     storage: {
       async createSignedUploadUrl(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).createSignedUploadUrl(path); if (error || !data) throw new Error(error?.message ?? 'SIGNED_UPLOAD_URL_FAILED'); return { signedUrl: data.signedUrl, token: data.token }; },
-      async getObjectSize(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).info(path); if (error || !data) return null; return typeof data.size === 'number' ? data.size : null; },
+      async getObject(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).info(path); if (error || !data || typeof data.size !== 'number') return null; return { size: data.size, contentType: data.contentType ?? null }; },
       async remove(path) { await supabaseAdmin.storage.from(DOCUMENT_BUCKET).remove([path]); },
     },
     enqueue: (documentId) => enqueueDocument(getTaskQueue(), documentId),
