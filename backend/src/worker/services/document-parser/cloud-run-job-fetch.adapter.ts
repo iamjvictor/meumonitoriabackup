@@ -2,7 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { GoogleAuth } from 'google-auth-library';
 import { Storage } from '@google-cloud/storage';
 
-const MAX_INPUT_BYTES = 50 * 1024 * 1024;
+import { DOCUMENT_UPLOAD_MAX_BYTES } from '../../../config/document-upload-limits.js';
+
+const MAX_INPUT_BYTES = DOCUMENT_UPLOAD_MAX_BYTES;
 const MAX_CHUNK_OUTPUT_BYTES = 20 * 1024 * 1024;
 const MAX_GENERAL_OUTPUT_BYTES = 64 * 1024 * 1024;
 const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';

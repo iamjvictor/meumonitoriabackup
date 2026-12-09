@@ -1,5 +1,7 @@
 import { AppError } from '../core/errors/app-error.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { createDirectUploadSchema, confirmDirectUploadSchema, type DirectUploadService } from '../modules/documents/direct-upload.service.js';
+import { DOCUMENT_MULTIPART_MAX_BYTES, DOCUMENT_UPLOAD_MAX_BYTES, formatMegabytes } from '../config/document-upload-limits.js';
 import { uploadDocumentSchema } from '../models/document.model.js';
 import { DocumentRepositoryError } from '../repositories/document.repository.js';
 import { DocumentQueueError, DocumentService } from '../services/document.service.js';
@@ -56,6 +58,7 @@ export class DocumentController {
   constructor(
     private readonly service: DocumentService,
     private readonly readKnowledgeProgress: KnowledgeProgressReader = queryKnowledgeProgress,
+    private readonly directUpload?: DirectUploadService,
   ) {}
 
   async upload(request: FastifyRequest<{ Params: DocumentParams }>, reply: FastifyReply) {
@@ -78,7 +81,7 @@ export class DocumentController {
     let uploadedFile: { filename: string; mimetype: string; buffer: Buffer } | null = null;
 
     try {
-      for await (const part of request.parts()) {
+      for await (const part of request.parts({ limits: { fileSize: DOCUMENT_MULTIPART_MAX_BYTES, files: 1 } })) {
         if (part.type === 'file') {
           if (uploadedFile) return reply.code(400).send({ error: 'TOO_MANY_FILES', message: 'Envie apenas um arquivo por requisicao.' });
 
@@ -150,7 +153,7 @@ export class DocumentController {
       return reply.code(201).send({ data: result.document });
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'FST_REQ_FILE_TOO_LARGE') {
-        return reply.code(413).send({ error: 'DOCUMENT_TOO_LARGE', message: 'O arquivo deve ter no maximo 5 MB.' });
+        return reply.code(413).send({ error: 'DOCUMENT_TOO_LARGE', message: `O arquivo excede ${formatMegabytes(DOCUMENT_MULTIPART_MAX_BYTES)} neste tipo de envio. Use o envio direto (upload-url), de ate ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)}.`, maxBytes: DOCUMENT_UPLOAD_MAX_BYTES });
       }
 
       if (error instanceof DocumentRepositoryError) {
@@ -177,6 +180,29 @@ export class DocumentController {
       });
       return reply.code(500).send({ error: 'DOCUMENT_UPLOAD_FAILED', message: 'Nao foi possivel enviar o documento.' });
     }
+  }
+
+  private requireDirectUpload() {
+    if (!this.directUpload) throw new Error('DIRECT_UPLOAD_NOT_CONFIGURED');
+    return this.directUpload;
+  }
+
+  async createDirectUpload(request: FastifyRequest<{ Params: DocumentParams }>, reply: FastifyReply) {
+    if (!request.user) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessao de usuario obrigatoria.' });
+    if (request.user.role !== 'teacher') return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem enviar documentos.' });
+    const parsed = createDirectUploadSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Dados do arquivo invalidos.', details: parsed.error.flatten().fieldErrors });
+    const result = await this.requireDirectUpload().createUpload(request.user.id, request.params.monitorId, parsed.data);
+    return reply.code(201).send({ data: result });
+  }
+
+  async confirmDirectUpload(request: FastifyRequest<{ Params: DocumentParams }>, reply: FastifyReply) {
+    if (!request.user) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessao de usuario obrigatoria.' });
+    if (request.user.role !== 'teacher') return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem enviar documentos.' });
+    const parsed = confirmDirectUploadSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Upload nao informado.' });
+    const document = await this.requireDirectUpload().confirmUpload(request.user.id, request.params.monitorId, parsed.data.ticket);
+    return reply.code(201).send({ data: document });
   }
 
   async processingStatus(

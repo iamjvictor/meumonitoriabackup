@@ -1,11 +1,38 @@
 import type { FastifyInstance } from 'fastify';
 import { DocumentController } from '../controllers/document.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
-import { DocumentRepository } from '../repositories/document.repository.js';
+import { DOCUMENT_BUCKET, DocumentRepository } from '../repositories/document.repository.js';
+import '../core/tasks/register-queues.js';
+import { env } from '../config/env.js';
+import { supabaseAdmin } from '../lib/supabase.js';
+import { getTaskQueue } from '../core/tasks/index.js';
+import { enqueueDocument } from '../core/tasks/producer.js';
+import { DirectUploadService } from '../modules/documents/direct-upload.service.js';
 import { DocumentService } from '../services/document.service.js';
 
 export async function documentRoutes(app: FastifyInstance) {
-  const controller = new DocumentController(new DocumentService(new DocumentRepository()));
+  const repository = new DocumentRepository();
+  const directUpload = new DirectUploadService({
+    secret: env.SUPABASE_SERVICE_ROLE_KEY,
+    repository: { findScope: (userId, monitorId, subjectId, topicId) => repository.findDirectUploadScope(userId, monitorId, subjectId, topicId), createFromStoredObject: (input) => repository.createFromStoredObject(input) },
+    storage: {
+      async createSignedUploadUrl(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).createSignedUploadUrl(path); if (error || !data) throw new Error(error?.message ?? 'SIGNED_UPLOAD_URL_FAILED'); return { signedUrl: data.signedUrl, token: data.token }; },
+      async getObjectSize(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).info(path); if (error || !data) return null; return typeof data.size === 'number' ? data.size : null; },
+      async remove(path) { await supabaseAdmin.storage.from(DOCUMENT_BUCKET).remove([path]); },
+    },
+    enqueue: (documentId) => enqueueDocument(getTaskQueue(), documentId),
+  });
+  const controller = new DocumentController(new DocumentService(repository), undefined, directUpload);
+
+  app.post<{ Params: { monitorId: string } }>('/:monitorId/documents/upload-url', {
+    onRequest: authMiddleware,
+    config: { rateLimit: { max: 60, timeWindow: '15 minutes' } },
+  }, controller.createDirectUpload.bind(controller));
+
+  app.post<{ Params: { monitorId: string } }>('/:monitorId/documents/confirm', {
+    onRequest: authMiddleware,
+    config: { rateLimit: { max: 60, timeWindow: '15 minutes' } },
+  }, controller.confirmDirectUpload.bind(controller));
 
   app.post<{ Params: { monitorId: string } }>('/:monitorId/documents', {
     onRequest: authMiddleware,
