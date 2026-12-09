@@ -19,6 +19,7 @@ import { RedisChatEvidenceRepository } from './rag/repositories/redis-chat-evide
 import type { QuestionEvidenceResult } from './rag/models/question-evidence.model.js';
 import type { FlashcardEvidenceResult } from './rag/models/flashcard-evidence.model.js';
 import { ChatImageAttachmentRepository, CHAT_IMAGE_MAX_BYTES } from './repositories/chat-image-attachment.repository.js';
+import { isTeacherPreviewStudentId } from './ports/chat-access.port.js';
 import { normalizeChatImageUpload } from './services/chat-image-upload.service.js';
 import {
   isChatQuestionAttemptAuthorized,
@@ -93,6 +94,9 @@ export async function chatRoutes(app: FastifyInstance) {
     const params = chatParams.safeParse(request.params);
     if (!params.success) return reply.code(422).send({ error: 'VALIDATION_ERROR', details: params.error.flatten() });
     const scope = await chatModule.authorize({ userId: request.user.id, monitorId: params.data.monitorId, subjectId: params.data.subjectId });
+    if (isTeacherPreviewStudentId(scope.studentId)) {
+      return reply.code(422).send({ error: 'CHAT_IMAGE_NOT_AVAILABLE_IN_PREVIEW', message: 'Anexar imagem não está disponível na pré-visualização do monitor. Teste com uma conta de aluno.' });
+    }
     try {
       const file = await request.file({ limits: { files: 1, fileSize: CHAT_IMAGE_MAX_BYTES } });
       if (!file) return reply.code(400).send({ error: 'CHAT_IMAGE_REQUIRED' });

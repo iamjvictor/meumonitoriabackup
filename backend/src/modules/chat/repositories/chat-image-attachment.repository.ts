@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
 import { supabaseAdmin } from '../../../lib/supabase.js';
+import { isUuid } from '../ports/chat-access.port.js';
 
 export const CHAT_IMAGE_BUCKET = 'chat-attachments';
 export const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -40,6 +41,8 @@ export class ChatImageAttachmentRepository {
   ) {}
 
   async create(input: ChatImageInput) {
+    // Pré-visualização do professor usa studentId sintético (não UUID): não há aluno para a FK, então não grava.
+    if (!isUuid(input.studentId)) throw new Error('CHAT_IMAGE_NOT_AVAILABLE_IN_PREVIEW');
     validateInput(input);
     const createdAt = input.createdAt ?? new Date();
     const checksum = createHash('sha256').update(input.bytes).digest('hex');
@@ -71,6 +74,8 @@ export class ChatImageAttachmentRepository {
   }
 
   async findAuthorized(input: { attachmentId: string; userId: string; studentId: string; monitorId: string; subjectId: string; now?: Date }) {
+    // Sem aluno real não existe anexo; evita cast de studentId não UUID no Postgres (P2007).
+    if (!isUuid(input.studentId)) return null;
     return this.database.chatImageAttachment.findFirst({
       where: {
         id: input.attachmentId, userId: input.userId, studentId: input.studentId,
