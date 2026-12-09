@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { isUuid } from '../../ports/chat-access.port.js';
 import { prisma } from '../../../../lib/prisma.js';
 import { env } from '../../../../config/env.js';
 import type { ChatVisualAssetReference, VisualContextScope } from '../services/chat-visual-context.service.js';
@@ -42,7 +43,7 @@ export class PrismaChatVisualContextRepository {
   }
 
   async studentAssets(_assetIds: string[], _scope: VisualContextScope): Promise<ChatVisualAssetReference[]> {
-    if (_assetIds.length === 0) return [];
+    if (_assetIds.length === 0 || !isUuid(_scope.studentId)) return [];
     return prisma.$queryRaw<ChatVisualAssetReference[]>(Prisma.sql`
       SELECT a.id::text AS "assetId", NULL::integer AS page, a.checksum, NULL::text AS description
       FROM chat_image_attachments a

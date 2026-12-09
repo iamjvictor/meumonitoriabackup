@@ -6,6 +6,9 @@ import { env } from '../config/env.js';
  * R10: quem está buscando. Documentos vindos de curso (monitor_documents.source_course_id) só aparecem para
  * o aluno com matrícula ativa no curso ou para o dono/sistema explicitamente. Sem viewer = nenhum trecho de curso.
  */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (value: string) => UUID_PATTERN.test(value);
+
 export type KnowledgeViewer = { kind: 'student'; studentId: string } | { kind: 'owner' } | { kind: 'system' };
 
 export type KnowledgeSearchInput = {
@@ -56,7 +59,7 @@ export type KnowledgeSearchCandidate = {
 /** Filtro de acesso a documentos de curso, aplicado na própria query (alias d = monitor_documents). */
 export function courseSourceAccessFilter(viewer: KnowledgeViewer | undefined) {
   if (viewer?.kind === 'owner' || viewer?.kind === 'system') return Prisma.empty;
-  if (viewer?.kind === 'student') {
+  if (viewer?.kind === 'student' && isUuid(viewer.studentId)) {
     return Prisma.sql`AND (d.source_course_id IS NULL OR EXISTS (
       SELECT 1 FROM video_course_enrollments e
       WHERE e.course_id = d.source_course_id AND e.student_id = ${viewer.studentId}::uuid
