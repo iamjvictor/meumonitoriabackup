@@ -4,14 +4,17 @@ import { PermanentTaskError } from './task-queue.js';
 const PERMANENT_CODES = new Set([
   'INVALID_PDF', 'FILE_REQUIRED', 'INPUT_TOO_LARGE', 'OUTPUT_TOO_LARGE_OR_INVALID',
   'UNSUPPORTED_FORMAT', 'UNSUPPORTED_MEDIA_TYPE', 'ENCRYPTED_PDF', 'CORRUPT_PDF', 'EMPTY_PDF',
-  // Job do parser terminou em FAILED no ledger (ex.: PDF só de imagem com OCR desligado). O ledger é idempotente:
-  // a nova tentativa reproduz o mesmo FAILED sem executar de novo, então repetir não muda o resultado.
-  'CLOUD_RUN_EXECUTION_FAILED', 'JOB_FAILED',
+  // Parser saiu com código de erro (exit não zero do próprio processo, não OOM/infra). O ledger registra esse código ao
+  // terminar (cloud-run-job-fetch.adapter.ts, ~linha 156) e a nova tentativa relança o mesmo FAILED sem reexecutar
+  // (~linha 277: `if (current.status === 'FAILED') throw`), então repetir não muda o resultado.
+  // CLOUD_RUN_EXECUTION_FAILED, JOB_FAILED, TIMEOUT e CANCELLED seguem transitórios: podem ser falha de infra.
+  'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE',
 ]);
 const TRANSIENT_HTTP = new Set([408, 425, 429]);
 /** doc-chunker: só recusas que dependem do arquivo; 401/403/404 indicam credencial/rota/deploy e devem tentar de novo. */
 const PERMANENT_CHUNKER_STATUS = new Set([400, 413, 415, 422]);
-const PERMANENT_MESSAGES: RegExp[] = [
+/** Mensagens de negócio do documento; as únicas que podem ser mostradas ao professor tal como chegam (prefixo). */
+export const PERMANENT_MESSAGES: RegExp[] = [
   /^O PDF não possui páginas válidas/i,
   /^Nao foi possivel extrair texto do PDF/i,
   /^Documento não pertence ao monitor esperado/i,
