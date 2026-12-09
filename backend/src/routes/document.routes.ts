@@ -8,12 +8,13 @@ import { supabaseAdmin } from '../lib/supabase.js';
 import { getTaskQueue } from '../core/tasks/index.js';
 import { enqueueDocument } from '../core/tasks/producer.js';
 import { DirectUploadService } from '../modules/documents/direct-upload.service.js';
+import { resolveDirectUploadTicketSecret } from '../config/direct-upload-ticket-secret.js';
 import { DocumentService } from '../services/document.service.js';
 
 export async function documentRoutes(app: FastifyInstance) {
   const repository = new DocumentRepository();
   const directUpload = new DirectUploadService({
-    secret: env.SUPABASE_SERVICE_ROLE_KEY,
+    secret: resolveDirectUploadTicketSecret(env),
     repository: { findScope: (userId, monitorId, subjectId, topicId) => repository.findDirectUploadScope(userId, monitorId, subjectId, topicId), createFromStoredObject: (input) => repository.createFromStoredObject(input) },
     storage: {
       async createSignedUploadUrl(path) { const { data, error } = await supabaseAdmin.storage.from(DOCUMENT_BUCKET).createSignedUploadUrl(path); if (error || !data) throw new Error(error?.message ?? 'SIGNED_UPLOAD_URL_FAILED'); return { signedUrl: data.signedUrl, token: data.token }; },

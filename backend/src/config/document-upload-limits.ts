@@ -19,3 +19,12 @@ export const DOCUMENT_ALLOWED_MIME_TYPES = [
 export function formatMegabytes(bytes: number) {
   return `${Math.round(bytes / 1024 / 1024)} MB`;
 }
+
+/** Corpo do 413 do caminho legado (multipart): o limite é o do legado (30 MiB), não o do upload direto. */
+export function documentMultipartTooLargeBody() {
+  return {
+    error: 'DOCUMENT_TOO_LARGE',
+    message: `O arquivo excede ${formatMegabytes(DOCUMENT_MULTIPART_MAX_BYTES)} neste tipo de envio. Use o envio direto (upload-url), de ate ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)}.`,
+    maxBytes: DOCUMENT_MULTIPART_MAX_BYTES,
+  };
+}

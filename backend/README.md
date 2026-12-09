@@ -94,7 +94,7 @@ O middleware `authMiddleware` valida o JWT Supabase recebido no header `Authoriz
 
 O signup grava `mm_access_token` e `mm_refresh_token` como cookies `HttpOnly` quando o Supabase retornar uma sessao. Se a confirmacao de e-mail estiver habilitada, a sessao pode ser nula e o frontend deve aguardar a confirmacao antes de acessar rotas protegidas. A rota de teste protegida `GET /api/v1/session` confirma a sessao atual e retorna o `userId` e o e-mail autenticado.
 
-As chaves `SUPABASE_PUBLISHABLE_KEY` e `SUPABASE_SERVICE_ROLE_KEY` ficam somente no backend. A `service_role` e usada exclusivamente para operacoes server-side autorizadas e nunca deve ser enviada pelo frontend.
+As chaves `SUPABASE_PUBLISHABLE_KEY` e `SUPABASE_SERVICE_ROLE_KEY` ficam somente no backend. A `service_role` e usada exclusivamente para operacoes server-side autorizadas e nunca deve ser enviada pelo frontend. O ticket HMAC do upload direto usa `DIRECT_UPLOAD_TICKET_SECRET` (mín. 32 caracteres, separado da `service_role`); sem ela, o backend usa a `service_role` como fallback e registra um aviso no log.
 
 Limites atuais:
 
