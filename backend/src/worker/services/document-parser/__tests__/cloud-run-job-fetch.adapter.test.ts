@@ -615,3 +615,44 @@ test('GCS Node mantém generation e precondições no emulador local', { skip: p
     await bucket.delete();
   }
 });
+
+test('mesma falha terminal na reexecução sinaliza falha repetida; 1ª falha e falha diferente não sinalizam', async () => {
+  const { REPEATED_FAILURE_HEADER, markRepeatedFailure } = await import('../repeated-failure.js');
+  const { DocChunkerClientError } = await import('../../doc-chunker/doc-chunker.client.js');
+  const { isPermanentDocumentError } = await import('../../../../core/tasks/permanent-errors.js');
+  let runs = 0;
+  const reasons: Array<string | undefined> = [];
+  const overrideFetch: typeof fetch = async (url) => {
+    const href = String(url);
+    if (href.endsWith(':run')) { runs += 1; return Response.json({ name: 'projects/test/locations/us-central1/operations/operation-1' }); }
+    if (href.endsWith('/operations/operation-1')) return Response.json({ done: true, response: { name: 'projects/test/locations/us-central1/jobs/parser/executions/execution-1' } });
+    if (href.endsWith('/executions/execution-1')) {
+      const executionReason = reasons[runs - 1];
+      return Response.json({ completionTime: '2026-12-09T12:00:00Z', conditions: [{ type: 'Completed', state: 'CONDITION_FAILED', ...(executionReason ? { executionReason } : {}) }] });
+    }
+    throw new Error(`Unexpected URL ${href}`);
+  };
+  const { adapter, ledger } = makeAdapter({ mode: 'chunk-v1', overrideFetch });
+  reasons.push(undefined, undefined, 'CANCELLED', undefined);
+
+  const first = await adapter.fetch(formRequest('/chunk'));
+  assert.equal(first.status, 502);
+  assert.deepEqual(await first.json(), { error: { code: 'CLOUD_RUN_EXECUTION_FAILED' } });
+  assert.equal(first.headers.get(REPEATED_FAILURE_HEADER), null, '1ª falha pode ser de infra: sem sinal');
+  assert.equal([...ledger.rows.values()][0]?.status, 'FAILED');
+
+  const second = await adapter.fetch(formRequest('/chunk'));
+  assert.equal(runs, 2, 'a nova tentativa reexecuta o job (o ledger reabre FAILED)');
+  assert.deepEqual(await second.clone().json(), { error: { code: 'CLOUD_RUN_EXECUTION_FAILED' } });
+  assert.equal(second.headers.get(REPEATED_FAILURE_HEADER), 'true');
+  const error = markRepeatedFailure(new DocChunkerClientError('CLOUD_RUN_EXECUTION_FAILED', 'O Doc-chunker recusou a solicitação.', second.status), second);
+  assert.equal(isPermanentDocumentError(error), true);
+  assert.equal(isPermanentDocumentError(new Error('embrulhado', { cause: error })), true, 'reconhecido na cadeia de cause');
+
+  const third = await adapter.fetch(formRequest('/chunk'));
+  assert.deepEqual(await third.json(), { error: { code: 'CLOUD_RUN_EXECUTION_CANCELLED' } });
+  assert.equal(third.headers.get(REPEATED_FAILURE_HEADER), null, 'código diferente do anterior: sem sinal');
+  const fourth = await adapter.fetch(formRequest('/chunk'));
+  assert.equal(fourth.headers.get(REPEATED_FAILURE_HEADER), null, 'anterior foi CANCELLED, não a mesma falha');
+  assert.equal(isPermanentDocumentError(markRepeatedFailure(new DocChunkerClientError('CLOUD_RUN_EXECUTION_FAILED', 'x', 502), first)), false);
+});

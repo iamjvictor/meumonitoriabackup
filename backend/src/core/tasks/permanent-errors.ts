@@ -31,6 +31,9 @@ export function isPermanentDocumentError(error: unknown): boolean {
   const code = (error as { code?: unknown }).code;
   const status = (error as { statusCode?: unknown }).statusCode;
   if (typeof code === 'string' && PERMANENT_CODES.has(code)) return true;
+  // Job do parser reexecutado e terminado com a MESMA falha terminal da execução anterior (ex.: PDF só de imagem com OCR
+  // desligado → CLOUD_RUN_EXECUTION_FAILED/JOB_FAILED duas vezes). A 1ª falha (pode ser OOM/infra) segue transitória.
+  if (isRepeatedParserFailure(error)) return true;
   if (error.name === 'DocChunkerClientError' || error.name === 'DocChunkerV2ClientError') {
     if (typeof status === 'number' && PERMANENT_CHUNKER_STATUS.has(status)) return true;
   }
@@ -48,4 +51,14 @@ export function isPermanentWeeklySimulationError(error: unknown): boolean {
   if (error instanceof PermanentTaskError) return true;
   if (!(error instanceof Error)) return false;
   return error.message === 'NO_APPROVED_QUESTIONS' || (error as { code?: unknown }).code === 'P2025';
+}
+
+/** Falha terminal repetida do parser, no próprio erro ou na cadeia de `cause` (clientes e serviços podem embrulhar). */
+export function isRepeatedParserFailure(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    if ((current as { repeatedTerminalFailure?: unknown }).repeatedTerminalFailure === true) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }

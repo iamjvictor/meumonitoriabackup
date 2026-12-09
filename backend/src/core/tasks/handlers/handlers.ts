@@ -1,6 +1,6 @@
 import { FenceLostError } from '../domain-fence.js';
 import { PermanentTaskError, type TaskHandler } from '../task-queue.js';
-import { PERMANENT_MESSAGES, isPermanentDocumentError, isPermanentWeeklySimulationError, toPermanentTaskError } from '../permanent-errors.js';
+import { PERMANENT_MESSAGES, isPermanentDocumentError, isRepeatedParserFailure, isPermanentWeeklySimulationError, toPermanentTaskError } from '../permanent-errors.js';
 
 function requiredId(payload: unknown, field: string): string {
   const value = payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[field] : undefined;
@@ -26,6 +26,7 @@ const GENERIC_FAILURE_MESSAGE = 'Não foi possível processar o documento. Tente
 export function professorFailureMessage(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (code === 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE') return PARSER_EXIT_MESSAGE;
+  if (isRepeatedParserFailure(error)) return PARSER_EXIT_MESSAGE;
   if (error instanceof Error) {
     if (/^Nenhum chunk recuperavel/i.test(error.message)) return NO_USABLE_CONTENT_MESSAGE;
     const business = PERMANENT_MESSAGES.map((re) => error.message.match(re)).find(Boolean);

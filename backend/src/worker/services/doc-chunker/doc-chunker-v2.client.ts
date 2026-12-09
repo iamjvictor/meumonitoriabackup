@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isRepeatedFailureResponse, markRepeatedFailure } from '../document-parser/repeated-failure.js';
 import { inflateRawSync } from 'node:zlib';
 import { Agent } from 'undici';
 
@@ -97,6 +98,9 @@ export class DocChunkerV2Client {
         dispatcher,
       };
       const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/$/, '')}/chunk/v2`, requestInit);
+      if (isRepeatedFailureResponse(response)) {
+        throw markRepeatedFailure(new DocChunkerV2ClientError('DOC_CHUNKER_HTTP_ERROR', 'O Doc-chunker recusou a solicitação.', response.status), response);
+      }
       if (response.headers.get('X-Request-Id') !== requestId) {
         throw new DocChunkerV2ClientError('DOC_CHUNKER_REQUEST_ID_MISMATCH', 'A correlação da resposta do Doc-chunker diverge da solicitação.', response.status);
       }

@@ -91,3 +91,25 @@ test("falha permanente não volta a PROCESSING: 200 sem reentrega; transitória 
   await assert.rejects(createDocumentHandler(service(transient), markFailed)({ documentId: "d" }, { attempt: 5, maxAttempts: 5 }), (e) => e === transient);
   assert.equal(marked.length, 2, "transitória na última tentativa grava FAILED e segue com erro 5xx");
 });
+
+test("falha terminal repetida na reexecução (JOB_FAILED/CLOUD_RUN_EXECUTION_FAILED) é permanente; a 1ª continua transitória", async () => {
+  const { CloudRunJobError } = await import("../../../worker/services/document-parser/cloud-run-job-fetch.adapter.js");
+  const { isPermanentDocumentError } = await import("../permanent-errors.js");
+  for (const code of ["JOB_FAILED", "CLOUD_RUN_EXECUTION_FAILED", "CLOUD_RUN_EXECUTION_TIMEOUT"]) {
+    assert.equal(isPermanentDocumentError(new CloudRunJobError(code, 502)), false, `1ª falha ${code}`);
+    assert.equal(isPermanentDocumentError(Object.assign(new CloudRunJobError(code, 502), { repeatedTerminalFailure: true })), true, `repetida ${code}`);
+  }
+  const marked: Array<[string, string]> = [];
+  let attempt = 0;
+  const service = { handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => {
+    attempt += 1;
+    const error = attempt === 1 ? new CloudRunJobError("CLOUD_RUN_EXECUTION_FAILED", 502) : Object.assign(new CloudRunJobError("CLOUD_RUN_EXECUTION_FAILED", 502), { repeatedTerminalFailure: true });
+    await ctx.onFinalFailure!(error);
+    throw error;
+  } };
+  const handler = createDocumentHandler(service, async (id, message) => { marked.push([id, message]); });
+  await assert.rejects(handler({ documentId: "doc" }, { attempt: 1, maxAttempts: 5 }), (error: unknown) => !(error instanceof PermanentTaskError));
+  assert.deepEqual(marked, [], "1ª tentativa transitória não grava FAILED");
+  await assert.rejects(handler({ documentId: "doc" }, { attempt: 2, maxAttempts: 5 }), PermanentTaskError);
+  assert.deepEqual(marked, [["doc", "Não conseguimos extrair o texto deste PDF. Se ele for escaneado (só imagem), envie uma versão com texto selecionável."]]);
+});
