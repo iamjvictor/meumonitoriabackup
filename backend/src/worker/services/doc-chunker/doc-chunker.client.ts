@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { markRepeatedFailure } from '../document-parser/repeated-failure.js';
 
 export type DocChunkerChunk = {
   index: number;
@@ -139,7 +140,7 @@ export class DocChunkerClient {
         ? value.error.code
         : 'DOC_CHUNKER_HTTP_ERROR';
       this.logFailure(input, requestId, code, startedAt, response.status);
-      throw new DocChunkerClientError(code, 'O Doc-chunker recusou a solicitação.', response.status);
+      throw markRepeatedFailure(new DocChunkerClientError(code, 'O Doc-chunker recusou a solicitação.', response.status), response);
     }
     if (response.headers.get('X-Request-Id') !== requestId || !isRecord(value) || value.request_id !== requestId) {
       this.logFailure(input, requestId, 'DOC_CHUNKER_REQUEST_ID_MISMATCH', startedAt, response.status);

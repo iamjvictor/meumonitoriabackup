@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { REPEATED_FAILURE_HEADER } from './repeated-failure.js';
 import { GoogleAuth } from 'google-auth-library';
 import { Storage } from '@google-cloud/storage';
 
@@ -115,8 +116,9 @@ export class CloudRunJobFetchAdapter {
       const aborted = error instanceof DOMException && error.name === 'AbortError';
       const code = error instanceof CloudRunJobError ? error.code : timeout ? 'JOB_TIMEOUT' : aborted ? 'REQUEST_ABORTED' : 'CLOUD_RUN_JOB_FAILED';
       const status = error instanceof CloudRunJobError ? error.statusCode : timeout ? 504 : aborted ? 499 : 502;
-      this.options.logger?.('document_parser.cloud_run_job.failed', { error_code: code, status_code: status });
-      return Response.json({ error: { code } }, { status });
+      const repeated = error instanceof CloudRunJobError && error.repeatedTerminalFailure;
+      this.options.logger?.('document_parser.cloud_run_job.failed', { error_code: code, status_code: status, repeated_terminal_failure: repeated });
+      return Response.json({ error: { code } }, { status, headers: repeated ? { [REPEATED_FAILURE_HEADER]: 'true' } : undefined });
     }
   };
 
@@ -185,7 +187,19 @@ export class CloudRunJobFetchAdapter {
     }
   }
 
-  private async execute(input: {
+  private async execute(input: Parameters<CloudRunJobFetchAdapter['executeOnce']>[1]) {
+    const run: { previousFailureCode?: string } = {};
+    try {
+      return await this.executeOnce(run, input);
+    } catch (error) {
+      if (error instanceof CloudRunJobError && run.previousFailureCode === error.code && REPEATABLE_TERMINAL_CODES.has(error.code)) {
+        error.repeatedTerminalFailure = true;
+      }
+      throw error;
+    }
+  }
+
+  private async executeOnce(run: { previousFailureCode?: string }, input: {
     mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string;
     fileBytes: Buffer; batchRequest?: Record<string, unknown>; signal?: AbortSignal;
   }) {
@@ -216,6 +230,9 @@ export class CloudRunJobFetchAdapter {
     };
     const deadline = createdAt.getTime() + this.options.timeoutMs;
     const staleBefore = new Date(createdAt.getTime() - Math.max(90_000, this.options.pollIntervalMs * 4));
+    // Falha terminal da execução anterior (antes do novo claim, que limpa o registro): base para detectar repetição.
+    const previousRun = await this.options.ledger.find(idempotencyKey);
+    if (previousRun?.status === 'FAILED' && typeof previousRun.metrics.errorCode === 'string') run.previousFailureCode = previousRun.metrics.errorCode;
     let claim = await this.options.ledger.claim(candidate, staleBefore);
     let inputGeneration: number;
     try {
@@ -495,7 +512,15 @@ export class CloudRunJobFetchAdapter {
   }
 }
 
+/** Falhas terminais de execução que podem ser de infra na 1ª vez, mas são determinísticas se repetem na reexecução. */
+const REPEATABLE_TERMINAL_CODES = new Set(['CLOUD_RUN_EXECUTION_FAILED', 'JOB_FAILED', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE']);
+
 export class CloudRunJobError extends Error {
+  /**
+   * true quando o job foi reexecutado e terminou de novo com a MESMA falha terminal registrada no ledger na execução
+   * anterior (ex.: PDF só de imagem com OCR desligado). Nova tentativa não muda o resultado: falha permanente.
+   */
+  repeatedTerminalFailure = false;
   constructor(readonly code: string, readonly statusCode: number) { super(code); this.name = 'CloudRunJobError'; }
 }
 

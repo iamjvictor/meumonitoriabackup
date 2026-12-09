@@ -10,7 +10,7 @@ test('document forwards attempt and marks final failure once', async () => {
   assert.equal(calls.length, 1);
   await assert.rejects(handler({ documentId: 'doc' }, { attempt: 3, maxAttempts: 3, taskName: 'job' }));
   assert.deepEqual(calls[1], ['doc', { jobId: 'job', attempt: 3, signal: undefined, fenceToken: undefined }]);
-  assert.deepEqual(calls[2], ['doc', 'failed']);
+  assert.deepEqual(calls[2], ['doc', 'Não foi possível processar o documento. Tente novamente ou envie outro arquivo.']);
 });
 test('question bank and weekly handlers forward arguments', async () => {
   const calls: unknown[] = [];
@@ -50,4 +50,66 @@ test('doc-chunker 401/403/404, hash mismatch e storage ausente seguem transitór
   assert.equal(isPermanentDocumentError(Object.assign(new Error('INPUT_HASH_MISMATCH'), { code: 'INPUT_HASH_MISMATCH' })), false);
   assert.equal(isPermanentDocumentError(new Error('Arquivo nao encontrado no storage.')), false);
   assert.equal(isPermanentDocumentError(new Error('fetch failed: O PDF não possui páginas válidas')), false);
+});
+
+test("exit não zero do parser é permanente: 1ª tentativa grava FAILED com mensagem neutra e responde 200", async () => {
+  const { CloudRunJobError } = await import("../../../worker/services/document-parser/cloud-run-job-fetch.adapter.js");
+  const { isPermanentDocumentError } = await import("../permanent-errors.js");
+  assert.equal(isPermanentDocumentError(new CloudRunJobError("CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE", 502)), true);
+  // Falha de execução/infra e timeout continuam transitórios (podem não se repetir).
+  for (const code of ["CLOUD_RUN_EXECUTION_FAILED", "JOB_FAILED", "CLOUD_RUN_EXECUTION_TIMEOUT", "CLOUD_RUN_POLL_HTTP_503"]) {
+    assert.equal(isPermanentDocumentError(new CloudRunJobError(code, 502)), false, code);
+  }
+  const marked: Array<[string, string]> = [];
+  const service = { handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => { await ctx.onFinalFailure!(new CloudRunJobError("CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE", 502)); throw new CloudRunJobError("CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE", 502); } };
+  const handler = createDocumentHandler(service, async (id, message) => { marked.push([id, message]); });
+  await assert.rejects(handler({ documentId: "doc" }, { attempt: 1, maxAttempts: 5 }), PermanentTaskError);
+  assert.deepEqual(marked, [["doc", "Não conseguimos extrair o texto deste PDF. Se ele for escaneado (só imagem), envie uma versão com texto selecionável."]]);
+});
+
+test("mensagem ao professor: negócio conhecido passa; erro desconhecido vira genérica sem detalhe interno", async () => {
+  const { professorFailureMessage } = await import("./handlers.js");
+  assert.equal(professorFailureMessage(new Error("Nenhum chunk recuperavel foi produzido apos a validacao de qualidade.")), "Não encontramos conteúdo aproveitável no documento.");
+  assert.equal(professorFailureMessage(new Error("O PDF não possui páginas válidas (0 páginas)")), "O PDF não possui páginas válidas");
+  for (const raw of ["connect ECONNREFUSED 10.0.0.1:5432", "Invalid `prisma.x.create()` invocation: { data: {...} }", "https://storage.example/secret?token=abc"]) {
+    const message = professorFailureMessage(new Error(raw));
+    assert.equal(message, "Não foi possível processar o documento. Tente novamente ou envie outro arquivo.");
+    assert.ok(!message.includes(raw));
+  }
+});
+
+test("falha permanente não volta a PROCESSING: 200 sem reentrega; transitória de 1ª tentativa não grava FAILED", async () => {
+  const { DocChunkerClientError } = await import("../../../worker/services/doc-chunker/doc-chunker.client.js");
+  const marked: string[] = [];
+  const service = (err: Error) => ({ handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => { await ctx.onFinalFailure!(err); throw err; } });
+  const markFailed = async (_id: string, message: string) => { marked.push(message); };
+  await assert.rejects(createDocumentHandler(service(new DocChunkerClientError("INVALID_PDF", "x", 422)), markFailed)({ documentId: "d" }, { attempt: 1, maxAttempts: 5 }), PermanentTaskError);
+  assert.equal(marked.length, 1);
+  const transient = new DocChunkerClientError("DOC_CHUNKER_HTTP_ERROR", "x", 503);
+  await assert.rejects(createDocumentHandler(service(transient), markFailed)({ documentId: "d" }, { attempt: 1, maxAttempts: 5 }), (e) => e === transient);
+  assert.equal(marked.length, 1, "transitória na 1ª tentativa não grava FAILED");
+  await assert.rejects(createDocumentHandler(service(transient), markFailed)({ documentId: "d" }, { attempt: 5, maxAttempts: 5 }), (e) => e === transient);
+  assert.equal(marked.length, 2, "transitória na última tentativa grava FAILED e segue com erro 5xx");
+});
+
+test("falha terminal repetida na reexecução (JOB_FAILED/CLOUD_RUN_EXECUTION_FAILED) é permanente; a 1ª continua transitória", async () => {
+  const { CloudRunJobError } = await import("../../../worker/services/document-parser/cloud-run-job-fetch.adapter.js");
+  const { isPermanentDocumentError } = await import("../permanent-errors.js");
+  for (const code of ["JOB_FAILED", "CLOUD_RUN_EXECUTION_FAILED", "CLOUD_RUN_EXECUTION_TIMEOUT"]) {
+    assert.equal(isPermanentDocumentError(new CloudRunJobError(code, 502)), false, `1ª falha ${code}`);
+    assert.equal(isPermanentDocumentError(Object.assign(new CloudRunJobError(code, 502), { repeatedTerminalFailure: true })), true, `repetida ${code}`);
+  }
+  const marked: Array<[string, string]> = [];
+  let attempt = 0;
+  const service = { handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => {
+    attempt += 1;
+    const error = attempt === 1 ? new CloudRunJobError("CLOUD_RUN_EXECUTION_FAILED", 502) : Object.assign(new CloudRunJobError("CLOUD_RUN_EXECUTION_FAILED", 502), { repeatedTerminalFailure: true });
+    await ctx.onFinalFailure!(error);
+    throw error;
+  } };
+  const handler = createDocumentHandler(service, async (id, message) => { marked.push([id, message]); });
+  await assert.rejects(handler({ documentId: "doc" }, { attempt: 1, maxAttempts: 5 }), (error: unknown) => !(error instanceof PermanentTaskError));
+  assert.deepEqual(marked, [], "1ª tentativa transitória não grava FAILED");
+  await assert.rejects(handler({ documentId: "doc" }, { attempt: 2, maxAttempts: 5 }), PermanentTaskError);
+  assert.deepEqual(marked, [["doc", "Não conseguimos extrair o texto deste PDF. Se ele for escaneado (só imagem), envie uma versão com texto selecionável."]]);
 });

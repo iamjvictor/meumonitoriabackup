@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { markRepeatedFailure } from '../document-parser/repeated-failure.js';
 import { Agent } from 'undici';
 
 export const LONG_LIVED_PARSER_DISPATCHER_OPTIONS = {
@@ -125,7 +126,7 @@ export class KnowledgeBatchClient {
             reason = body.error.code;
           }
         } catch { /* Unknown or oversized error bodies remain generic. */ }
-        throw new KnowledgeBatchClientError(reason, 'O parser recusou a conversão em lote.', response.status);
+        throw markRepeatedFailure(new KnowledgeBatchClientError(reason, 'O parser recusou a conversão em lote.', response.status), response);
       }
       if (response.headers.get('X-Request-Id') !== requestId) throw new KnowledgeBatchClientError('REQUEST_ID_MISMATCH', 'A resposta do parser não corresponde à solicitação.', response.status);
       const mediaType = response.headers.get('Content-Type')?.split(';')[0]?.trim();
