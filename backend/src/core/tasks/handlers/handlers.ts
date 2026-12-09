@@ -14,16 +14,29 @@ type DocumentProcessContext = { jobId?: string; attempt: number; signal?: AbortS
  * Serviços com `handlesFinalFailure = true` (DocumentWorkerService) gravam a falha final dentro do próprio fence,
  * via context.onFinalFailure; para os demais o handler grava como antes.
  */
+const PARSER_FAILED_MESSAGE = 'PDF escaneado (só imagem) não é suportado: envie um PDF com texto selecionável.';
+const NO_USABLE_CONTENT_MESSAGE = 'Não encontramos conteúdo aproveitável no documento.';
+
+/** Mensagem exibida ao professor: texto de negócio para falhas conhecidas; sem detalhe interno (códigos, stack). */
+export function professorFailureMessage(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'CLOUD_RUN_EXECUTION_FAILED' || code === 'JOB_FAILED') return PARSER_FAILED_MESSAGE;
+  if (error instanceof Error && /^Nenhum chunk recuperavel/i.test(error.message)) return NO_USABLE_CONTENT_MESSAGE;
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function createDocumentHandler(service: { process(id: string, context: DocumentProcessContext): Promise<unknown>; handlesFinalFailure?: boolean }, markFailed: (id: string, message: string) => Promise<unknown>): TaskHandler<'monitor-documents'> {
   return async (payload, context) => {
     const id = requiredId(payload, 'documentId');
     const isFinalAttempt = context.maxAttempts !== undefined && context.attempt >= context.maxAttempts;
-    const recordFailure = (error: unknown) => markFailed(id, error instanceof Error ? error.message : String(error));
+    const recordFailure = (error: unknown) => markFailed(id, professorFailureMessage(error));
+    // Falha permanente grava FAILED já na primeira tentativa; transitória só grava na última (a fila ainda pode reentregar).
+    const onFinalFailure = (error: unknown) => (isFinalAttempt || isPermanentDocumentError(error) ? recordFailure(error) : Promise.resolve());
     try {
       context.signal?.throwIfAborted();
       const result = await service.process(id, {
         jobId: context.taskName, attempt: context.attempt, signal: context.signal, fenceToken: context.fenceToken,
-        ...(service.handlesFinalFailure && isFinalAttempt ? { onFinalFailure: recordFailure } : {}),
+        ...(service.handlesFinalFailure ? { onFinalFailure } : {}),
       });
       context.signal?.throwIfAborted();
       return result;

@@ -51,3 +51,39 @@ test('doc-chunker 401/403/404, hash mismatch e storage ausente seguem transitór
   assert.equal(isPermanentDocumentError(new Error('Arquivo nao encontrado no storage.')), false);
   assert.equal(isPermanentDocumentError(new Error('fetch failed: O PDF não possui páginas válidas')), false);
 });
+
+test('parser job FAILED (CLOUD_RUN_EXECUTION_FAILED / JOB_FAILED) é permanente: 1ª tentativa grava FAILED com mensagem ao professor', async () => {
+  const { CloudRunJobError } = await import('../../../worker/services/document-parser/cloud-run-job-fetch.adapter.js');
+  const { isPermanentDocumentError } = await import('../permanent-errors.js');
+  assert.equal(isPermanentDocumentError(new CloudRunJobError('CLOUD_RUN_EXECUTION_FAILED', 502)), true);
+  assert.equal(isPermanentDocumentError(new CloudRunJobError('JOB_FAILED', 502)), true);
+  assert.equal(isPermanentDocumentError(new CloudRunJobError('CLOUD_RUN_POLL_HTTP_503', 502)), false);
+  const marked: Array<[string, string]> = [];
+  const service = { handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => { await ctx.onFinalFailure!(new CloudRunJobError('JOB_FAILED', 502)); throw new CloudRunJobError('JOB_FAILED', 502); } };
+  const handler = createDocumentHandler(service, async (id, message) => { marked.push([id, message]); });
+  await assert.rejects(handler({ documentId: 'doc' }, { attempt: 1, maxAttempts: 5 }), PermanentTaskError);
+  assert.deepEqual(marked, [['doc', 'PDF escaneado (só imagem) não é suportado: envie um PDF com texto selecionável.']]);
+});
+
+test('"Nenhum chunk recuperavel" é permanente e vira mensagem de negócio', async () => {
+  const { isPermanentDocumentError } = await import('../permanent-errors.js');
+  const { professorFailureMessage } = await import('./handlers.js');
+  const err = new Error('Nenhum chunk recuperavel foi produzido apos a validacao de qualidade.');
+  assert.equal(isPermanentDocumentError(err), true);
+  assert.equal(professorFailureMessage(err), 'Não encontramos conteúdo aproveitável no documento.');
+  assert.equal(professorFailureMessage(new Error('connect ECONNREFUSED 10.0.0.1:5432')), 'connect ECONNREFUSED 10.0.0.1:5432');
+});
+
+test('falha permanente não volta a PROCESSING: resposta 200 sem reentrega; transitória de 1ª tentativa não grava FAILED e responde erro para retry', async () => {
+  const { DocChunkerClientError } = await import('../../../worker/services/doc-chunker/doc-chunker.client.js');
+  const marked: string[] = [];
+  const service = (err: Error) => ({ handlesFinalFailure: true, process: async (_id: string, ctx: { onFinalFailure?: (e: unknown) => Promise<unknown> }) => { await ctx.onFinalFailure!(err); throw err; } });
+  const markFailed = async (_id: string, message: string) => { marked.push(message); };
+  await assert.rejects(createDocumentHandler(service(new DocChunkerClientError('INVALID_PDF', 'x', 422)), markFailed)({ documentId: 'd' }, { attempt: 1, maxAttempts: 5 }), PermanentTaskError);
+  assert.equal(marked.length, 1);
+  const transient = new DocChunkerClientError('DOC_CHUNKER_HTTP_ERROR', 'x', 503);
+  await assert.rejects(createDocumentHandler(service(transient), markFailed)({ documentId: 'd' }, { attempt: 1, maxAttempts: 5 }), (e) => e === transient);
+  assert.equal(marked.length, 1, 'transitória na 1ª tentativa não grava FAILED');
+  await assert.rejects(createDocumentHandler(service(transient), markFailed)({ documentId: 'd' }, { attempt: 5, maxAttempts: 5 }), (e) => e === transient);
+  assert.equal(marked.length, 2, 'transitória na última tentativa grava FAILED e segue com erro 5xx');
+});

@@ -4,6 +4,9 @@ import { PermanentTaskError } from './task-queue.js';
 const PERMANENT_CODES = new Set([
   'INVALID_PDF', 'FILE_REQUIRED', 'INPUT_TOO_LARGE', 'OUTPUT_TOO_LARGE_OR_INVALID',
   'UNSUPPORTED_FORMAT', 'UNSUPPORTED_MEDIA_TYPE', 'ENCRYPTED_PDF', 'CORRUPT_PDF', 'EMPTY_PDF',
+  // Job do parser terminou em FAILED no ledger (ex.: PDF só de imagem com OCR desligado). O ledger é idempotente:
+  // a nova tentativa reproduz o mesmo FAILED sem executar de novo, então repetir não muda o resultado.
+  'CLOUD_RUN_EXECUTION_FAILED', 'JOB_FAILED',
 ]);
 const TRANSIENT_HTTP = new Set([408, 425, 429]);
 /** doc-chunker: só recusas que dependem do arquivo; 401/403/404 indicam credencial/rota/deploy e devem tentar de novo. */
@@ -12,6 +15,7 @@ const PERMANENT_MESSAGES: RegExp[] = [
   /^O PDF não possui páginas válidas/i,
   /^Nao foi possivel extrair texto do PDF/i,
   /^Documento não pertence ao monitor esperado/i,
+  /^Nenhum chunk recuperavel/i,
 ];
 
 /**
