@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { DOCUMENT_UPLOAD_MAX_BYTES } from '../config/document-upload-limits.js';
 
 const execFileAsync = promisify(execFile);
 
 // Keep a margin below the Storage limit instead of targeting the exact boundary.
-export const STORAGE_FILE_LIMIT_BYTES = 50 * 1024 * 1024;
+export const STORAGE_FILE_LIMIT_BYTES = DOCUMENT_UPLOAD_MAX_BYTES;
 const COMPRESSION_TARGET_BYTES = 49_000_000;
 
 type CompressionProfile = {

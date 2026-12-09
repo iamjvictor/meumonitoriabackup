@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createOrExisting } from '../modules/documents/create-or-existing.js';
 import { prisma } from '../lib/prisma.js';
 import { supabaseAdmin } from '../lib/supabase.js';
 import type { UploadDocumentInput } from '../models/document.model.js';
@@ -6,7 +7,8 @@ import { documentTagToDatabase } from '../models/document.model.js';
 import { DOCUMENT_PROCESSING_VERSION, ensureDocumentProcessingJobs } from './document-processing-job.repository.js';
 import { compressPdfForStorage, STORAGE_FILE_LIMIT_BYTES } from '../services/pdf-compression.service.js';
 
-const BUCKET = 'monitor-documents';
+export const DOCUMENT_BUCKET = 'monitor-documents';
+const BUCKET = DOCUMENT_BUCKET;
 
 export class DocumentRepository {
   async save(
@@ -133,6 +135,28 @@ export class DocumentRepository {
       await supabaseAdmin.storage.from(BUCKET).remove([storagePath]);
       throw error;
     }
+  }
+
+  async findDirectUploadScope(userId: string, monitorId: string, subjectId: string, topicId?: string) {
+    return prisma.monitor.findFirst({
+      where: { id: monitorId, teacher: { userId }, subjects: { some: { id: subjectId, ...(topicId ? { topics: { some: { id: topicId } } } : {}) } } },
+      select: { teacherId: true },
+    });
+  }
+
+  /** Registra no banco um documento cujo arquivo já está no Storage (upload direto). Idempotente por documentId. */
+  async createFromStoredObject(input: { documentId: string; teacherId: string; monitorId: string; subjectId: string; topicId: string | null; tag: UploadDocumentInput['tag']; originalName: string; storagePath: string; mimeType: string; sizeBytes: number }) {
+    const find = () => prisma.monitorDocument.findUnique({ where: { id: input.documentId } });
+    const existing = await find();
+    if (existing) return existing;
+    return createOrExisting(() => prisma.monitorDocument.create({
+      data: {
+        id: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, subjectId: input.subjectId, topicId: input.topicId,
+        tag: documentTagToDatabase[input.tag], originalName: input.originalName, storagePath: input.storagePath, mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes, status: 'QUEUED', processingVersion: DOCUMENT_PROCESSING_VERSION,
+        ...(input.topicId ? { topicLinks: { create: [{ topicId: input.topicId }] } } : {}),
+      },
+    }), find);
   }
 
   /**
