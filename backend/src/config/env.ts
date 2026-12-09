@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { databasePoolConfigSchema } from './db-pool-config.js';
+import { directUploadTicketSecretSchema } from './direct-upload-ticket-secret.js';
 
 // No desenvolvimento, o .env do projeto prevalece sobre variáveis antigas do
 // terminal. Testes e produção preservam valores injetados, como URLs isoladas.
@@ -25,6 +26,8 @@ const envSchema = z.object({
   }),
   SUPABASE_PUBLISHABLE_KEY: z.string().min(1),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+  // Segredo próprio do ticket HMAC do upload direto (não reutilizar a service_role). Opcional: sem ela, há fallback com aviso.
+  DIRECT_UPLOAD_TICKET_SECRET: directUploadTicketSecretSchema,
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
   PUBLIC_API_URL: z.string().url().optional(),

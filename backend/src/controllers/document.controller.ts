@@ -1,7 +1,7 @@
 import { AppError } from '../core/errors/app-error.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createDirectUploadSchema, confirmDirectUploadSchema, type DirectUploadService } from '../modules/documents/direct-upload.service.js';
-import { DOCUMENT_MULTIPART_MAX_BYTES, DOCUMENT_UPLOAD_MAX_BYTES, formatMegabytes } from '../config/document-upload-limits.js';
+import { DOCUMENT_MULTIPART_MAX_BYTES, documentMultipartTooLargeBody } from '../config/document-upload-limits.js';
 import { uploadDocumentSchema } from '../models/document.model.js';
 import { DocumentRepositoryError } from '../repositories/document.repository.js';
 import { DocumentQueueError, DocumentService } from '../services/document.service.js';
@@ -153,7 +153,7 @@ export class DocumentController {
       return reply.code(201).send({ data: result.document });
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'FST_REQ_FILE_TOO_LARGE') {
-        return reply.code(413).send({ error: 'DOCUMENT_TOO_LARGE', message: `O arquivo excede ${formatMegabytes(DOCUMENT_MULTIPART_MAX_BYTES)} neste tipo de envio. Use o envio direto (upload-url), de ate ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)}.`, maxBytes: DOCUMENT_UPLOAD_MAX_BYTES });
+        return reply.code(413).send(documentMultipartTooLargeBody());
       }
 
       if (error instanceof DocumentRepositoryError) {
