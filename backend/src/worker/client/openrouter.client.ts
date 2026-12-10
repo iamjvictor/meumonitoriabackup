@@ -196,20 +196,19 @@ export class OpenRouterClient {
         durationMs: Date.now() - requestStartedAt,
       });
 
+      if (!response.ok) {
+        console.log('OpenRouter retornou erro de embeddings', {
+          event: 'monitor.embedding_request_failed',
+          statusCode: response.status,
+        });
+        throw Object.assign(new Error('OpenRouter retornou erro de embeddings.'), { status: response.status });
+      }
+
       const payload = (await Promise.race([
         response.json(),
         new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
       ])) as EmbeddingResponse;
-      if (!response.ok || !payload.data) {
-        console.log('OpenRouter retornou erro de embeddings', {
-          event: 'monitor.embedding_request_failed',
-          statusCode: response.status,
-          message: payload.error?.message || 'resposta invalida',
-        });
-        throw new Error(
-          `OpenRouter embeddings falhou (${response.status}): ${payload.error?.message || 'resposta invalida'}`,
-        );
-      }
+      if (!payload.data) throw new Error('OpenRouter retornou resposta inválida de embeddings.');
 
       const embeddings = [...payload.data]
         .sort((left, right) => left.index - right.index)

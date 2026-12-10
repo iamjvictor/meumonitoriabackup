@@ -489,6 +489,12 @@ export async function chatRoutes(app: FastifyInstance) {
           message: 'A questão vinculada não está mais disponível. Anexe a questão novamente para continuar.',
         });
       }
+      if (error instanceof Error && error.message === 'CHAT_MATERIAL_UNAVAILABLE') {
+        return reply.code(503).send({
+          error: 'CHAT_MATERIAL_UNAVAILABLE',
+          message: 'Não consegui consultar o material agora. Tente de novo em instantes.',
+        });
+      }
       if (error instanceof ChatGenerationError) {
         const statusCode = error.code === 'CHAT_GENERATION_TIMEOUT' ? 504 : 502;
         return reply.code(statusCode).send({

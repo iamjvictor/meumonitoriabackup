@@ -19,7 +19,7 @@ export type KnowledgeSearchInput = {
   topicId?: string;
   documentId?: string;
   queryText?: string;
-  queryEmbedding: number[];
+  queryEmbedding: number[] | null;
   limit?: number;
   sectionPath?: string[];
   blockTypes?: string[];
@@ -89,16 +89,22 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
     ? Prisma.sql`AND db.type IN (${Prisma.join(input.blockTypes.map((type) => Prisma.sql`${type}`))})`
     : Prisma.empty;
   const queryText = input.queryText?.trim() ?? '';
-  const lexicalScore = queryText
-    ? Prisma.sql`ts_rank_cd(
-        to_tsvector('portuguese', coalesce(dc.embedding_content, dc.content)),
-        websearch_to_tsquery('portuguese', ${queryText})
+  const lexicalOnly = input.queryEmbedding === null;
+  const searchVector = Prisma.sql`to_tsvector('portuguese', coalesce(dc.embedding_content, dc.content))`;
+  const searchQuery = lexicalOnly
+    ? Prisma.sql`(
+        SELECT string_agg(quote_literal(term), ' | ')::tsquery
+        FROM unnest(tsvector_to_array(to_tsvector('portuguese', ${queryText}))) AS terms(term)
       )`
-    : Prisma.sql`0`;
-  const similarity = Prisma.sql`1 - (
-    dc.embedding::extensions.halfvec(2048)
-    <=> ${JSON.stringify(input.queryEmbedding)}::extensions.halfvec(2048)
-  )`;
+    : Prisma.sql`websearch_to_tsquery('portuguese', ${queryText})`;
+  const lexicalScore = queryText ? Prisma.sql`ts_rank_cd(${searchVector}, ${searchQuery})` : Prisma.sql`0`;
+  const similarity = lexicalOnly
+    ? Prisma.sql`0::double precision`
+    : Prisma.sql`1 - (
+        dc.embedding::extensions.halfvec(2048)
+        <=> ${JSON.stringify(input.queryEmbedding)}::extensions.halfvec(2048)
+      )`;
+  const lexicalMatch = lexicalOnly ? Prisma.sql`AND ${searchVector} @@ ${searchQuery}` : Prisma.empty;
   const visualAssetIds = env.DOCUMENT_VISUAL_ASSETS_ENABLED
     ? Prisma.sql`ARRAY(
         SELECT dca.visual_asset_id::text
@@ -148,6 +154,7 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
       AND ((d.active_generation_id IS NULL AND dc.generation_id IS NULL) OR dc.generation_id = d.active_generation_id)
       AND (d.active_generation_id IS NULL OR dc.embedding_model = ${env.OPENROUTER_EMBEDDING_MODEL})
       ${courseSourceAccessFilter(input.viewer)}
+      ${lexicalMatch}
       ${documentFilter}
       ${sectionFilter}
       ${blockTypeFilter}
@@ -163,7 +170,7 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
   `);
 }
 
-export async function searchReadyVisualAssetIndexes(input: KnowledgeSearchInput): Promise<KnowledgeSearchCandidate[]> {
+export async function searchReadyVisualAssetIndexes(input: KnowledgeSearchInput & { queryEmbedding: number[] }): Promise<KnowledgeSearchCandidate[]> {
   const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
   const queryText = input.queryText?.trim() ?? '';
   const lexicalScore = queryText

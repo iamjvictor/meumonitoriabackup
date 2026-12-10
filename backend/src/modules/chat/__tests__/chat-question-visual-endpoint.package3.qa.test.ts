@@ -39,9 +39,11 @@ test('chat route authorizes approved question, sends exact private image bytes, 
     assetFindFirst: prisma.documentVisualAsset.findFirst,
     redisMethods: Object.fromEntries(['get', 'set', 'lrange', 'rpush', 'ltrim', 'expire', 'del'].map((key) => [key, (chatHistoryRedis as any)[key]])),
     createChatCompletion: OpenRouterClient.prototype.createChatCompletion,
+    createEmbeddings: OpenRouterClient.prototype.createEmbeddings,
   };
   let receivedGatewayInput: any;
   let gatewayCalls = 0;
+  let historyWrites = 0;
   let officialQuestionStatus = 'APPROVED';
   let officialQuestionMonitorId = monitorId;
   try {
@@ -69,7 +71,7 @@ test('chat route authorizes approved question, sends exact private image bytes, 
       return { storagePath: 'private/question-figure.png', mimeType: 'image/png', checksum: createHash('sha256').update(privateImageBytes).digest('hex') };
     };
     Object.assign(chatHistoryRedis, {
-      get: async () => null, set: async () => 'OK', lrange: async () => [], rpush: async () => 1,
+      get: async () => null, set: async () => 'OK', lrange: async () => [], rpush: async () => ++historyWrites,
       ltrim: async () => 'OK', expire: async () => 1, del: async () => 1,
     });
     (OpenRouterClient.prototype as any).createChatCompletion = async (input: unknown) => {
@@ -137,6 +139,25 @@ test('chat route authorizes approved question, sends exact private image bytes, 
       assert.equal(denied.statusCode, 403, denied.body);
       assert.equal(JSON.parse(denied.body).error, 'CHAT_QUESTION_CONTEXT_DENIED');
       assert.equal(gatewayCalls, 1, 'a pergunta fora do escopo não pode alcançar o gateway');
+
+      OpenRouterClient.prototype.createEmbeddings = async () => [];
+      Object.assign(prisma, { $queryRaw: async () => [] });
+      const send = (message: string) => app.inject({
+        method: 'POST', url: `/student/monitors/${monitorId}/chat/subjects/${subjectId}/messages`,
+        headers: { authorization: 'Bearer qa-valid-token' },
+        payload: { message },
+      });
+      const study = await send('Quanto é 9-4?');
+      assert.equal(study.statusCode, 503, study.body);
+      assert.equal(study.json().error, 'CHAT_MATERIAL_UNAVAILABLE');
+      assert.equal(gatewayCalls, 1);
+      assert.equal(historyWrites, 2);
+
+      const social = await send('O que você consegue fazer?');
+      assert.equal(social.statusCode, 200, social.body);
+      assert.equal(gatewayCalls, 2);
+      assert.equal(historyWrites, 4);
+      assert.deepEqual(receivedGatewayInput.messages.at(-1), { role: 'user', content: 'O que você consegue fazer?' });
     } finally {
       await app.close();
     }
@@ -151,6 +172,7 @@ test('chat route authorizes approved question, sends exact private image bytes, 
     (prisma.documentVisualAsset as any).findFirst = originals.assetFindFirst;
     Object.assign(chatHistoryRedis, originals.redisMethods);
     (OpenRouterClient.prototype as any).createChatCompletion = originals.createChatCompletion;
+    OpenRouterClient.prototype.createEmbeddings = originals.createEmbeddings;
     chatHistoryRedis.disconnect();
     await prisma.$disconnect();
   }

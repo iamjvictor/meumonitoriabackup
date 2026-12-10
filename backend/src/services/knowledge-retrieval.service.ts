@@ -15,11 +15,11 @@ import { env } from '../config/env.js';
 export class KnowledgeRetrievalService {
   private readonly hybrid = new HybridRetrievalService({
     searchCandidates: async (input: HybridRetrievalInput) => {
-      if (!env.DOCUMENT_VISUAL_ASSETS_ENABLED) return searchReadyKnowledgeChunks(input);
-      const [chunks, figures] = await Promise.all([searchReadyKnowledgeChunks(input), searchReadyVisualAssetIndexes(input)]);
+      if (!env.DOCUMENT_VISUAL_ASSETS_ENABLED || input.queryEmbedding === null) return searchReadyKnowledgeChunks(input);
+      const [chunks, figures] = await Promise.all([searchReadyKnowledgeChunks(input), searchReadyVisualAssetIndexes({ ...input, queryEmbedding: input.queryEmbedding })]);
       return [...chunks, ...figures];
     },
-    loadKnowledgeContext: async (candidates: HybridRetrievalCandidate[]) => loadKnowledgeContext(candidates as any),
+    loadKnowledgeContext: async (candidates: HybridRetrievalCandidate[]) => loadKnowledgeContext(candidates),
   });
 
   async search(input: KnowledgeSearchInput) {
@@ -31,7 +31,7 @@ export class KnowledgeRetrievalService {
       subjectId: input.subjectId,
       topicId: input.topicId ?? null,
       requestedLimit: input.limit ?? 8,
-      embeddingDimensions: input.queryEmbedding.length,
+      embeddingDimensions: input.queryEmbedding?.length ?? 0,
     });
 
     const result = await this.hybrid.search({
