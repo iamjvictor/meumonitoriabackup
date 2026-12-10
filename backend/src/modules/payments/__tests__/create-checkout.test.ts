@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { CreateCheckoutUseCase, CheckoutAnnualPlanUnavailableError, CheckoutPendingError, CheckoutStudentRoleError } from '../application/commands/create-checkout.use-case.js';
+import { AsaasApiError } from '../infrastructure/providers/asaas/asaas-http.client.js';
+import { CreateCheckoutUseCase, CheckoutProviderRejectedError, CheckoutTeacherPayoutUnavailableError, CheckoutAnnualPlanUnavailableError, CheckoutPendingError, CheckoutStudentRoleError } from '../application/commands/create-checkout.use-case.js';
 import type { CheckoutMonitor, CreateCheckoutRepository } from '../infrastructure/persistence/payment-checkout.repository.js';
 
 const monitor: CheckoutMonitor = {
@@ -173,4 +174,33 @@ test('não cria checkout anual quando o preço mensal é inválido', async () =>
   const useCase = new CreateCheckoutUseCase(repo, { async createHostedCheckout() { providerCalled = true; throw new Error('not expected'); } });
   await assert.rejects(() => useCase.execute('user_1', { monitorId: monitor.id, interval: 'ANNUAL', idempotencyKey: 'annual-no-price-key', returnBaseUrl: 'https://app.test' }), CheckoutAnnualPlanUnavailableError);
   assert.equal(providerCalled, false);
+});
+
+test('wallet bloqueada no split: marca o pedido como falho e responde erro de repasse, não 500', async () => {
+  let failedOrderId: string | undefined;
+  let saved = false;
+  const repo = repository({
+    markCheckoutCreationFailed: async (orderId) => { failedOrderId = orderId; },
+    saveCheckout: async () => { saved = true; throw new Error('não deveria salvar'); },
+  });
+  const useCase = new CreateCheckoutUseCase(repo, {
+    async createHostedCheckout() {
+      throw new AsaasApiError(400, 'Asaas request failed (400)', { code: 'invalid_action', descriptions: ['Não é possível fazer split para wallet bloqueada.'] });
+    },
+  });
+  await assert.rejects(
+    () => useCase.execute('user_1', { monitorId: monitor.id, idempotencyKey: 'k_split', returnBaseUrl: 'https://frontend.test' }),
+    (error: unknown) => error instanceof CheckoutTeacherPayoutUnavailableError,
+  );
+  assert.equal(failedOrderId, 'order_1');
+  assert.equal(saved, false);
+});
+
+test('outro 4xx do Asaas vira PAYMENT_PROVIDER_REJECTED; 5xx e 401 seguem como erro original', async () => {
+  const run = (status: number) => new CreateCheckoutUseCase(repository(), {
+    async createHostedCheckout() { throw new AsaasApiError(status, `x ${status}`, { descriptions: ['Valor inválido'] }); },
+  }).execute('user_1', { monitorId: monitor.id, idempotencyKey: `k_${status}`, returnBaseUrl: 'https://frontend.test' });
+  await assert.rejects(() => run(422), (e: unknown) => e instanceof CheckoutProviderRejectedError && e.providerStatus === 422);
+  await assert.rejects(() => run(503), (e: unknown) => e instanceof AsaasApiError && e.status === 503);
+  await assert.rejects(() => run(401), (e: unknown) => e instanceof AsaasApiError && e.status === 401);
 });

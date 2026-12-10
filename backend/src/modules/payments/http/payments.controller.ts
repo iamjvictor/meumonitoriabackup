@@ -9,6 +9,8 @@ import {
   CheckoutStudentNotFoundError,
   CheckoutStudentRoleError,
   CheckoutAnnualPlanUnavailableError,
+  CheckoutProviderRejectedError,
+  CheckoutTeacherPayoutUnavailableError,
   CreateCheckoutUseCase,
 } from '../application/commands/create-checkout.use-case.js';
 
@@ -36,6 +38,8 @@ export class PaymentsController {
       if (error instanceof CheckoutStudentRoleError) throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Somente alunos podem iniciar uma assinatura.' });
       if (error instanceof CheckoutMonitorNotFoundError) throw new AppError({ code: 'MONITOR_NOT_FOUND', statusCode: 404, publicMessage: 'Monitor não encontrado ou não publicado.' });
       if (error instanceof CheckoutAnnualPlanUnavailableError) throw new AppError({ code: 'ANNUAL_PLAN_UNAVAILABLE', statusCode: 409, publicMessage: 'O plano anual ainda não está disponível para este monitor.' });
+      if (error instanceof CheckoutTeacherPayoutUnavailableError) throw new AppError({ code: 'TEACHER_PAYOUT_UNAVAILABLE', statusCode: 409, publicMessage: 'A conta de recebimento do professor não permite a compra agora. Tente novamente mais tarde.' });
+      if (error instanceof CheckoutProviderRejectedError) throw new AppError({ code: 'PAYMENT_PROVIDER_REJECTED', statusCode: 422, publicMessage: 'Não foi possível criar a cobrança. Revise os dados ou tente novamente mais tarde.', cause: error });
       throw error;
     }
   }
