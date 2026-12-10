@@ -9,6 +9,7 @@ import { authMiddleware } from '../middleware/auth.middleware.js';
 import { LoginController } from '../controllers/login.controller.js';
 import { LoginRepository } from '../repositories/login.repository.js';
 import { LoginService } from '../services/login.service.js';
+import { loginRateLimit, signupRateLimit } from '../config/auth-rate-limits.js';
 
 export async function authRoutes(app: FastifyInstance) {
   const controller = new TeacherRegistrationController(
@@ -17,8 +18,8 @@ export async function authRoutes(app: FastifyInstance) {
   const authController = new AuthController(new AuthService(new AuthRepository()));
   const loginController = new LoginController(new LoginService(new LoginRepository()));
 
-  app.post('/signup', { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, authController.signup.bind(authController));
-  app.post('/login', { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } }, loginController.handle.bind(loginController));
+  app.post('/signup', { config: { rateLimit: signupRateLimit } }, authController.signup.bind(authController));
+  app.post('/login', { config: { rateLimit: loginRateLimit } }, loginController.handle.bind(loginController));
   app.post('/logout', async (_request, reply) => {
     reply.clearCookie('mm_access_token', { path: '/' });
     reply.clearCookie('mm_refresh_token', { path: '/' });

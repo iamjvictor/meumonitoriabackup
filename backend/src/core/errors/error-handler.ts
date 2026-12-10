@@ -4,8 +4,20 @@ import { AppError } from './app-error.js';
 import { logSafeError, type SafeErrorLogEntry } from './safe-error-logger.js';
 
 type FastifyValidationError = Error & { validation?: unknown };
-type ErrorReply = { code(statusCode: number): ErrorReply; send(payload: unknown): unknown };
-type ResolvedError = { statusCode: number; code: string; message: string };
+type ErrorReply = { code(statusCode: number): ErrorReply; send(payload: unknown): unknown; header?(name: string, value: string | number): ErrorReply; getHeader?(name: string): unknown };
+type ResolvedError = { statusCode: number; code: string; message: string; retryAfterSeconds?: number };
+
+export const RATE_LIMITED_MESSAGE = 'Muitas tentativas. Tente novamente em alguns minutos.';
+
+function isRateLimitError(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { statusCode?: unknown }).statusCode === 429;
+}
+
+// @fastify/rate-limit expoe o tempo restante (ms) em `ttl` quando o erro vem do plugin.
+function rateLimitRetryAfterSeconds(error: unknown): number | undefined {
+  const ttl = (error as { ttl?: unknown }).ttl;
+  return typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0 ? Math.ceil(ttl / 1000) : undefined;
+}
 
 function isFastifyValidationError(error: unknown): error is FastifyValidationError {
   return error instanceof Error && Array.isArray((error as FastifyValidationError).validation);
@@ -28,6 +40,10 @@ const legacyStatusByCode: Record<string, number> = {
 function resolveError(error: unknown): ResolvedError {
   if (error instanceof AppError) {
     return { statusCode: error.statusCode, code: error.code, message: error.publicMessage };
+  }
+
+  if (isRateLimitError(error)) {
+    return { statusCode: 429, code: 'RATE_LIMITED', message: RATE_LIMITED_MESSAGE, retryAfterSeconds: rateLimitRetryAfterSeconds(error) };
   }
 
   if (error instanceof ZodError || isFastifyValidationError(error)) {
@@ -54,6 +70,9 @@ export function createErrorHandler(write: (entry: SafeErrorLogEntry) => void = (
   return function errorHandler(error: unknown, request: Pick<FastifyRequest, 'id' | 'method' | 'url'>, reply: ErrorReply) {
     const resolved = resolveError(error);
     logSafeError(write, error, { requestId: request.id, method: request.method, url: request.url }, resolved);
+    if (resolved.statusCode === 429 && resolved.retryAfterSeconds && reply.header && !reply.getHeader?.('retry-after')) {
+      reply.header('retry-after', resolved.retryAfterSeconds);
+    }
     return reply.code(resolved.statusCode).send({
       error: { code: resolved.code, message: resolved.message, details: null },
     });
