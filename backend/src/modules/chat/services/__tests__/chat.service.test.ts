@@ -110,17 +110,20 @@ test('sem material, responde a mensagens sociais, sobre o assistente e ambíguas
   const generation = new FixedGeneration();
   const service = new ChatService(history, generation, new ChatRagService(unavailableKnowledge));
 
-  for (const message of [
+  const messages = [
     'Oi', 'Como você está?', 'O que você consegue fazer?', 'Quem é você?',
     'Muito obrigado pela ajuda!', 'Até logo, tchau!', 'Você pode me ajudar?',
     'O que é o MeuMonitorIA?', 'Você pode explicar o que você faz?', 'O que é isso?',
     'Quais coisas você consegue resolver?', 'Explique melhor.',
-  ]) {
+    'Oi, podemos conversar em 10-12-2026?', 'Estou disponível em 10/12/2026.',
+    'Meu telefone é (11) 98765-4321.', '10-12-2026', '10/12', '4002-8922',
+  ];
+  for (const message of messages) {
     const result = await service.sendMessage({ ...scopeWithoutMaterial, message });
     assert.equal(result.assistantMessage.content, `Resposta para: ${message}`);
     assert.equal(result.observability.citationCount, 0);
   }
-  assert.equal(history.messages.length, 24);
+  assert.equal(history.messages.length, messages.length * 2);
 });
 
 test('sem material, bloqueia perguntas de estudo antes de gerar ou salvar', async () => {
@@ -134,7 +137,10 @@ test('sem material, bloqueia perguntas de estudo antes de gerar ou salvar', asyn
     'O que é fotossíntese?',
     'Qual fórmula aparece na aula?',
     'Oi! Pode explicar a segunda lei de Newton?',
-    'Quanto é 12 × 7?',
+    'Quanto é 9+4?', 'Quanto é 9-4?', 'Quanto é 9−4?', 'Quanto é 9–4?',
+    'Quanto é 12 × 7?', 'Quanto é 12x7?', 'Quanto é 12*7?',
+    'Quanto é 12/7?', 'Quanto é 12 ÷ 7?', 'Resolva 9-4', '9 - 4?', '9 − 4?', '9 x 4?',
+    'Oi! Qual é o resultado de 10/12?',
   ]) {
     await assert.rejects(service.sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
   }

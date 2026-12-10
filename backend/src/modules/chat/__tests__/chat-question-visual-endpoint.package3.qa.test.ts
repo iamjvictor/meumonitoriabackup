@@ -147,7 +147,7 @@ test('chat route authorizes approved question, sends exact private image bytes, 
         headers: { authorization: 'Bearer qa-valid-token' },
         payload: { message },
       });
-      const study = await send('Explique a porcentagem da apostila.');
+      const study = await send('Quanto é 9-4?');
       assert.equal(study.statusCode, 503, study.body);
       assert.equal(study.json().error, 'CHAT_MATERIAL_UNAVAILABLE');
       assert.equal(gatewayCalls, 1);
