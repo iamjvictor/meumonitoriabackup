@@ -29,6 +29,14 @@ export type SendChatMessageInput = ChatScope & {
   imageAttachmentIds?: string[];
 };
 
+// Distingue "monitor sem nenhum material" de "falha ao consultar o material".
+export type ChatMaterialPresencePort = { monitorHasMaterial(monitorId: string): Promise<boolean> };
+const alwaysHasMaterial: ChatMaterialPresencePort = { monitorHasMaterial: async () => true };
+
+export function createPrismaMaterialPresence(): ChatMaterialPresencePort {
+  return { monitorHasMaterial: async (monitorId) => (await prisma.documentChunk.count({ where: { monitorId }, take: 1 })) > 0 };
+}
+
 export type SendChatMessageResult = {
   studentMessage: ChatHistoryMessage;
   assistantMessage: ChatHistoryMessage;
@@ -54,6 +62,7 @@ export class ChatService {
     private readonly contextResolver = new ChatContextResolver(),
     private readonly visualContextResolver = createVisualContextResolver(),
     private readonly questionContextHydrator = createQuestionContextHydrator(),
+    private readonly materialPresence: ChatMaterialPresencePort = alwaysHasMaterial,
   ) {}
 
   async listMessages(scope: ChatScope) {
@@ -147,7 +156,18 @@ export class ChatService {
         requestId: input.requestId ?? null,
         responseBlocked: materialRequired,
       });
-      if (materialRequired) throw new Error('CHAT_MATERIAL_UNAVAILABLE');
+      if (materialRequired) {
+        let hasMaterial = true;
+        try {
+          hasMaterial = await this.materialPresence.monitorHasMaterial(input.monitorId);
+        } catch (error) {
+          console.warn('[chat.service.ts] [Chat] Falha ao verificar se o monitor tem material', {
+            event: 'chat.material_presence_check_failed', requestId: input.requestId ?? null,
+            errorType: error instanceof Error ? error.name : 'UnknownError',
+          });
+        }
+        throw new Error(hasMaterial ? 'CHAT_MATERIAL_UNAVAILABLE' : 'CHAT_MATERIAL_EMPTY');
+      }
     }
     const visualContext = await this.visualContextResolver.resolveVisualContext({
       scope: { studentId: input.studentId, teacherId: input.teacherId, monitorId: input.monitorId, subjectId: input.subjectId },

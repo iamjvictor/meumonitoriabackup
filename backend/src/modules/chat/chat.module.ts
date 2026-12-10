@@ -1,6 +1,7 @@
 import { ChatAuthorizationService } from './services/chat-authorization.service.js';
 import {
   ChatService,
+  createPrismaMaterialPresence,
   type SendChatMessageInput,
   type SendChatMessageResult,
 } from './services/chat.service.js';
@@ -95,6 +96,10 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       dependencies.history,
       dependencies.generation,
       new ChatRagService(dependencies.knowledge, undefined, undefined, dependencies.evidenceCache),
+      undefined,
+      undefined,
+      undefined,
+      createPrismaMaterialPresence(),
     ),
   );
 }
