@@ -1,3 +1,4 @@
+import { stripEvidenceCitations } from '../services/strip-evidence-citations.js';
 import type { OpenRouterClient, ChatCompletionResult, ChatMessage } from '../../../worker/client/openrouter.client.js';
 import type { ChatGenerationPort } from '../ports/chat-generation.port.js';
 import type { ChatGenerationInput, ChatPromptMessage } from '../models/chat-generation.model.js';
@@ -115,7 +116,11 @@ function normalizeResponse(response: ChatCompletionResult) {
   if (!content) {
     throw new ChatGenerationError('CHAT_GENERATION_EMPTY', 'A IA não retornou uma resposta válida.');
   }
-  return content;
+  const cleaned = stripEvidenceCitations(content);
+  if (!cleaned) {
+    throw new ChatGenerationError('CHAT_GENERATION_EMPTY', 'A IA não retornou uma resposta válida.');
+  }
+  return cleaned;
 }
 
 function isTimeoutError(error: unknown) {
