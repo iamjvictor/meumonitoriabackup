@@ -80,22 +80,19 @@ test('não permite iniciar checkout com papel diferente de student', async () =>
   await assert.rejects(() => useCase.execute('user_1', { monitorId: monitor.id, idempotencyKey: 'key_1', returnBaseUrl: 'http://localhost:3000' }), CheckoutStudentRoleError);
 });
 
-test('recusa compra mensal ou anual do aluno se o professor não puder receber split', async () => {
-  let intentCreated = false;
-  let providerCalled = false;
+test('professor sem conta aprovada não bloqueia a compra: checkout segue sem split (splitPolicy NONE)', async () => {
+  // O repositório devolve payout sem wallet/percentual quando a conta não está aprovada; o caso de uso envia splits vazios.
+  const commands: any[] = [];
   const repo = repository({
-    findPublishedMonitor: async () => ({ ...monitor, teacher: { ...monitor.teacher, currentPaymentAccount: { walletId: 'wallet_teacher', status: 'PENDING', generalStatus: 'PENDING' } } }),
-    createIntent: async () => { intentCreated = true; throw new Error('intent should not be created'); },
+    createIntent: async () => ({ order: { id: 'order_1', subscriptionId: 'subscription_1', status: 'PENDING', amountCents: 5990 }, checkout: null, payout: { walletId: null, percentage: '0.0000' } }),
   });
-  const provider = { async createHostedCheckout() { providerCalled = true; throw new Error('provider should not be called'); } };
+  const provider = { async createHostedCheckout(command: any) { commands.push(command); return { providerCheckoutId: 'co_nosplit', checkoutUrl: 'https://sandbox.asaas.com/checkout/co_nosplit', expiresAt: null }; } };
   for (const interval of ['MONTHLY', 'ANNUAL'] as const) {
-    await assert.rejects(
-      () => new CreateCheckoutUseCase(repo, provider).execute('user_1', { monitorId: monitor.id, interval, idempotencyKey: `key_${interval}`, returnBaseUrl: 'http://localhost:3000' }),
-      { name: 'CheckoutTeacherPayoutUnavailableError' },
-    );
+    const result = await new CreateCheckoutUseCase(repo, provider).execute('user_1', { monitorId: monitor.id, interval, idempotencyKey: `key_${interval}`, returnBaseUrl: 'http://localhost:3000' });
+    assert.equal(result.checkoutUrl, 'https://sandbox.asaas.com/checkout/co_nosplit');
   }
-  assert.equal(intentCreated, false);
-  assert.equal(providerCalled, false);
+  assert.equal(commands.length, 2);
+  for (const command of commands) assert.deepEqual(command.splits, []);
 });
 
 test('não cria outro checkout quando a mesma intenção ainda não tem URL conciliada', async () => {
