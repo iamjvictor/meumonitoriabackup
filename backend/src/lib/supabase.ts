@@ -8,3 +8,16 @@ export const supabaseAuth = createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHA
 export const supabaseAdmin = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
 });
+
+// Cliente descartavel por chamada: refreshSession guarda a sessao em memoria no cliente,
+// e o supabaseAuth compartilhado nao pode misturar sessoes de usuarios diferentes.
+export const refreshTokenExchanger = {
+  async exchange(refreshToken: string): Promise<{ accessToken: string | null; status?: number }> {
+    const client = createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    });
+    const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
+    if (error) return { accessToken: null, status: error.status };
+    return { accessToken: data.session?.access_token ?? null };
+  },
+};
