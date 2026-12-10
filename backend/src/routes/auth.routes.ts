@@ -5,9 +5,9 @@ import { TeacherRepository } from '../repositories/teacher.repository.js';
 import { AuthController } from '../controllers/auth.controller.js';
 import { AuthRepository } from '../repositories/auth.repository.js';
 import { AuthService } from '../services/auth.service.js';
-import { authMiddleware, evictCachedSession, getRequestAccessToken } from '../middleware/auth.middleware.js';
+import { authMiddleware, getRequestAccessToken } from '../middleware/auth.middleware.js';
 import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
-import { supabaseAuth } from '../lib/supabase.js';
+import { revokeCurrentSession, SessionRevocationUnavailableError } from '../services/session-revocation.service.js';
 import { AppError } from '../core/errors/app-error.js';
 import { LoginController } from '../controllers/login.controller.js';
 import { LoginRepository } from '../repositories/login.repository.js';
@@ -24,19 +24,18 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/signup', { config: { rateLimit: signupRateLimit } }, authController.signup.bind(authController));
   app.post('/login', { preHandler: createLoginIpCeilingHook(app), config: { rateLimit: loginRateLimit } }, loginController.handle.bind(loginController));
   app.post('/logout', async (request, reply) => {
-    const accessToken = getRequestAccessToken(request);
-
-    if (accessToken) {
-      evictCachedSession(accessToken);
-      // O token identifica a sessão atual. O cliente de Auth não mantém sessão própria.
-      const { error } = await supabaseAuth.auth.admin.signOut(accessToken, 'local');
-      if (error && error.status !== 401 && error.status !== 403 && error.status !== 404) {
-        throw new AppError({
-          code: 'LOGOUT_UNAVAILABLE',
-          statusCode: 503,
-          publicMessage: 'Não foi possível encerrar a sessão. Tente novamente.',
-        });
-      }
+    try {
+      await revokeCurrentSession({
+        accessToken: getRequestAccessToken(request),
+        refreshToken: request.cookies.mm_refresh_token,
+      });
+    } catch (error) {
+      if (!(error instanceof SessionRevocationUnavailableError)) throw error;
+      throw new AppError({
+        code: 'LOGOUT_UNAVAILABLE',
+        statusCode: 503,
+        publicMessage: 'Não foi possível encerrar a sessão. Tente novamente.',
+      });
     }
 
     const cookieOptions = { ...sessionCookieOptions(request), httpOnly: true };
