@@ -6,10 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import type { ChatRagResult } from '../rag/models/chat-rag.model.js';
 
 const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
-const embedding = Array.from({ length: 2048 }, (_, i) => (i === 0 ? 1 : 0));
+const embedding: number[] = Array.from({ length: 2048 }, (_, i) => (i === 0 ? 1 : 0));
 
 async function seed() {
   const { prisma } = await import('../../../lib/prisma.js');
@@ -34,20 +35,24 @@ async function seed() {
   return { prisma, t, students };
 }
 
-async function chatRetrieve(scope: { studentId: string; teacherId: string; monitorId: string; subjectId: string }) {
-  const { KnowledgeRetrievalChatProvider } = await import('../rag/providers/knowledge-retrieval-chat.provider.js') as any;
+async function chatRetrieve(
+  scope: { studentId: string; teacherId: string; monitorId: string; subjectId: string },
+  createEmbeddings = async () => [embedding],
+  message = 'Quanto vale a constante de Zorkon?',
+) {
+  const { KnowledgeRetrievalChatProvider } = await import('../rag/providers/knowledge-retrieval-chat.provider.js');
   const { KnowledgeRetrievalService } = await import('../../../services/knowledge-retrieval.service.js');
-  const embeddings = { async createEmbeddings() { return [embedding]; } };
+  const embeddings = { createEmbeddings };
   const provider = new KnowledgeRetrievalChatProvider(embeddings, new KnowledgeRetrievalService());
-  return provider.retrieve({ message: 'Quanto vale a constante de Zorkon?', history: [], questionContext: null, topicId: null, ...scope });
+  return provider.retrieve({ message, history: [], questionContext: null, topicId: null, ...scope });
 }
 
-const docIds = (result: any) => [...new Set<string>((result.citations ?? []).map((c: any) => c.documentId))].sort();
+const docIds = (result: ChatRagResult) => [...new Set(result.citations.map(c => c.documentId))].sort();
 
 test('professor dono: escopo de pré-visualização recupera o material do monitor, inclusive trechos de curso', { skip }, async () => {
   const { PrismaChatAccessRepository } = await import('../repositories/prisma-chat-access.repository.js');
   const { prisma, t } = await seed();
-  const scope = await new PrismaChatAccessRepository(prisma as any).resolveChatScope({ userId: t.teacherUser, monitorId: t.monitor, subjectId: t.subject });
+  const scope = await new PrismaChatAccessRepository(prisma).resolveChatScope({ userId: t.teacherUser, monitorId: t.monitor, subjectId: t.subject });
   assert.ok(scope);
   assert.match(scope.studentId, /^teacher-preview:/);
   const result = await chatRetrieve(scope);
@@ -74,4 +79,34 @@ test('knowledgeViewerForChat: prefixo de pré-visualização vira dono; aluno se
   assert.deepEqual(knowledgeViewerForChat('teacher-preview:abc'), { kind: 'owner' });
   const student = randomUUID();
   assert.deepEqual(knowledgeViewerForChat(student), { kind: 'student', studentId: student });
+});
+
+test('Postgres: após três timeouts o texto correto é recuperado com os mesmos filtros de matrícula', { skip }, async () => {
+  const { t, students } = await seed();
+  const common = { teacherId: t.teacher, monitorId: t.monitor, subjectId: t.subject };
+  let attempts = 0;
+  const timeout = async (): Promise<number[][]> => {
+    attempts++;
+    throw Object.assign(new Error('tempo esgotado'), { name: 'EMBEDDING_TIMEOUT' });
+  };
+  const [enrolled, notEnrolled] = await Promise.all([
+    chatRetrieve({ studentId: students.enrolled, ...common }, timeout),
+    chatRetrieve({ studentId: students.notEnrolled, ...common }, timeout),
+  ]);
+  assert.equal(attempts, 6);
+  assert.deepEqual(docIds(enrolled), [t.baseDoc, t.courseDoc].sort());
+  assert.equal(enrolled.restricted, true);
+  assert.deepEqual(docIds(notEnrolled), [t.baseDoc]);
+  assert.equal(notEnrolled.restricted, false);
+  assert.match(notEnrolled.context, /vale 42/);
+  assert.doesNotMatch(notEnrolled.context, /aula 1/);
+});
+
+test('Postgres: fallback lexical ignora consulta sem correspondência', { skip }, async () => {
+  const { t, students } = await seed();
+  const result = await chatRetrieve({
+    studentId: students.notEnrolled, teacherId: t.teacher, monitorId: t.monitor, subjectId: t.subject,
+  }, async () => [], 'xilofone estelar');
+  assert.equal(result.used, false);
+  assert.deepEqual(docIds(result), []);
 });

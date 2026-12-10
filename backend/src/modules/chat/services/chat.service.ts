@@ -136,6 +136,16 @@ export class ChatService {
       questionEvidence: input.questionEvidence ?? null,
       flashcardEvidence: input.flashcardEvidence ?? null,
     });
+    if (!rag.result.used) {
+      const socialMessage = /^(?:oi|olá|bom dia|boa tarde|boa noite|obrigad[oa]|valeu)[.! ]*$/iu.test(content);
+      const materialRequired = Boolean(resolvedContext || questionContext || !socialMessage);
+      console.log('[chat.service.ts] [Chat] Material indisponível no contexto', {
+        event: 'chat.material_unavailable',
+        requestId: input.requestId ?? null,
+        responseBlocked: materialRequired,
+      });
+      if (materialRequired) throw new Error('CHAT_MATERIAL_UNAVAILABLE');
+    }
     const visualContext = await this.visualContextResolver.resolveVisualContext({
       scope: { studentId: input.studentId, teacherId: input.teacherId, monitorId: input.monitorId, subjectId: input.subjectId },
       currentQuestionId: resolvedContext?.type === 'QUESTION' ? resolvedContext.id : null,

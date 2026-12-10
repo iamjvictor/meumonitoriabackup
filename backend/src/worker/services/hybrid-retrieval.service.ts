@@ -19,6 +19,7 @@ export type HybridRetrievalCandidate = {
   incompleteReason: string | null;
   reason: string | null;
   visualAssetIds?: string[];
+  sourceCourseId?: string | null;
 };
 
 export type KnowledgeContextBlock = {
@@ -56,7 +57,7 @@ export type HybridRetrievalInput = {
   sectionPath?: string[];
   blockTypes?: string[];
   queryText: string;
-  queryEmbedding: number[];
+  queryEmbedding: number[] | null;
   limit?: number;
   supportOnly?: boolean;
   excludeChunkIds?: string[];

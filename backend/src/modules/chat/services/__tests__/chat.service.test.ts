@@ -93,28 +93,25 @@ test('mantém a mensagem do aluno quando a geração falha, sem salvar assistent
   assert.deepEqual(history.messages.map((message) => message.role), ['student']);
 });
 
-test('continua a geração quando o serviço RAG falha', async () => {
+test('sem material, pede nova tentativa antes de gerar ou gravar a pergunta de estudo', async () => {
   const history = new InMemoryChatHistory();
   const generation = new FixedGeneration();
   const knowledge: ChatKnowledgePort = {
-    async retrieve() {
-      throw new Error('retrieval unavailable');
-    },
+    async retrieve() { throw new Error('retrieval unavailable'); },
   };
   const service = new ChatService(history, generation, new ChatRagService(knowledge));
 
-  const result = await service.sendMessage({
+  await assert.rejects(service.sendMessage({
     studentId: 'student-1',
     teacherId: 'teacher-1',
     monitorId: 'monitor-1',
     subjectId: 'subject-1',
-    message: 'Explique sem evidências.',
+    message: 'Explique a porcentagem da apostila.',
     questionContext: null,
-  });
+  }), /CHAT_MATERIAL_UNAVAILABLE/);
 
-  assert.equal(result.assistantMessage.content, 'Resposta para: Explique sem evidências.');
-  assert.equal(generation.calls[0]?.ragContext?.includes('Nenhuma evidência relevante'), true);
-  assert.deepEqual(history.messages.map((message) => message.role), ['student', 'assistant']);
+  assert.equal(generation.calls.length, 0);
+  assert.equal(history.messages.length, 0);
 });
 
 test('rejeita mensagem vazia antes de acessar o Redis ou a IA', async () => {

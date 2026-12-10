@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { OpenRouterClient } from '../../../../worker/client/openrouter.client.js';
 import { isTeacherPreviewStudentId } from '../../ports/chat-access.port.js';
 import type { KnowledgeViewer } from '../../../../repositories/knowledge-retrieval.repository.js';
@@ -11,7 +12,16 @@ type EmbeddingPort = Pick<OpenRouterClient, 'createEmbeddings'>;
 type RetrievalPort = Pick<KnowledgeRetrievalService, 'search'>;
 
 const RETRIEVAL_LIMIT = 8;
-export const SEMANTIC_EMBEDDING_TIMEOUT_MS = 2_000;
+const EMBEDDING_ATTEMPT_TIMEOUTS_MS = [6_000, 3_500, 2_500] as const;
+const EMBEDDING_RETRY_DELAY_MS = 150;
+
+function embeddingFailure(error: unknown) {
+  if (error instanceof Error && error.name === 'EMBEDDING_TIMEOUT') return 'TIMEOUT';
+  const status = error instanceof Error && 'status' in error ? error.status : undefined;
+  if (status === 429 || (typeof status === 'number' && status >= 500)) return 'PROVIDER_UNAVAILABLE';
+  if (error instanceof TypeError) return 'NETWORK_ERROR';
+  return 'PROVIDER_REJECTED';
+}
 
 export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
   constructor(
@@ -32,14 +42,6 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
     console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Recuperação iniciada', {
       event: 'chat.rag_started',
       requestId: input.requestId ?? null,
-      studentId: input.studentId,
-      teacherId: input.teacherId,
-      monitorId: input.monitorId,
-      subjectId: input.subjectId,
-      topicId: input.topicId,
-      questionDocumentId: input.questionDocumentId ?? null,
-      questionBlockId: input.questionBlockId ?? null,
-      questionId: input.questionContext?.questionId ?? null,
       historyCount: builtQuery.history.length,
     });
     console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Consulta construída', {
@@ -49,28 +51,8 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       historyCount: builtQuery.history.length,
       hasQuestionContext: Boolean(input.questionContext),
     });
-    console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding semântico iniciado', {
-      event: 'chat.rag_embedding_started',
-      requestId: input.requestId ?? null,
-      queryChars: builtQuery.query.length,
-      timeoutMs: SEMANTIC_EMBEDDING_TIMEOUT_MS,
-    });
-
+    const semantic = await this.embed(builtQuery.query, input.requestId);
     try {
-      const [queryEmbedding] = await this.embeddings.createEmbeddings([builtQuery.query], {
-        timeoutMs: SEMANTIC_EMBEDDING_TIMEOUT_MS,
-      });
-      if (!queryEmbedding || queryEmbedding.length === 0) {
-        return this.fallback(baseResult, startedAt, 'EMPTY_EMBEDDING', input.requestId);
-      }
-
-      console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding da consulta concluído', {
-        event: 'chat.rag_embedding_completed',
-        requestId: input.requestId ?? null,
-        dimensions: queryEmbedding.length,
-        durationMs: Date.now() - startedAt,
-      });
-
       const retrievalInput: KnowledgeSearchInput = {
         viewer: knowledgeViewerForChat(input.studentId),
         teacherId: input.teacherId,
@@ -79,10 +61,24 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         // Search the full subject knowledge base; the question determines relevance.
         questionBlockId: input.questionBlockId ?? undefined,
         queryText: builtQuery.query,
-        queryEmbedding,
+        queryEmbedding: semantic.embedding,
         limit: RETRIEVAL_LIMIT,
       };
-      const retrievalResult = await this.retrieval.search(retrievalInput);
+      let retrievalResult = semantic.embedding ? await this.retrieval.search(retrievalInput) : null;
+      const mode = retrievalResult?.citations.length ? 'semantic' : 'lexical';
+      if (mode === 'lexical') {
+        console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Consultando material por termos', {
+          event: 'chat.rag_lexical_fallback',
+          requestId: input.requestId ?? null,
+          reason: semantic.reason ?? 'NO_SEMANTIC_MATCH',
+        });
+        retrievalResult = await this.retrieval.search({
+          ...retrievalInput, queryEmbedding: null, queryText: input.message.trim().slice(0, 2_000),
+        });
+      }
+      if (!retrievalResult?.citations.length) {
+        return this.fallback(baseResult, startedAt, 'NO_AUTHORIZED_MATCH', input.requestId);
+      }
       const citations = retrievalResult.citations.map((candidate) => ({
         chunkId: candidate.chunkId,
         documentId: candidate.documentId,
@@ -110,6 +106,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Retrieval concluído', {
         event: 'chat.rag_retrieval_completed',
         requestId: input.requestId ?? null,
+        mode,
         candidateCount: retrievalResult.candidates.length,
         selectedCount: citations.length,
         scoreAverage: average(scores),
@@ -124,7 +121,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         context,
         citations,
         // R10: trecho de curso depende da matrícula do aluno; não pode ir para o cache compartilhado.
-        restricted: retrievalResult.citations.some((candidate) => Boolean((candidate as { sourceCourseId?: string | null }).sourceCourseId)),
+        restricted: retrievalResult.citations.some((candidate) => Boolean(candidate.sourceCourseId)),
         metrics: {
           candidateCount: retrievalResult.candidates.length,
           selectedCount: citations.length,
@@ -134,17 +131,38 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
           scoreMax: scores.length > 0 ? Math.max(...scores) : null,
         },
       };
-    } catch (error) {
-      if (error instanceof Error && error.name === 'EMBEDDING_TIMEOUT') {
-        console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding semântico excedeu o orçamento', {
-          event: 'chat.rag_embedding_timeout',
-          requestId: input.requestId ?? null,
-          timeoutMs: SEMANTIC_EMBEDDING_TIMEOUT_MS,
-          durationMs: Date.now() - startedAt,
-        });
-      }
-      return this.fallback(baseResult, startedAt, error instanceof Error ? error.name : 'UNKNOWN_ERROR', input.requestId);
+    } catch {
+      return this.fallback(baseResult, startedAt, 'RETRIEVAL_UNAVAILABLE', input.requestId);
     }
+  }
+
+  private async embed(query: string, requestId?: string): Promise<{ embedding: number[] | null; reason?: string }> {
+    for (const [index, timeoutMs] of EMBEDDING_ATTEMPT_TIMEOUTS_MS.entries()) {
+      const attempt = index + 1;
+      const startedAt = Date.now();
+      console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding semântico iniciado', {
+        event: 'chat.rag_embedding_started', requestId: requestId ?? null, attempt, timeoutMs,
+      });
+      try {
+        const [embedding] = await this.embeddings.createEmbeddings([query], { timeoutMs });
+        if (!embedding?.length) return { embedding: null, reason: 'EMPTY_EMBEDDING' };
+        console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding da consulta concluído', {
+          event: 'chat.rag_embedding_completed', requestId: requestId ?? null, attempt,
+          dimensions: embedding.length, durationMs: Date.now() - startedAt,
+        });
+        return { embedding };
+      } catch (error) {
+        const reason = embeddingFailure(error);
+        const retry = reason !== 'PROVIDER_REJECTED' && attempt < EMBEDDING_ATTEMPT_TIMEOUTS_MS.length;
+        console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding indisponível', {
+          event: reason === 'TIMEOUT' ? 'chat.rag_embedding_timeout' : 'chat.rag_embedding_failed',
+          requestId: requestId ?? null, attempt, reason, retry, timeoutMs, durationMs: Date.now() - startedAt,
+        });
+        if (!retry) return { embedding: null, reason };
+        await delay(attempt * EMBEDDING_RETRY_DELAY_MS);
+      }
+    }
+    return { embedding: null, reason: 'EMBEDDING_UNAVAILABLE' };
   }
 
   private fallback(
@@ -153,7 +171,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
     reason: string,
     requestId?: string,
   ): ChatRagResult {
-    console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Recuperação indisponível; seguindo sem evidências', {
+    console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Recuperação indisponível ou sem material correspondente', {
       event: 'chat.rag_failed_non_blocking',
       requestId: requestId ?? null,
       reason,

@@ -81,7 +81,7 @@ test('gera um embedding e consulta retrieval com o escopo autorizado', async () 
 
   assert.equal(embeddingInputs.length, 1);
   assert.equal(embeddingInputs[0]?.length, 1);
-  assert.equal(embeddingOptions[0]?.timeoutMs, 2_000);
+  assert.equal(embeddingOptions[0]?.timeoutMs, 6_000);
   assert.equal(retrievalInputs.length, 1);
   assert.equal(retrievalInputs[0]?.teacherId, 'teacher-1');
   assert.equal(retrievalInputs[0]?.monitorId, 'monitor-1');
@@ -96,12 +96,14 @@ test('gera um embedding e consulta retrieval com o escopo autorizado', async () 
   assert.match(result.context, /força resultante/);
 });
 
-test('retorna fallback sem evidências quando o embedding falha', async () => {
+test('falha permanente do embedding consulta termos da pergunta no mesmo escopo', async () => {
   const retrievalCalls: KnowledgeSearchInput[] = [];
+  let attempts = 0;
   const provider = new KnowledgeRetrievalChatProvider(
     {
       async createEmbeddings() {
-        throw new Error('embedding provider unavailable');
+        attempts++;
+        throw Object.assign(new Error('invalid model'), { status: 400 });
       },
     },
     {
@@ -114,10 +116,13 @@ test('retorna fallback sem evidências quando o embedding falha', async () => {
 
   const result = await provider.retrieve(makeInput());
 
-  assert.equal(result.used, false);
-  assert.equal(result.citations.length, 0);
-  assert.equal(result.context, '');
-  assert.equal(retrievalCalls.length, 0);
+  assert.equal(attempts, 1);
+  assert.equal(result.used, true);
+  assert.match(result.context, /força resultante/);
+  assert.equal(retrievalCalls.length, 1);
+  assert.equal(retrievalCalls[0]?.queryEmbedding, null);
+  assert.equal(retrievalCalls[0]?.queryText, 'Como resolvo esta questão?');
+  assert.deepEqual(retrievalCalls[0]?.viewer, { kind: 'student', studentId: 'student-1' });
 });
 
 test('propaga páginas e títulos de chunks Docling sem inventar blockId', async () => {
@@ -147,22 +152,26 @@ test('propaga somente IDs das figuras vinculadas para a etapa multimodal do chat
   assert.equal(JSON.stringify(result).includes('base64'), false);
 });
 
-test('retorna fallback semântico quando o embedding excede o orçamento', async () => {
+test('timeout do embedding recebe duas novas tentativas curtas, com busca semântica quando a última funciona', async () => {
+  const budgets: number[] = [];
+  const searches: KnowledgeSearchInput[] = [];
   const provider = new KnowledgeRetrievalChatProvider(
     {
-      async createEmbeddings() {
-        const error = new Error('embedding timeout');
-        error.name = 'EMBEDDING_TIMEOUT';
-        throw error;
+      async createEmbeddings(_input, options) {
+        budgets.push(options?.timeoutMs ?? 0);
+        if (budgets.length < 3) throw Object.assign(new Error('timeout'), { name: 'EMBEDDING_TIMEOUT' });
+        return [[0.1]];
       },
     },
-    { async search() { throw new Error('não deveria consultar retrieval'); } },
+    { async search(input) { searches.push(input); return makeRetrievalResult(); } },
   );
 
   const result = await provider.retrieve(makeInput());
 
-  assert.equal(result.used, false);
-  assert.equal(result.metrics.selectedCount, 0);
+  assert.deepEqual(budgets, [6_000, 3_500, 2_500]);
+  assert.equal(searches.length, 1);
+  assert.deepEqual(searches[0]?.queryEmbedding, [0.1]);
+  assert.equal(result.used, true);
 });
 
 test('retorna fallback sem evidências quando o retrieval falha', async () => {

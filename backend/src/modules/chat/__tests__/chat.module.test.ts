@@ -39,11 +39,11 @@ test('a entrada do módulo autoriza o usuário antes de executar o caso de uso',
   const knowledge: ChatKnowledgePort = {
     async retrieve(input) {
       return {
-        used: false,
+        used: true,
         retrievalQuery: input.message,
-        context: '',
+        context: 'Material autorizado',
         citations: [],
-        metrics: { candidateCount: 0, selectedCount: 0, durationMs: 0 },
+        metrics: { candidateCount: 1, selectedCount: 1, durationMs: 0 },
       };
     },
   };
