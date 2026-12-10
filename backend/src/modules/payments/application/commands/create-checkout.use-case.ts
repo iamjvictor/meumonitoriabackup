@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
 import type { CheckoutIntent, CreateCheckoutRepository } from '../../infrastructure/persistence/payment-checkout.repository.js';
+import { AsaasApiError } from '../../infrastructure/providers/asaas/asaas-http.client.js';
 import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 
 export class CheckoutStudentNotFoundError extends Error {}
@@ -14,6 +15,29 @@ export class CheckoutTeacherPayoutUnavailableError extends Error {
     this.name = 'CheckoutTeacherPayoutUnavailableError';
   }
 }
+export class CheckoutProviderRejectedError extends Error {
+  constructor(readonly providerStatus: number) {
+    super('O provedor de pagamentos recusou a cobrança.');
+    this.name = 'CheckoutProviderRejectedError';
+  }
+}
+const REJECTION_STATUSES = new Set([400, 404, 409, 422]);
+const SPLIT_OR_WALLET = /split|wallet|carteira/i;
+
+// Erro 4xx definitivo do Asaas vira erro de aplicacao; 401/403/429/5xx/timeout seguem como indisponibilidade.
+function mapProviderRejection(error: unknown, orderId: string): Error | null {
+  if (!(error instanceof AsaasApiError) || !REJECTION_STATUSES.has(error.status)) return null;
+  const splitRelated = (error.responseBody?.descriptions ?? []).some((text) => SPLIT_OR_WALLET.test(text));
+  console.warn('Cobranca recusada pelo provedor de pagamentos', {
+    event: 'payments.checkout_provider_rejected',
+    orderId,
+    providerStatus: error.status,
+    providerCode: error.responseBody?.code,
+    reason: splitRelated ? 'TEACHER_PAYOUT_UNAVAILABLE' : 'PAYMENT_PROVIDER_REJECTED',
+  });
+  return splitRelated ? new CheckoutTeacherPayoutUnavailableError() : new CheckoutProviderRejectedError(error.status);
+}
+
 export class CheckoutIdempotencyKeyRequiredError extends Error {}
 export class CheckoutIdempotencyKeyReusedError extends Error {}
 export class CheckoutPendingError extends Error {}
@@ -121,7 +145,7 @@ export class CreateCheckoutUseCase {
       });
     } catch (error) {
       await this.repository.markCheckoutCreationFailed(intent.order.id, error instanceof Error ? error.message : 'CHECKOUT_CREATION_FAILED');
-      throw error;
+      throw mapProviderRejection(error, intent.order.id) ?? error;
     }
 
     try {
