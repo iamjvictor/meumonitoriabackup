@@ -1,3 +1,4 @@
+import { sponsoredInvitationClaimRateLimit } from '../../../config/auth-rate-limits.js';
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../../../middleware/auth.middleware.js';
 import type { PaymentsController } from './payments.controller.js';
@@ -19,9 +20,9 @@ export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsC
   }
   if (sponsoredSeatInvitationController) {
     app.post('/teachers/me/sponsored-batches/:batchId/seats/:seatId/invitation', { onRequest: authMiddleware, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.issue.bind(sponsoredSeatInvitationController));
-    app.get('/student/sponsored-seat-invitations/resolve', { config: { rateLimit: { max: 30, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.resolve.bind(sponsoredSeatInvitationController));
-    app.post('/student/sponsored-seat-invitations/activate', { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.activate.bind(sponsoredSeatInvitationController));
-    app.post('/student/sponsored-seat-invitations/redeem', { onRequest: authMiddleware, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, sponsoredSeatInvitationController.redeemExisting.bind(sponsoredSeatInvitationController));
+    app.get('/student/sponsored-seat-invitations/resolve', { config: { rateLimit: sponsoredInvitationClaimRateLimit } }, sponsoredSeatInvitationController.resolve.bind(sponsoredSeatInvitationController));
+    app.post('/student/sponsored-seat-invitations/activate', { config: { rateLimit: sponsoredInvitationClaimRateLimit } }, sponsoredSeatInvitationController.activate.bind(sponsoredSeatInvitationController));
+    app.post('/student/sponsored-seat-invitations/redeem', { onRequest: authMiddleware, config: { rateLimit: sponsoredInvitationClaimRateLimit } }, sponsoredSeatInvitationController.redeemExisting.bind(sponsoredSeatInvitationController));
   }
   if (monitorClassController) {
     app.get('/teachers/me/monitors/:monitorId/classes', { onRequest: authMiddleware }, monitorClassController.list.bind(monitorClassController));

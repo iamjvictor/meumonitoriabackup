@@ -131,3 +131,28 @@ test('omite mensagens de parse JSON que podem conter trechos do corpo', () => {
   assert.equal('message' in (logs[0] ?? {}), false);
   assert.equal(JSON.stringify(logs).includes('Joao Silva'), false);
 });
+
+test('erro 429 do rate-limit vira RATE_LIMITED em portugues com Retry-After', () => {
+  const logs: unknown[] = [];
+  const handler = createErrorHandler((entry) => logs.push(entry));
+  const headers: Record<string, unknown> = {};
+  const reply = { ...replySpy(), header(name: string, value: string | number) { headers[name] = value; return this; } };
+  const error = Object.assign(new Error('Rate limit exceeded, retry in 14 minutes'), { statusCode: 429, ttl: 840_500 });
+
+  handler(error, { id: 'request-429', method: 'POST', url: '/api/v1/auth/login' }, reply);
+
+  assert.equal(reply.statusCode, 429);
+  assert.deepEqual(reply.payload, {
+    error: { code: 'RATE_LIMITED', message: 'Muitas tentativas. Tente novamente em alguns minutos.', details: null },
+  });
+  assert.equal(headers['retry-after'], 841);
+});
+
+test('erro 429 sem ttl nao inventa Retry-After e nao vira 500', () => {
+  const handler = createErrorHandler(() => {});
+  const headers: Record<string, unknown> = {};
+  const reply = { ...replySpy(), header(name: string, value: string | number) { headers[name] = value; return this; } };
+  handler({ statusCode: 429, message: 'x' }, { id: 'r', method: 'GET', url: '/' }, reply);
+  assert.equal(reply.statusCode, 429);
+  assert.equal(headers['retry-after'], undefined);
+});
