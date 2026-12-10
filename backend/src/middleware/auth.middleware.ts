@@ -1,4 +1,4 @@
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyRequest } from 'fastify';
 import { supabaseAuth } from '../lib/supabase.js';
 import { AppError } from '../core/errors/app-error.js';
 
@@ -40,16 +40,25 @@ const sessionCleanupTimer = setInterval(() => {
 }, 5 * 60 * 1000);
 sessionCleanupTimer.unref();
 
-export async function authMiddleware(request: FastifyRequest, reply: FastifyReply) {
+export function getRequestAccessToken(request: FastifyRequest): string | undefined {
+  const authorization = request.headers.authorization;
+  return authorization?.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : request.cookies.mm_access_token;
+}
+
+export function evictCachedSession(accessToken: string) {
+  sessionCache.delete(accessToken);
+}
+
+export async function authMiddleware(request: FastifyRequest) {
   if (request.method === 'OPTIONS') {
     return;
   }
 
   const authorization = request.headers.authorization;
   const cookieAccessToken = request.cookies.mm_access_token;
-  const accessToken = authorization?.startsWith('Bearer ')
-    ? authorization.slice('Bearer '.length).trim()
-    : cookieAccessToken;
+  const accessToken = getRequestAccessToken(request);
 
   if (!accessToken) {
     console.log('Sessao nao enviada', { event: 'auth.session_missing', requestId: request.id, url: request.url });
