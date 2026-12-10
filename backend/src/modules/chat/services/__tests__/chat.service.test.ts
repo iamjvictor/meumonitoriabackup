@@ -93,25 +93,94 @@ test('mantém a mensagem do aluno quando a geração falha, sem salvar assistent
   assert.deepEqual(history.messages.map((message) => message.role), ['student']);
 });
 
-test('sem material, pede nova tentativa antes de gerar ou gravar a pergunta de estudo', async () => {
+const scopeWithoutMaterial = {
+  studentId: 'student-1',
+  teacherId: 'teacher-1',
+  monitorId: 'monitor-1',
+  subjectId: 'subject-1',
+  questionContext: null,
+};
+
+const unavailableKnowledge: ChatKnowledgePort = {
+  async retrieve() { throw new Error('retrieval unavailable'); },
+};
+
+test('sem material, responde a mensagens sociais, sobre o assistente e ambíguas', async () => {
   const history = new InMemoryChatHistory();
   const generation = new FixedGeneration();
-  const knowledge: ChatKnowledgePort = {
-    async retrieve() { throw new Error('retrieval unavailable'); },
-  };
-  const service = new ChatService(history, generation, new ChatRagService(knowledge));
+  const service = new ChatService(history, generation, new ChatRagService(unavailableKnowledge));
 
-  await assert.rejects(service.sendMessage({
-    studentId: 'student-1',
-    teacherId: 'teacher-1',
-    monitorId: 'monitor-1',
-    subjectId: 'subject-1',
-    message: 'Explique a porcentagem da apostila.',
-    questionContext: null,
-  }), /CHAT_MATERIAL_UNAVAILABLE/);
+  for (const message of [
+    'Oi', 'Como você está?', 'O que você consegue fazer?', 'Quem é você?',
+    'Muito obrigado pela ajuda!', 'Até logo, tchau!', 'Você pode me ajudar?',
+    'O que é o MeuMonitorIA?', 'Você pode explicar o que você faz?', 'O que é isso?',
+    'Quais coisas você consegue resolver?', 'Explique melhor.',
+  ]) {
+    const result = await service.sendMessage({ ...scopeWithoutMaterial, message });
+    assert.equal(result.assistantMessage.content, `Resposta para: ${message}`);
+    assert.equal(result.observability.citationCount, 0);
+  }
+  assert.equal(history.messages.length, 24);
+});
 
+test('sem material, bloqueia perguntas de estudo antes de gerar ou salvar', async () => {
+  const history = new InMemoryChatHistory();
+  const generation = new FixedGeneration();
+  const service = new ChatService(history, generation, new ChatRagService(unavailableKnowledge));
+
+  for (const message of [
+    'Explique a porcentagem da apostila.',
+    'Como calcular a área de um círculo?',
+    'O que é fotossíntese?',
+    'Qual fórmula aparece na aula?',
+    'Oi! Pode explicar a segunda lei de Newton?',
+    'Quanto é 12 × 7?',
+  ]) {
+    await assert.rejects(service.sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
+  }
   assert.equal(generation.calls.length, 0);
   assert.equal(history.messages.length, 0);
+});
+
+test('sem material, conversa social não reutiliza trecho ou anexo de uma resposta anterior', async () => {
+  const history = new InMemoryChatHistory();
+  history.messages.push(
+    {
+      id: 'previous-user', role: 'student', content: 'Explique esta questão.', createdAt: new Date().toISOString(),
+      contextAttachment: { type: 'QUESTION', id: 'question-1', monitorId: 'monitor-1', subjectId: 'subject-1' },
+    },
+    {
+      id: 'previous-assistant', role: 'assistant', content: 'Trecho de um material anterior', createdAt: new Date().toISOString(),
+    },
+  );
+  const generation = new FixedGeneration();
+  const service = new ChatService(history, generation, new ChatRagService(unavailableKnowledge));
+
+  const result = await service.sendMessage({ ...scopeWithoutMaterial, message: 'Como você está?' });
+
+  assert.equal(result.studentMessage.contextAttachment, null);
+  assert.deepEqual(generation.calls[0]?.history, []);
+  assert.equal(generation.calls[0]?.questionContext, null);
+  assert.doesNotMatch(generation.calls[0]?.ragContext ?? '', /Trecho de um material anterior/);
+  assert.equal(result.observability.citationCount, 0);
+});
+
+test('sem material, anexo explícito ou continuação de um flashcard exige fonte', async () => {
+  const history = new InMemoryChatHistory();
+  const generation = new FixedGeneration();
+  const service = new ChatService(history, generation, new ChatRagService(unavailableKnowledge));
+  const attachment = { type: 'FLASHCARD', id: 'flashcard-1', monitorId: 'monitor-1', subjectId: 'subject-1' } as const;
+
+  await assert.rejects(service.sendMessage({
+    ...scopeWithoutMaterial, message: 'E essa parte?', contextAttachment: attachment,
+  }), /CHAT_MATERIAL_UNAVAILABLE/);
+
+  history.messages.push({
+    id: 'previous-user', role: 'student', content: 'Explique.', createdAt: new Date().toISOString(), contextAttachment: attachment,
+  });
+  await assert.rejects(service.sendMessage({ ...scopeWithoutMaterial, message: 'E essa parte?' }), /CHAT_MATERIAL_UNAVAILABLE/);
+  assert.equal(generation.calls.length, 0);
+  assert.equal(history.messages.length, 1);
 });
 
 test('rejeita mensagem vazia antes de acessar o Redis ou a IA', async () => {

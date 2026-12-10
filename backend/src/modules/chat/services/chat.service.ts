@@ -85,11 +85,15 @@ export class ChatService {
     };
     const previousHistory = await this.history.list(scope);
     const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit));
+    const explicitAttachment = input.contextAttachment ?? questionAttachment(input.questionContext);
+    const normalizedMessage = normalizeStudyMessage(content);
+    const asksForMaterial = Boolean(explicitAttachment || input.imageAttachmentIds?.length || asksStudyQuestion(content, normalizedMessage));
+    const studyHistory = asksForMaterial || refersToPreviousQuestion(normalizedMessage) ? history : [];
     const resolvedContext = await this.contextResolver.resolve({
       monitorId: input.monitorId,
       subjectId: input.subjectId,
-      explicitAttachment: input.contextAttachment ?? questionAttachment(input.questionContext),
-      history,
+      explicitAttachment,
+      history: studyHistory,
     });
     console.log('[chat.service.ts] [Chat] Contexto de anexo resolvido', {
       event: 'chat.context_attachment_resolved',
@@ -122,7 +126,7 @@ export class ChatService {
     const rag = await this.rag.enrich({
       message: content,
       requestId: input.requestId,
-      history,
+      history: studyHistory,
       questionContext,
       studentId: input.studentId,
       teacherId: input.teacherId,
@@ -137,8 +141,7 @@ export class ChatService {
       flashcardEvidence: input.flashcardEvidence ?? null,
     });
     if (!rag.result.used) {
-      const socialMessage = /^(?:oi|olá|bom dia|boa tarde|boa noite|obrigad[oa]|valeu)[.! ]*$/iu.test(content);
-      const materialRequired = Boolean(resolvedContext || questionContext || !socialMessage);
+      const materialRequired = asksForMaterial || Boolean(resolvedContext);
       console.log('[chat.service.ts] [Chat] Material indisponível no contexto', {
         event: 'chat.material_unavailable',
         requestId: input.requestId ?? null,
@@ -150,7 +153,7 @@ export class ChatService {
       scope: { studentId: input.studentId, teacherId: input.teacherId, monitorId: input.monitorId, subjectId: input.subjectId },
       currentQuestionId: resolvedContext?.type === 'QUESTION' ? resolvedContext.id : null,
       resolvedAttachment: resolvedContext,
-      studentImageIds: resolveStudentImageIds(input.imageAttachmentIds, history, resolvedContext),
+      studentImageIds: resolveStudentImageIds(input.imageAttachmentIds, studyHistory, resolvedContext),
       rag: rag.result,
     });
     console.log('[chat.service.ts] [Chat] Contexto visual resolvido', {
@@ -175,16 +178,16 @@ export class ChatService {
           }
         : null,
       contextAttachment: resolvedContext,
-      imageAttachmentIds: resolveStudentImageIds(input.imageAttachmentIds, history, resolvedContext),
+      imageAttachmentIds: resolveStudentImageIds(input.imageAttachmentIds, studyHistory, resolvedContext),
     };
 
     await this.history.append(scope, studentMessage);
     const generated = await this.generation.generate({
       requestId: input.requestId,
       message: content,
-      history,
+      history: rag.result.used ? history : [],
       questionContext,
-      ragContext: rag.context,
+      ragContext: rag.result.used ? rag.context : undefined,
       visualContext,
       studentId: input.studentId,
       teacherId: input.teacherId,
@@ -238,6 +241,30 @@ export class ChatService {
       },
     };
   }
+}
+
+function normalizeStudyMessage(message: string) {
+  return message.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function asksStudyQuestion(message: string, normalized: string) {
+  // Em caso de dúvida, deixamos a resposta limitada ao que o prompt recebeu.
+  const material = /\b(?:material|apostilas?|gabaritos?|enunciados?|flashcards?|exercicios?|formulas?|capitulos?)\b/u;
+  const calculation = /\b(?:calcule|resolva|demonstre|simplifique|como (?:calcular|resolver|demonstrar|simplificar)) \S/u;
+  const arithmetic = /\d\s*[+×÷*/−]\s*\d/u;
+  if (material.test(normalized) || calculation.test(normalized) || arithmetic.test(message)) return true;
+
+  const conceptPrompts = normalized.matchAll(/\b(?:o que (?:e|sao)|qual (?:e )?a definicao de|explique|explicar|resuma|resumir|defina|definir) /gu);
+  const unclearOrMeta = /^(?:isso|isto|melhor|mais|novamente|(?:esta|essa) parte|o que voce|como voce|suas?|(?:o |a )?(?:meu ?monitor(?:ia)?|chat|assistente))\b/u;
+  for (const match of conceptPrompts) {
+    const topic = normalized.slice(match.index + match[0].length);
+    if (topic && !unclearOrMeta.test(topic)) return true;
+  }
+  return false;
+}
+
+function refersToPreviousQuestion(normalized: string) {
+  return /^(?:e )?(?:por que|como assim|explique melhor|agora|(?:ess[ae]|est[ae]|aquel[ae]) (?:parte|questao|alternativa)|(?:o que e )?(?:isso|isto))(?: |$)/u.test(normalized);
 }
 
 function createVisualContextResolver() {

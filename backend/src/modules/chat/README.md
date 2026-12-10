@@ -49,8 +49,16 @@ seus identificadores.
 
 O RAG roda dentro do módulo, antes da geração. Ele reutiliza o retrieval autorizado,
 registra apenas métricas agregadas (candidatos, selecionados, scores e duração) e não
-registra o texto integral das mensagens em logs de produção. Falhas de embedding ou
-retrieval seguem sem evidências; falhas de geração não salvam uma resposta incompleta.
+registra o texto integral das mensagens em logs de produção. Falhas no embedding recorrem
+à busca por termos com o mesmo escopo de autorização. Sem evidência, o chat retorna
+503 `CHAT_MATERIAL_UNAVAILABLE` para pedidos com anexo, referências a fontes de estudo,
+pedidos de explicação de um conceito ou de cálculo e continuações de um anexo autorizado.
+A decisão usa sinais explícitos do texto, então saudações, perguntas sobre o assistente
+e mensagens ambíguas ainda recebem resposta. Sem evidência, essas respostas usam a
+mensagem atual e o prompt de segurança, sem reaproveitar trechos do histórico ou anexos.
+
+O 503 de falta de material ocorre antes de gerar ou gravar a troca. Falhas de geração
+não salvam uma resposta incompleta.
 
 ## Como acompanhar a qualidade durante os testes
 
