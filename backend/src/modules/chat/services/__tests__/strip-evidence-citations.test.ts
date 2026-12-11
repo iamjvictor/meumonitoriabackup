@@ -51,3 +51,12 @@ test('negrito/itálico em volta da menção: remove menção e marcadores vazios
 test('falso positivo: "evidência" minúscula + número é texto comum e não é removida', () => {
   for (const t of ['A evidência 3 do processo penal é relevante.', 'A evidência é clara.', 'Há evidência 2 vezes maior.']) assert.equal(strip(t), t);
 });
+test('regressão: marcadores de outras partes do texto são preservados', () => {
+  assert.equal(strip('O valor é **R$ 30,00** e a **Pizza Pilar** custa mais (Evidência 1).'), 'O valor é **R$ 30,00** e a **Pizza Pilar** custa mais.');
+  assert.equal(strip('Use __init__ e **negrito**. Fonte: Evidência 2'), 'Use __init__ e **negrito**.');
+});
+test('menores: capítulo em negrito e menção em crase', () => {
+  assert.equal(strip('A área vale 24 m² na **Evidência 1**, no **Capítulo 2**.'), 'A área vale 24 m².');
+  assert.equal(strip('A área vale 24 m² (`Evidência 3`).'), 'A área vale 24 m².');
+  assert.equal(strip('Veja `Evidência 3` o valor.'), 'Veja o valor.');
+});
