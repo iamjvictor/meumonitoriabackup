@@ -163,6 +163,21 @@ export class PaymentAccountController {
       if (error instanceof PaymentAccountCreationInProgressError) throw new AppError({ code: 'PAYMENT_ACCOUNT_CREATION_IN_PROGRESS', statusCode: 409, publicMessage: 'Estamos confirmando a solicitação ao Asaas. Atualize o painel em instantes antes de tentar novamente.' });
       if (error instanceof PaymentAccountReconciliationRequiredError) throw new AppError({ code: 'PAYMENT_ACCOUNT_RECONCILIATION_REQUIRED', statusCode: 503, publicMessage: 'A solicitação está em confirmação com o Asaas. Não envie outra solicitação; nossa equipe vai revisar o vínculo.' });
       if (error instanceof Error && error.message === 'TEACHER_PROFILE_NOT_FOUND') throw new AppError({ code: 'TEACHER_PROFILE_NOT_FOUND', statusCode: 404, publicMessage: 'Conclua o perfil de professor antes de configurar o recebimento.' });
+      if (error instanceof AsaasApiError && error.status === 403) {
+        // 403 na criacao de subconta = limite do teste controlado/homologacao no Asaas; nao e indisponibilidade.
+        console.warn('Criacao de subconta nao permitida pelo Asaas', {
+          event: 'payments.account_creation_not_allowed',
+          requestId: request.id,
+          userId: request.user.id,
+          providerStatus: error.status,
+          providerCode: error.responseBody?.code,
+        });
+        throw new AppError({
+          code: 'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED',
+          statusCode: 409,
+          publicMessage: 'Não foi possível criar sua conta de recebimento agora. Nossa equipe foi avisada.',
+        });
+      }
       if (error instanceof AsaasApiError && error.status === 400) {
         const providerCode = error.responseBody?.code;
         const publicMessage = providerCode === 'invalid_object'

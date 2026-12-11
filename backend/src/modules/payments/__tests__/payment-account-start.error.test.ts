@@ -53,3 +53,20 @@ test('concorrência e reconciliação ficam explícitas para o cliente sem suger
     );
   }
 });
+
+test('403 do Asaas na criação de subconta (limite do teste controlado) vira erro claro, não indisponibilidade', async () => {
+  const controller = new PaymentAccountController(
+    {} as never,
+    { execute: async () => { throw new AsaasApiError(403, 'Asaas request failed (403)', { code: 'forbidden', descriptions: ['limite do teste controlado atingido'] }); } } as never,
+  );
+  await assert.rejects(
+    () => controller.start({ id: 'req-4', user: { id: 'teacher-1', role: 'teacher' }, body: {
+      name: 'Professor Teste', email: 'prof@example.invalid', cpfCnpj: '11144477735', birthDate: '1990-01-01', mobilePhone: '11999999999', incomeValue: 5000,
+      postalCode: '01310100', address: 'Rua Teste', addressNumber: '100', province: 'Centro',
+    } } as never, {} as never),
+    (error: any) => error.code === 'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED'
+      && error.statusCode === 409
+      && error.publicMessage === 'Não foi possível criar sua conta de recebimento agora. Nossa equipe foi avisada.'
+      && !/limite|homolog|asaas/i.test(error.publicMessage),
+  );
+});
