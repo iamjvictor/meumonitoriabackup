@@ -94,7 +94,7 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal((await checkout(sandbox, 'MONTHLY')).json().data.orderId, sandboxCheckout.json().data.orderId);
 
   await prisma.paymentAccount.create({
-    data: { teacherId: teacher.id, environment: 'SANDBOX', walletId: `sandbox-${id}`, status: 'APPROVED', generalStatus: 'APPROVED' },
+    data: { teacherId: teacher.id, environment: 'SANDBOX', walletId: `sandbox-${id}`, status: 'APPROVED', generalStatus: 'APPROVED', webhookSyncNextAttemptAt: null },
   });
   const noProductionAccount = await checkout(production, 'MONTHLY');
   assert.equal(noProductionAccount.statusCode, 409);
@@ -102,7 +102,7 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
 
   const walletId = `production-${id}`;
   const productionAccount = await prisma.paymentAccount.create({
-    data: { teacherId: teacher.id, environment: 'PRODUCTION', walletId, status: 'APPROVED', generalStatus: 'APPROVED' },
+    data: { teacherId: teacher.id, environment: 'PRODUCTION', walletId, status: 'APPROVED', generalStatus: 'APPROVED', webhookSyncNextAttemptAt: null },
   });
 
   // A mesma chave nos dois ambientes deve criar pedidos independentes.
