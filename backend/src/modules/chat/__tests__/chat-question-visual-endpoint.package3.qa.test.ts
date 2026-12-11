@@ -141,7 +141,8 @@ test('chat route authorizes approved question, sends exact private image bytes, 
       assert.equal(gatewayCalls, 1, 'a pergunta fora do escopo não pode alcançar o gateway');
 
       OpenRouterClient.prototype.createEmbeddings = async () => [];
-      Object.assign(prisma, { $queryRaw: async () => [] });
+      let monitorHasChunks = true; // presença de material usa o mesmo critério da busca ($queryRaw)
+      Object.assign(prisma, { $queryRaw: async (strings: TemplateStringsArray) => (strings.join('').includes('AS found') && monitorHasChunks ? [{ found: 1 }] : []) });
       const send = (message: string) => app.inject({
         method: 'POST', url: `/student/monitors/${monitorId}/chat/subjects/${subjectId}/messages`,
         headers: { authorization: 'Bearer qa-valid-token' },
@@ -153,7 +154,7 @@ test('chat route authorizes approved question, sends exact private image bytes, 
       assert.equal(gatewayCalls, 1);
       assert.equal(historyWrites, 2);
 
-      Object.assign(prisma, { documentChunk: { count: async () => 0 } });
+      monitorHasChunks = false;
       const emptyMonitor = await send('Quanto é 9-4?');
       assert.equal(emptyMonitor.statusCode, 409, emptyMonitor.body);
       assert.equal(emptyMonitor.json().error, 'CHAT_MATERIAL_EMPTY');

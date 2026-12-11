@@ -30,11 +30,28 @@ export type SendChatMessageInput = ChatScope & {
 };
 
 // Distingue "monitor sem nenhum material" de "falha ao consultar o material".
-export type ChatMaterialPresencePort = { monitorHasMaterial(monitorId: string): Promise<boolean> };
+export type ChatMaterialPresencePort = { monitorHasMaterial(monitorId: string, subjectId: string): Promise<boolean> };
 const alwaysHasMaterial: ChatMaterialPresencePort = { monitorHasMaterial: async () => true };
 
+// Espelha o criterio da busca (knowledge-retrieval.repository.ts): chunk READY com embedding, da geracao ativa,
+// no monitor+disciplina. Ignora o status do documento (um FAILED/NEEDS_OCR com chunk READY e buscavel).
 export function createPrismaMaterialPresence(): ChatMaterialPresencePort {
-  return { monitorHasMaterial: async (monitorId) => (await prisma.documentChunk.count({ where: { monitorId }, take: 1 })) > 0 };
+  return {
+    monitorHasMaterial: async (monitorId, subjectId) => {
+      const rows = await prisma.$queryRaw<Array<{ found: number }>>`
+        SELECT 1 AS found
+        FROM document_chunks dc
+        JOIN monitor_documents d ON d.id = dc.document_id
+        WHERE dc.monitor_id = ${monitorId}::uuid
+          AND dc.subject_id = ${subjectId}::uuid
+          AND dc.status = 'READY'::"ChunkStatus"
+          AND dc.embedding IS NOT NULL
+          AND ((d.active_generation_id IS NULL AND dc.generation_id IS NULL) OR dc.generation_id = d.active_generation_id)
+          AND (d.active_generation_id IS NULL OR dc.embedding_model = ${env.OPENROUTER_EMBEDDING_MODEL})
+        LIMIT 1`;
+      return rows.length > 0;
+    },
+  };
 }
 
 export type SendChatMessageResult = {
@@ -159,7 +176,7 @@ export class ChatService {
       if (materialRequired) {
         let hasMaterial = true;
         try {
-          hasMaterial = await this.materialPresence.monitorHasMaterial(input.monitorId);
+          hasMaterial = await this.materialPresence.monitorHasMaterial(input.monitorId, input.subjectId);
         } catch (error) {
           console.warn('[chat.service.ts] [Chat] Falha ao verificar se o monitor tem material', {
             event: 'chat.material_presence_check_failed', requestId: input.requestId ?? null,
