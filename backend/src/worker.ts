@@ -77,7 +77,7 @@ const processPaymentWebhookWithAccounts = createPaymentWebhookProcessor(redisCon
 const handlePaymentWebhookTask = createPaymentWebhookTaskHandler(processPaymentWebhookWithAccounts);
 const paymentAccountWebhookSyncRecovery = createPaymentAccountModule().syncAccountWebhook;
 const recoverPaymentAccountWebhooks = () => {
-  void paymentAccountRepository.markStaleSubaccountCreations().catch((error) => {
+  void paymentAccountRepository.markStaleSubaccountCreations(undefined, undefined, env.ASAAS_ENV.toUpperCase()).catch((error) => {
     console.error('Falha ao verificar criações de subconta incompletas', {
       event: 'payments.asaas_subaccount_creation_recovery_failed',
       errorType: error instanceof Error ? error.name : 'UnknownError',

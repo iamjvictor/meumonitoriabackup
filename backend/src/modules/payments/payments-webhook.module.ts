@@ -6,7 +6,7 @@ import { enqueuePaymentWebhook } from './jobs/payment-webhook.queue.js';
 
 export function createPaymentsWebhookModule() {
   const inbox = new PrismaPaymentWebhookRepository(env.ASAAS_ENV.toUpperCase());
-  const ingress = new AsaasWebhookIngress({ accessToken: env.ASAAS_WEBHOOK_AUTH_TOKEN ?? '', inbox, enqueue: enqueuePaymentWebhook });
+  const ingress = new AsaasWebhookIngress({ accessToken: env.ASAAS_WEBHOOK_AUTH_TOKEN ?? '', environment: env.ASAAS_ENV.toUpperCase(), inbox, enqueue: enqueuePaymentWebhook });
   const controller = new AsaasWebhookController(ingress);
   return { inbox, ingress, controller };
 }
