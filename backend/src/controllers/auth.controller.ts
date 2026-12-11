@@ -66,7 +66,11 @@ export class AuthController {
         sessionCreated: Boolean(signup.session),
         durationMs: Date.now() - startedAt,
       });
-      return reply.code(201).send({ data: publicSignup });
+      // Professor: o onboarding continua em POST /auth/register/teacher logo apos o signup. Como no login,
+      // devolve o token no corpo para o front usar como Bearer quando o navegador bloquear cookies
+      // cross-site (front e API em dominios diferentes) e evitar 401 nessa etapa. Aluno segue sem token no corpo.
+      const exposeToken = signup.role === 'teacher' && signup.session;
+      return reply.code(201).send({ data: exposeToken ? { ...publicSignup, accessToken: signup.session!.accessToken } : publicSignup });
     } catch (error) {
       if (error instanceof AuthRepositoryError) {
         const normalizedProviderMessage = error.message.toLowerCase().replace(/[_-]+/g, ' ');

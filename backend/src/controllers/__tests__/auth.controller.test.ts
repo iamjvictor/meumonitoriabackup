@@ -123,3 +123,27 @@ test('mantém falhas desconhecidas do provedor como indisponibilidade geral', as
     (error: unknown) => error instanceof AppError && error.code === 'SIGNUP_UNAVAILABLE' && error.statusCode === 409,
   );
 });
+
+test('o cadastro de professor devolve o accessToken no corpo (como o login) para o onboarding em register/teacher', async () => {
+  const service = {
+    async signup() {
+      return {
+        userId: '5b0b7f66-1f0e-4a39-9d2a-4f6f9a7d0c11', email: 'prof@example.invalid', role: 'teacher' as const, emailConfirmationRequired: false,
+        session: { accessToken: 'access-token-prof', refreshToken: 'refresh-token-prof', expiresIn: 3600 },
+      };
+    },
+  } as unknown as AuthService;
+  const controller = new AuthController(service);
+  let responseBody: any;
+  const reply = {
+    setCookie() { return this; }, code() { return this; },
+    send(body: unknown) { responseBody = body; return this; },
+  } as unknown as FastifyReply;
+  await controller.signup({
+    id: 'request-2', method: 'POST', url: '/api/v1/auth/signup', headers: { 'content-type': 'application/json' },
+    body: { email: 'prof@example.invalid', password: 'Senha-teste-123', name: 'Professor de teste', role: 'teacher', cpf: '11144477735', whatsapp: '11987654321' },
+  } as unknown as FastifyRequest, reply);
+  assert.equal(responseBody.data.accessToken, 'access-token-prof');
+  assert.equal('refreshToken' in responseBody.data, false);
+  assert.equal('session' in responseBody.data, false);
+});
