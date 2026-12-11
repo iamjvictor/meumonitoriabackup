@@ -33,8 +33,16 @@ export type SendChatMessageInput = ChatScope & {
 export type ChatMaterialPresencePort = { monitorHasMaterial(monitorId: string): Promise<boolean> };
 const alwaysHasMaterial: ChatMaterialPresencePort = { monitorHasMaterial: async () => true };
 
+// Espelha o que a busca considera material: chunk READY de documento concluido (READY ou PARTIAL_SUCCESS).
+// Documentos FAILED/QUEUED/PROCESSING/NEEDS_OCR e chunks ainda sem embedding pronto nao contam.
+export const MATERIAL_PRESENCE_WHERE = (monitorId: string) => ({
+  monitorId,
+  status: 'READY' as const,
+  document: { status: { in: ['READY' as const, 'PARTIAL_SUCCESS' as const] } },
+});
+
 export function createPrismaMaterialPresence(): ChatMaterialPresencePort {
-  return { monitorHasMaterial: async (monitorId) => (await prisma.documentChunk.count({ where: { monitorId }, take: 1 })) > 0 };
+  return { monitorHasMaterial: async (monitorId) => (await prisma.documentChunk.count({ where: MATERIAL_PRESENCE_WHERE(monitorId), take: 1 })) > 0 };
 }
 
 export type SendChatMessageResult = {

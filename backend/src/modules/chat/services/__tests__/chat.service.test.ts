@@ -164,6 +164,21 @@ test('monitor sem nenhum material: CHAT_MATERIAL_EMPTY; falha na checagem: CHAT_
   await assert.rejects(build({ monitorHasMaterial: async () => { throw new Error('db down'); } }).sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
 });
 
+test('presença de material só conta chunks READY de documentos READY/PARTIAL_SUCCESS', async () => {
+  const { MATERIAL_PRESENCE_WHERE, createPrismaMaterialPresence } = await import('../chat.service.js');
+  const { prisma } = await import('../../../../lib/prisma.js');
+  assert.deepEqual(MATERIAL_PRESENCE_WHERE('m1'), { monitorId: 'm1', status: 'READY', document: { status: { in: ['READY', 'PARTIAL_SUCCESS'] } } });
+  let received: any;
+  const original = (prisma as any).documentChunk;
+  (prisma as any).documentChunk = { count: async (args: any) => { received = args; return 0; } };
+  try {
+    assert.equal(await createPrismaMaterialPresence().monitorHasMaterial('m1'), false);
+    assert.deepEqual(received.where.document.status.in, ['READY', 'PARTIAL_SUCCESS']);
+    assert.equal(received.where.status, 'READY');
+    assert.equal(received.take, 1);
+  } finally { (prisma as any).documentChunk = original; }
+});
+
 test('sem material, conversa social não reutiliza trecho ou anexo de uma resposta anterior', async () => {
   const history = new InMemoryChatHistory();
   history.messages.push(
