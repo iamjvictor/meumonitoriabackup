@@ -4,6 +4,7 @@ import { prisma } from '../../../../lib/prisma.js';
 import { legacyStudentSubscriptionEnvironmentFilter } from '../../../access/infrastructure/legacy-access-environment.js';
 import type { HostedCheckoutResult } from '../../domain/ports/payment-provider.port.js';
 import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
+import { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 import { resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
 import { env } from '../../../../config/env.js';
@@ -129,6 +130,21 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
         })
         : input.monitor.teacher.currentPaymentAccount;
       const payout = resolveCheckoutPayout({ ...input.monitor.teacher, currentPaymentAccount: account }, this.environment);
+      const scope = { studentId: input.studentId, operation: this.operation, key: input.idempotencyKey };
+      // Reserve the key before writing the order or contacting the provider.
+      const reservation = await tx.paymentIdempotencyKey.createMany({
+        data: { ...scope, requestFingerprint: input.requestFingerprint, resourceId: orderId, state: 'IN_PROGRESS' },
+        skipDuplicates: true,
+      });
+      if (!reservation.count) {
+        const existing = await tx.paymentIdempotencyKey.findUniqueOrThrow({
+          where: { studentId_operation_key: scope },
+          select: { requestFingerprint: true },
+        });
+        if (existing.requestFingerprint !== input.requestFingerprint) throw new CheckoutIdempotencyKeyReusedError();
+        throw new CheckoutPendingError();
+      }
+
       const order = await tx.paymentOrder.create({
         data: {
           id: orderId,
@@ -176,7 +192,6 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
         },
         select: { id: true, status: true, grossCents: true, subscription: { select: { id: true } } },
       });
-      await tx.paymentIdempotencyKey.create({ data: { studentId: input.studentId, operation: this.operation, key: input.idempotencyKey, requestFingerprint: input.requestFingerprint, resourceId: order.id, state: 'IN_PROGRESS' } });
       return { order, payout };
     });
     return { order: { id: created.id, subscriptionId: created.subscription!.id, status: created.status, amountCents: created.grossCents }, checkout: null, payout };

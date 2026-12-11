@@ -30,7 +30,11 @@ if (readString(payment.subscription) !== subscriptionId) throw new Error(`O paga
 if (readString(payment.checkoutSession) !== checkoutSession) throw new Error(`O pagamento ${paymentId} não pertence ao checkout ${checkoutSession}.`);
 
 const localOrder = await prisma.paymentOrder.findFirst({
-  where: { environment: 'PRODUCTION', checkouts: { some: { providerCheckoutId: checkoutSession } } },
+  where: {
+    environment: 'PRODUCTION',
+    checkouts: { some: { environment: 'PRODUCTION', providerCheckoutId: checkoutSession } },
+    subscription: { environment: 'PRODUCTION' },
+  },
   select: { id: true, status: true, studentId: true, subscription: { select: { id: true, status: true, providerSubscriptionId: true } } },
 });
 if (!localOrder) throw new Error(`Nenhum pedido local foi encontrado para checkoutSession=${checkoutSession}.`);

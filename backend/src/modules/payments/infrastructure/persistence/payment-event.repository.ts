@@ -103,7 +103,7 @@ export class PaymentEventRepository {
     if (!nextStatus) return { updatedRows: 0 };
 
     const checkout = await prisma.paymentCheckout.findFirst({
-      where: { environment: input.environment, providerCheckoutId },
+      where: { environment: input.environment, providerCheckoutId, order: { environment: input.environment } },
       select: { id: true, status: true, order: { select: { id: true, billingInterval: true } } },
     });
     if (!checkout) return this.applySponsoredCheckoutEvent(input, providerCheckoutId, nextStatus);
@@ -113,7 +113,7 @@ export class PaymentEventRepository {
     if (['PAID', 'CANCELED', 'EXPIRED'].includes(checkout.status) && nextStatus === 'ACTIVE') return { updatedRows: 1 };
     if (checkout.status === 'PAID' && nextStatus !== 'PAID') return { updatedRows: 1 };
     const updated = await prisma.paymentCheckout.updateMany({
-      where: { id: checkout.id },
+      where: { id: checkout.id, environment: input.environment },
       data: { status: nextStatus },
     });
     if (input.eventType === 'CHECKOUT_PAID' && checkout.order.billingInterval === 'ANNUAL') {
@@ -264,10 +264,10 @@ export class PaymentEventRepository {
       return { updatedRows: applied.updatedRows, studentId: applied.studentId, state: 'PAYMENT_STATE_APPLIED', accessGranted: false };
     }
     const order = await prisma.paymentOrder.findFirst({
-      where: { environment: input.environment, OR: [
+      where: { environment: input.environment, subscription: { environment: input.environment }, OR: [
         ...(externalReference ? [{ externalReference }] : []),
         ...(paymentSubscriptionId ? [{ subscription: { is: { environment: input.environment, providerSubscriptionId: paymentSubscriptionId } } }] : []),
-        ...(providerCheckoutId ? [{ checkouts: { some: { providerCheckoutId } } }] : []),
+        ...(providerCheckoutId ? [{ checkouts: { some: { environment: input.environment, providerCheckoutId } } }] : []),
       ] },
       select: { id: true, items: { take: 1, select: { id: true, priceCentsSnapshot: true } }, subscription: { select: { id: true, status: true } } },
     });
@@ -404,7 +404,7 @@ export class PaymentEventRepository {
         where: { environment: input.environment, externalReference },
         select: { subscription: { select: { id: true } } },
       });
-      if (order?.subscription) subscription = await prisma.paymentSubscription.findUnique({ where: { id: order.subscription.id }, include: { items: true } });
+      if (order?.subscription) subscription = await prisma.paymentSubscription.findUnique({ where: { id: order.subscription.id, environment: input.environment }, include: { items: true } });
     }
     if (!subscription) return { updatedRows: 0 };
 
@@ -521,13 +521,13 @@ export class PaymentEventRepository {
       if (!order) return false;
       await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment-order:${order.orderId}`}, 0)) IS NULL`;
       const subscription = await transaction.paymentSubscription.findUnique({
-        where: { id: candidate.subscriptionId }, include: { items: { take: 1 } },
+        where: { id: candidate.subscriptionId, environment }, include: { items: { take: 1 } },
       });
       const item = subscription?.items[0];
       if (!subscription || !item) return false;
-      const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId } }) : null;
-      const event = await transaction.paymentWebhookEvent.findUniqueOrThrow({ where: { id: candidate.eventId } });
-      if (event.environment !== environment || (candidate.chargeId && charge?.subscriptionId !== subscription.id)) return false;
+      const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId, environment } }) : null;
+      const event = await transaction.paymentWebhookEvent.findUnique({ where: { id: candidate.eventId, environment } });
+      if (!event || (candidate.chargeId && charge?.subscriptionId !== subscription.id)) return false;
       const paymentPayload = asRecord(asRecord(event.payload).payment);
       if (event.eventType === 'PAYMENT_CONFIRMED' || event.eventType === 'PAYMENT_RECEIVED') {
         if (event.state !== 'PAYMENT_ACCESS_APPLIED' || !charge?.servicePeriodEnd) return false;
@@ -827,10 +827,11 @@ export class PaymentEventRepository {
     const order = await prisma.paymentOrder.findFirst({
       where: {
         environment: input.environment,
+        subscription: { environment: input.environment },
         OR: [
           ...(externalReference ? [{ externalReference }] : []),
           ...(paymentSubscriptionId ? [{ subscription: { is: { environment: input.environment, providerSubscriptionId: paymentSubscriptionId } } }] : []),
-          ...(providerCheckoutId ? [{ checkouts: { some: { providerCheckoutId } } }] : []),
+          ...(providerCheckoutId ? [{ checkouts: { some: { environment: input.environment, providerCheckoutId } } }] : []),
         ],
       },
       select: {

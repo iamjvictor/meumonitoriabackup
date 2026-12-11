@@ -57,7 +57,8 @@ export function createPurchaseEmailReconciler(settings: Settings, payments: Pick
         JOIN payment_subscriptions s ON s.environment = ${settings.environment} AND (
           s.id = c.subscription_id OR (e.event_type IN ('SUBSCRIPTION_DELETED', 'SUBSCRIPTION_INACTIVATED') AND (
             s.provider_subscription_id = e.subscription_id
-            OR EXISTS (SELECT 1 FROM payment_orders o WHERE o.id = s.order_id AND o.external_reference = e.external_reference
+            OR EXISTS (SELECT 1 FROM payment_orders o WHERE o.id = s.order_id
+              AND o.environment = ${settings.environment} AND o.external_reference = e.external_reference
               AND (e.subscription_id IS NULL OR NOT EXISTS (
                 SELECT 1 FROM payment_subscriptions linked WHERE linked.environment = ${settings.environment}
                   AND linked.provider_subscription_id = e.subscription_id
