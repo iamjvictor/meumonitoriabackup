@@ -23,3 +23,21 @@ test('parênteses normais passam idênticos', () => {
 test('texto sem o padrão passa inalterado', () => {
   for (const t of ['Olá!\n\n\n\nLinha  com espaços ', 'A fonte de energia é o Sol.', 'Evidência científica é importante.', 'Fonte: livro didático']) assert.equal(strip(t), t);
 });
+
+test('remove menções soltas no corpo sem quebrar a frase', () => {
+  assert.equal(strip('A Pizza Pilar tem 8 fatias (Evidência 1, Capítulo 2).'), 'A Pizza Pilar tem 8 fatias.');
+  assert.equal(strip('A soma é 5/8, conforme a Evidência 1.'), 'A soma é 5/8.');
+  assert.equal(strip('A soma é 5/8 conforme a Evidência 1, Capítulo 1.'), 'A soma é 5/8.');
+  assert.equal(strip('Isso aparece na Evidência 2 e vale 30 reais.'), 'Isso aparece e vale 30 reais.');
+  assert.equal(strip('Segundo a Evidência 3, o desconto é de 25%.'), 'O desconto é de 25%.');
+  assert.equal(strip('O resultado é 24 m² (Evidências 1 e 2, Capítulo 3). Fim.'), 'O resultado é 24 m². Fim.');
+});
+test('textos normais com as mesmas palavras passam inalterados', () => {
+  for (const t of [
+    'No Capítulo 2 vemos porcentagem.', 'A evidência científica é importante.', 'Veja o Item 3 da lista (Capítulo 2).',
+    'Na seção 2 há exemplos (página 10).', 'Essa evidência de 2 estudos é fraca.',
+  ]) assert.equal(strip(t), t);
+});
+test('menção no começo de frase no meio do texto mantém maiúscula', () => {
+  assert.equal(strip('Veja o cálculo. Conforme a Evidência 2, a área é 24 m².'), 'Veja o cálculo. A área é 24 m².');
+});
