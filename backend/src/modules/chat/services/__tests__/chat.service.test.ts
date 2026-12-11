@@ -149,34 +149,36 @@ test('sem material, bloqueia perguntas de estudo antes de gerar ou salvar', asyn
 });
 
 test('monitor sem nenhum material: CHAT_MATERIAL_EMPTY; falha na checagem: CHAT_MATERIAL_UNAVAILABLE; com material mas sem trecho: CHAT_MATERIAL_UNAVAILABLE', async () => {
-  const build = (presence: { monitorHasMaterial(id: string): Promise<boolean> }) => new ChatService(
+  const build = (presence: { monitorHasMaterial(id: string, subjectId: string): Promise<boolean> }) => new ChatService(
     new InMemoryChatHistory(), new FixedGeneration(), new ChatRagService(unavailableKnowledge),
     undefined, undefined, undefined, presence,
   );
   const message = 'Explique a porcentagem da apostila.';
   const checked: string[] = [];
   await assert.rejects(
-    build({ monitorHasMaterial: async (id) => { checked.push(id); return false; } }).sendMessage({ ...scopeWithoutMaterial, message }),
+    build({ monitorHasMaterial: async (id, subj) => { checked.push(`${id}|${subj}`); return false; } }).sendMessage({ ...scopeWithoutMaterial, message }),
     /CHAT_MATERIAL_EMPTY/,
   );
-  assert.deepEqual(checked, [scopeWithoutMaterial.monitorId]);
+  assert.deepEqual(checked, [`${scopeWithoutMaterial.monitorId}|${scopeWithoutMaterial.subjectId}`]);
   await assert.rejects(build({ monitorHasMaterial: async () => true }).sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
   await assert.rejects(build({ monitorHasMaterial: async () => { throw new Error('db down'); } }).sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
 });
 
-test('presença de material só conta chunks READY de documentos READY/PARTIAL_SUCCESS', async () => {
-  const { MATERIAL_PRESENCE_WHERE, createPrismaMaterialPresence } = await import('../chat.service.js');
+test('presença de material espelha a busca: monitor+disciplina, chunk READY com embedding, geração ativa; ignora status do documento', async () => {
+  const { createPrismaMaterialPresence } = await import('../chat.service.js');
   const { prisma } = await import('../../../../lib/prisma.js');
-  assert.deepEqual(MATERIAL_PRESENCE_WHERE('m1'), { monitorId: 'm1', status: 'READY', document: { status: { in: ['READY', 'PARTIAL_SUCCESS'] } } });
-  let received: any;
-  const original = (prisma as any).documentChunk;
-  (prisma as any).documentChunk = { count: async (args: any) => { received = args; return 0; } };
+  let sql = ''; let values: unknown[] = []; let rows: unknown[] = [];
+  const original = (prisma as any).$queryRaw;
+  (prisma as any).$queryRaw = async (strings: TemplateStringsArray, ...v: unknown[]) => { sql = strings.join('?'); values = v; return rows; };
   try {
-    assert.equal(await createPrismaMaterialPresence().monitorHasMaterial('m1'), false);
-    assert.deepEqual(received.where.document.status.in, ['READY', 'PARTIAL_SUCCESS']);
-    assert.equal(received.where.status, 'READY');
-    assert.equal(received.take, 1);
-  } finally { (prisma as any).documentChunk = original; }
+    const presence = createPrismaMaterialPresence();
+    assert.equal(await presence.monitorHasMaterial('m1', 's1'), false);
+    assert.equal(values[0], 'm1'); assert.equal(values[1], 's1');
+    for (const c of ["dc.monitor_id", "dc.subject_id", "dc.status = 'READY'", "dc.embedding IS NOT NULL", "active_generation_id", "embedding_model"]) assert.ok(sql.includes(c), c);
+    assert.ok(!/d\.status/.test(sql), 'não filtra por status do documento (FAILED/NEEDS_OCR com chunk READY é buscável)');
+    rows = [{ found: 1 }]; // documento FAILED/NEEDS_OCR com chunk READY e buscavel
+    assert.equal(await presence.monitorHasMaterial('m1', 's1'), true);
+  } finally { (prisma as any).$queryRaw = original; }
 });
 
 test('sem material, conversa social não reutiliza trecho ou anexo de uma resposta anterior', async () => {

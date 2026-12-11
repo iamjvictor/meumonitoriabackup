@@ -41,3 +41,13 @@ test('textos normais com as mesmas palavras passam inalterados', () => {
 test('menção no começo de frase no meio do texto mantém maiúscula', () => {
   assert.equal(strip('Veja o cálculo. Conforme a Evidência 2, a área é 24 m².'), 'Veja o cálculo. A área é 24 m².');
 });
+test('negrito/itálico em volta da menção: remove menção e marcadores vazios', () => {
+  assert.equal(strip('A área vale 24 m² na **Evidência 1**, no Capítulo 1.'), 'A área vale 24 m².');
+  assert.equal(strip('Veja na *Evidência 1* o valor.'), 'Veja o valor.');
+  assert.equal(strip('Veja na _Evidência 2_ o valor.'), 'Veja o valor.');
+  assert.equal(strip('Conforme **Evidência 1**, o total é 5.'), 'O total é 5.');
+  assert.ok(!strip('Texto **Evidência 1** fim.').includes('*'));
+});
+test('falso positivo: "evidência" minúscula + número é texto comum e não é removida', () => {
+  for (const t of ['A evidência 3 do processo penal é relevante.', 'A evidência é clara.', 'Há evidência 2 vezes maior.']) assert.equal(strip(t), t);
+});
