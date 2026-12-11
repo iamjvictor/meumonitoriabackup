@@ -125,14 +125,15 @@ export class PaymentAccountRepository {
       data: { status, providerAccountId: options.providerAccountId, failureCode: options.failureCode?.slice(0, 80) ?? null },
     });
   }
-  async markStaleSubaccountCreations(olderThanMs = 5 * 60_000, limit = 100) {
+  async markStaleSubaccountCreations(olderThanMs = 5 * 60_000, limit = 100, environment?: string) {
+    const scope = environment ? { environment } : {};
     const cutoff = new Date(Date.now() - olderThanMs);
     const candidates = await this.database.paymentAccountCreationOperation.findMany({
-      where: { status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
+      where: { ...scope, status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
       orderBy: { updatedAt: 'asc' }, take: limit, select: { id: true },
     });
     const result = await this.database.paymentAccountCreationOperation.updateMany({
-      where: { id: { in: candidates.map(({ id }) => id) }, status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
+      where: { id: { in: candidates.map(({ id }) => id) }, ...scope, status: { in: ['STARTED', 'REMOTE_CREATED'] }, updatedAt: { lt: cutoff } },
       data: { status: 'RECONCILIATION_REQUIRED', failureCode: 'CREATION_OPERATION_STALE' },
     });
     if (result.count > 0) console.error('Criações de subconta sem conclusão exigem reconciliação', { event: 'payments.asaas_subaccount_creation_stale', count: result.count });
@@ -149,14 +150,15 @@ export class PaymentAccountRepository {
       },
     });
   }
-  async setProviderWebhookId(accountId: string, webhookId: string) {
-    await this.database.paymentAccount.update({ where: { id: accountId }, data: { providerWebhookId: webhookId, webhookSyncState: 'ACTIVE', webhookSyncNextAttemptAt: null, webhookSyncLeaseUntil: null, webhookSyncErrorCode: null } });
+  async setProviderWebhookId(accountId: string, webhookId: string, environment?: string) {
+    await this.database.paymentAccount.updateMany({ where: { id: accountId, ...(environment ? { environment } : {}) }, data: { providerWebhookId: webhookId, webhookSyncState: 'ACTIVE', webhookSyncNextAttemptAt: null, webhookSyncLeaseUntil: null, webhookSyncErrorCode: null } });
   }
-  async claimProviderWebhookSync(accountId: string) {
+  async claimProviderWebhookSync(accountId: string, environment?: string) {
     const now = new Date();
     const result = await this.database.paymentAccount.updateMany({
       where: {
         id: accountId,
+        ...(environment ? { environment } : {}),
         webhookSyncAttempts: { lt: 10 },
         OR: [
           { webhookSyncState: 'PENDING', webhookSyncNextAttemptAt: { lte: now } },
@@ -167,14 +169,14 @@ export class PaymentAccountRepository {
     });
     return result.count === 1;
   }
-  async recordProviderWebhookSyncFailure(accountId: string, errorCode: string) {
-    const current = await this.database.paymentAccount.findUnique({ where: { id: accountId }, select: { webhookSyncAttempts: true } });
+  async recordProviderWebhookSyncFailure(accountId: string, errorCode: string, environment?: string) {
+    const current = await this.database.paymentAccount.findFirst({ where: { id: accountId, ...(environment ? { environment } : {}) }, select: { webhookSyncAttempts: true } });
     if (!current) return;
     const attempts = current.webhookSyncAttempts + 1;
     const terminal = attempts >= 10;
     const delayMs = Math.min(60 * 60_000, 60_000 * 2 ** Math.min(attempts - 1, 6));
-    await this.database.paymentAccount.update({
-      where: { id: accountId },
+    await this.database.paymentAccount.updateMany({
+      where: { id: accountId, ...(environment ? { environment } : {}) },
       data: {
         webhookSyncAttempts: attempts,
         webhookSyncState: terminal ? 'FAILED' : 'PENDING',
@@ -344,12 +346,12 @@ export class PaymentAccountRepository {
     });
   }
 
-  async applyAccountStatusEvent(providerAccountId: string, eventType: string, occurredAt = new Date(), accountStatus?: unknown) {
+  async applyAccountStatusEvent(providerAccountId: string, eventType: string, occurredAt = new Date(), accountStatus?: unknown, environment?: string) {
     const normalized = eventType.toUpperCase();
     const mirror = mapAsaasAccountStatusSnapshot(normalized, accountStatus);
     console.log('Atualizando status da conta Asaas', { event: 'payments.account_status_update_started', tableName: 'payment_accounts', providerAccountId, eventType: normalized, derivedStatus: mirror?.status ?? null });
     if (!mirror) return null;
-    const existing = await this.database.paymentAccount.findUnique({ where: { providerAccountId }, select: { id: true } });
+    const existing = await this.database.paymentAccount.findFirst({ where: { providerAccountId, ...(environment ? { environment } : {}) }, select: { id: true } });
     if (!existing) {
       console.log('Conta de recebimento ainda não encontrada para evento Asaas', { event: 'payments.account_status_update_not_correlated', providerAccountId, eventType: normalized });
       return { count: 0, updatedDimensions: 0 };

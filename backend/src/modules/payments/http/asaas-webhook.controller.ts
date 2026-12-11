@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from '../../../core/errors/app-error.js';
-import type { AsaasWebhookIngress } from '../application/commands/accept-webhook.use-case.js';
+import { WebhookEnvironmentMismatchError, type AsaasWebhookIngress } from '../application/commands/accept-webhook.use-case.js';
 
 export class AsaasWebhookController {
   constructor(private readonly ingress: AsaasWebhookIngress) {}
@@ -24,6 +24,9 @@ export class AsaasWebhookController {
       return reply.code(200).send(result);
     } catch (error) {
       console.warn('Webhook Asaas rejeitado pelo endpoint', { event: 'payments.webhook_http_rejected', requestId: request.id, errorType: error instanceof Error ? error.name : 'UnknownError' });
+      if (error instanceof WebhookEnvironmentMismatchError) {
+        throw new AppError({ code: 'WEBHOOK_ENVIRONMENT_MISMATCH', statusCode: 403, publicMessage: 'Webhook não autorizado para este ambiente.' });
+      }
       if (error instanceof Error && error.message === 'Invalid Asaas webhook token') {
         throw new AppError({ code: 'INVALID_WEBHOOK_TOKEN', statusCode: 401, publicMessage: 'Webhook não autorizado.' });
       }

@@ -14,9 +14,9 @@ export type PaymentAccountWebhookSyncRepository = {
     providerWebhookId: string | null;
     credential: StoredCredential | null;
   } | null>;
-  setProviderWebhookId(accountId: string, webhookId: string): Promise<void>;
-  claimProviderWebhookSync(accountId: string): Promise<boolean>;
-  recordProviderWebhookSyncFailure(accountId: string, errorCode: string): Promise<void>;
+  setProviderWebhookId(accountId: string, webhookId: string, environment?: string): Promise<void>;
+  claimProviderWebhookSync(accountId: string, environment?: string): Promise<boolean>;
+  recordProviderWebhookSyncFailure(accountId: string, errorCode: string, environment?: string): Promise<void>;
   findPendingWebhookSync(environment: string, limit?: number): Promise<Array<{
     id: string;
     environment: string;
@@ -41,18 +41,18 @@ export class SyncPaymentAccountWebhookUseCase {
     const account = await this.repository.findForWebhookSync(accountId, environment);
     if (!account) throw new Error('PAYMENT_ACCOUNT_NOT_FOUND_FOR_ENVIRONMENT');
     if (!account.credential) throw new Error('PAYMENT_ACCOUNT_CREDENTIAL_MISSING');
-    if (!await this.repository.claimProviderWebhookSync(account.id)) throw new PaymentAccountWebhookSyncAlreadyClaimedError();
+    if (!await this.repository.claimProviderWebhookSync(account.id, environment)) throw new PaymentAccountWebhookSyncAlreadyClaimedError();
 
     try {
       const credential = this.credentialStore.decrypt(account.id, account.environment as PaymentEnvironment, account.credential);
       const { webhookId } = await this.provider.ensureAccountStatusWebhook(credential);
-      await this.repository.setProviderWebhookId(account.id, webhookId);
+      await this.repository.setProviderWebhookId(account.id, webhookId, environment);
       return { accountId: account.id, webhookId };
     } catch (error) {
       const errorCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
         ? error.code
         : error instanceof Error ? error.name : 'ASAAS_WEBHOOK_SYNC_FAILED';
-      await this.repository.recordProviderWebhookSyncFailure(account.id, errorCode);
+      await this.repository.recordProviderWebhookSyncFailure(account.id, errorCode, environment);
       throw error;
     }
   }
@@ -61,7 +61,7 @@ export class SyncPaymentAccountWebhookUseCase {
     const accounts = await this.repository.findPendingWebhookSync(environment, limit);
     for (const account of accounts) {
       if (!account.credential) {
-        await this.repository.recordProviderWebhookSyncFailure(account.id, 'PAYMENT_ACCOUNT_CREDENTIAL_MISSING');
+        await this.repository.recordProviderWebhookSyncFailure(account.id, 'PAYMENT_ACCOUNT_CREDENTIAL_MISSING', environment);
         console.error('Subconta sem credencial não pode sincronizar o webhook', { event: 'payments.asaas_subaccount_webhook_sync_dead_letter', accountId: account.id });
         continue;
       }

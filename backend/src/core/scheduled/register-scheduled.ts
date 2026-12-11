@@ -68,7 +68,7 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
         import('./jobs/payment-webhooks-recovery.job.js'), import('../../modules/payments/infrastructure/persistence/prisma-webhook.repository.js'), import('../../modules/payments/jobs/payment-webhook.queue.js'),
       ]);
       const repository = new PrismaPaymentWebhookRepository(env.ASAAS_ENV.toUpperCase());
-      return createPaymentWebhooksRecoveryJob({ store, markExhausted: (limit) => repository.markExhaustedForAttention(limit as never), listRecoverable: (limit) => repository.findRecoverable(limit), enqueue: (id) => enqueuePaymentWebhook(id, { recovery: true }) }) as Job;
+      return createPaymentWebhooksRecoveryJob({ store, leaseScope: env.ASAAS_ENV, markExhausted: (limit) => repository.markExhaustedForAttention(limit as never), listRecoverable: (limit) => repository.findRecoverable(limit), enqueue: (id) => enqueuePaymentWebhook(id, { recovery: true }) }) as Job;
     },
     'payment-account-webhooks-sync': async () => {
       const { env } = await import('../../config/env.js');
@@ -77,7 +77,8 @@ export function createScheduledJobFactories(store: ScheduledLeaseStore): Partial
       const environment = env.ASAAS_ENV.toUpperCase();
       return createPaymentAccountSyncJob({
         store,
-        markStale: (limit) => module.repository.markStaleSubaccountCreations(limit as never) as never,
+        leaseScope: environment,
+        markStale: (limit) => module.repository.markStaleSubaccountCreations(undefined, limit as number, environment) as never,
         listPending: (limit) => module.repository.findPendingWebhookSync(environment, limit) as never,
         sync: (accountId) => module.syncAccountWebhook.execute(accountId, environment),
       }) as Job;

@@ -59,7 +59,7 @@ export class ProcessPaymentWebhookUseCase {
           return { skipped: false, state: 'WAITING_CORRELATION' };
         }
         if (providerAccountId && this.accounts) {
-          const result = await this.accounts.applyAccountStatusEvent(providerAccountId, event.eventType, occurredAt, payload.accountStatus);
+          const result = await this.accounts.applyAccountStatusEvent(providerAccountId, event.eventType, occurredAt, payload.accountStatus, event.environment);
           console.log('Atualização de conta pelo webhook concluída', { event: 'payments.account_status_update_completed', eventId: event.id, providerAccountId, eventType: event.eventType, updatedRows: result?.count ?? 0 });
           if ((result?.count ?? 0) === 0) {
             await this.repository.markWaitingCorrelation(event.id, event.attempts);
