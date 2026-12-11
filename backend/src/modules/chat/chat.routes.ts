@@ -489,6 +489,12 @@ export async function chatRoutes(app: FastifyInstance) {
           message: 'A questão vinculada não está mais disponível. Anexe a questão novamente para continuar.',
         });
       }
+      if (error instanceof Error && error.message === 'CHAT_MATERIAL_EMPTY') {
+        return reply.code(409).send({
+          error: 'CHAT_MATERIAL_EMPTY',
+          message: 'Este monitor ainda não tem material publicado. Volte quando o professor adicionar conteúdo.',
+        });
+      }
       if (error instanceof Error && error.message === 'CHAT_MATERIAL_UNAVAILABLE') {
         return reply.code(503).send({
           error: 'CHAT_MATERIAL_UNAVAILABLE',

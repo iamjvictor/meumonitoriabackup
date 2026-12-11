@@ -153,6 +153,14 @@ test('chat route authorizes approved question, sends exact private image bytes, 
       assert.equal(gatewayCalls, 1);
       assert.equal(historyWrites, 2);
 
+      Object.assign(prisma, { documentChunk: { count: async () => 0 } });
+      const emptyMonitor = await send('Quanto é 9-4?');
+      assert.equal(emptyMonitor.statusCode, 409, emptyMonitor.body);
+      assert.equal(emptyMonitor.json().error, 'CHAT_MATERIAL_EMPTY');
+      assert.match(emptyMonitor.json().message, /ainda não tem material publicado/);
+      assert.equal(gatewayCalls, 1);
+      assert.equal(historyWrites, 2);
+
       const social = await send('O que você consegue fazer?');
       assert.equal(social.statusCode, 200, social.body);
       assert.equal(gatewayCalls, 2);

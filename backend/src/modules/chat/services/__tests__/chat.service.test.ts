@@ -148,6 +148,22 @@ test('sem material, bloqueia perguntas de estudo antes de gerar ou salvar', asyn
   assert.equal(history.messages.length, 0);
 });
 
+test('monitor sem nenhum material: CHAT_MATERIAL_EMPTY; falha na checagem: CHAT_MATERIAL_UNAVAILABLE; com material mas sem trecho: CHAT_MATERIAL_UNAVAILABLE', async () => {
+  const build = (presence: { monitorHasMaterial(id: string): Promise<boolean> }) => new ChatService(
+    new InMemoryChatHistory(), new FixedGeneration(), new ChatRagService(unavailableKnowledge),
+    undefined, undefined, undefined, presence,
+  );
+  const message = 'Explique a porcentagem da apostila.';
+  const checked: string[] = [];
+  await assert.rejects(
+    build({ monitorHasMaterial: async (id) => { checked.push(id); return false; } }).sendMessage({ ...scopeWithoutMaterial, message }),
+    /CHAT_MATERIAL_EMPTY/,
+  );
+  assert.deepEqual(checked, [scopeWithoutMaterial.monitorId]);
+  await assert.rejects(build({ monitorHasMaterial: async () => true }).sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
+  await assert.rejects(build({ monitorHasMaterial: async () => { throw new Error('db down'); } }).sendMessage({ ...scopeWithoutMaterial, message }), /CHAT_MATERIAL_UNAVAILABLE/);
+});
+
 test('sem material, conversa social não reutiliza trecho ou anexo de uma resposta anterior', async () => {
   const history = new InMemoryChatHistory();
   history.messages.push(
