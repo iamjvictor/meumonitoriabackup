@@ -201,3 +201,32 @@ test('outro 4xx do Asaas vira PAYMENT_PROVIDER_REJECTED; 5xx e 401 seguem como e
   await assert.rejects(() => run(503), (e: unknown) => e instanceof AsaasApiError && e.status === 503);
   await assert.rejects(() => run(401), (e: unknown) => e instanceof AsaasApiError && e.status === 401);
 });
+
+test('checkout de produção sem repasse não reserva pedido nem devolve link legado sem split', async () => {
+  for (const account of [
+    null,
+    { walletId: 'wallet_teacher', status: 'PENDING', generalStatus: 'PENDING' },
+    { walletId: 'wallet_teacher', status: 'SUSPENDED', generalStatus: 'APPROVED' },
+    { walletId: null, status: 'APPROVED', generalStatus: 'APPROVED' },
+  ]) {
+    const useCase = new CreateCheckoutUseCase(repository({
+      findPublishedMonitor: async () => ({ ...monitor, teacher: { ...monitor.teacher, currentPaymentAccount: account } }),
+      createIntent: async () => { assert.fail('não deve reservar pedido'); },
+    }), {
+      async createHostedCheckout() { assert.fail('não deve chamar o Asaas'); },
+    }, 'production');
+    await assert.rejects(() => useCase.execute('user_1', { monitorId: monitor.id, idempotencyKey: 'key_blocked', returnBaseUrl: 'https://app.test' }), CheckoutTeacherPayoutUnavailableError);
+  }
+
+  const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: monitor.id })).digest('hex');
+  const replay = new CreateCheckoutUseCase(repository({
+    findIdempotency: async () => ({
+      requestFingerprint: fingerprint, state: 'COMPLETED', splitPolicy: 'NONE',
+      order: { id: 'legacy', subscriptionId: 'legacy-sub', status: 'PENDING', amountCents: 5990 },
+      checkout: { checkoutUrl: 'https://asaas.com/checkout/legacy', expiresAt: null },
+    }),
+  }), {
+    async createHostedCheckout() { assert.fail('não deve chamar o Asaas no replay'); },
+  }, 'production');
+  await assert.rejects(() => replay.execute('user_1', { monitorId: monitor.id, idempotencyKey: 'key_legacy', returnBaseUrl: 'https://app.test' }), CheckoutTeacherPayoutUnavailableError);
+});

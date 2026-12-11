@@ -49,14 +49,14 @@ export function createPaymentsModule(config: PaymentsModuleConfig) {
   const httpClient = new AsaasHttpClient(config);
   const checkoutProvider = new AsaasCheckoutProvider(httpClient, config.environment);
   const paymentsClient = new PaymentsClient(checkoutProvider);
-  const repository = new PaymentCheckoutRepository();
-  const createCheckout = new CreateCheckoutUseCase(repository, checkoutProvider);
+  const repository = new PaymentCheckoutRepository(config.environment);
+  const createCheckout = new CreateCheckoutUseCase(repository, checkoutProvider, config.environment);
   const controller = new PaymentsController(createCheckout, config.returnBaseUrl);
   const sponsoredSeatBatchRepository = new PrismaSponsoredSeatBatchRepository();
   const createSponsoredSeatBatch = new CreateSponsoredSeatBatchUseCase(sponsoredSeatBatchRepository, checkoutProvider);
   const sponsoredSeatClaimRepository = new PrismaSponsoredSeatClaimRepository();
   const claimSponsoredSeats = new ClaimSponsoredSeatsUseCase(sponsoredSeatClaimRepository, config.invalidateSponsoredAccess);
-  const subscriptionRepository = new PaymentSubscriptionRepository();
+  const subscriptionRepository = new PaymentSubscriptionRepository(config.environment);
   const subscriptionProvider = new AsaasSubscriptionProvider(httpClient);
   const subscriptionService = new PaymentSubscriptionService(subscriptionRepository, subscriptionProvider, config.invalidateAccess);
   const subscriptionController = new PaymentSubscriptionController(subscriptionRepository, subscriptionService);

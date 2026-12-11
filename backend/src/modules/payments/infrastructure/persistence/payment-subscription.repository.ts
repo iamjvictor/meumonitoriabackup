@@ -1,6 +1,14 @@
 import { prisma } from '../../../../lib/prisma.js';
+import { env } from '../../../../config/env.js';
+import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
 
 export class PaymentSubscriptionRepository {
+  private readonly databaseEnvironment: string;
+
+  constructor(environment: AsaasEnvironment = env.ASAAS_ENV) {
+    this.databaseEnvironment = environment.toUpperCase();
+  }
+
   async findStudentIdByUserId(userId: string) {
     const student = await prisma.student.findUnique({ where: { userId }, select: { id: true } });
     return student?.id ?? null;
@@ -47,7 +55,7 @@ export class PaymentSubscriptionRepository {
 
   findForStudent(subscriptionId: string, studentId: string) {
     return prisma.paymentSubscription.findFirst({
-      where: { id: subscriptionId, studentId },
+      where: { id: subscriptionId, studentId, environment: this.databaseEnvironment },
       include: { items: true },
     });
   }
@@ -58,18 +66,18 @@ export class PaymentSubscriptionRepository {
   }
 
   updateItem(id: string, data: { status: string }) {
-    return prisma.paymentSubscriptionItem.update({ where: { id }, data });
+    return prisma.paymentSubscriptionItem.update({ where: { id, subscription: { environment: this.databaseEnvironment } }, data });
   }
 
   updateSubscription(id: string, data: { status?: string; cancelAtPeriodEnd?: boolean }) {
-    return prisma.paymentSubscription.update({ where: { id }, data });
+    return prisma.paymentSubscription.update({ where: { id, environment: this.databaseEnvironment }, data });
   }
 
   async finalizeCancellation(data: { itemId: string; studentId: string; subscriptionId: string; monitorId: string; actorUserId: string; cancelEntireSubscription: boolean; endsAt: string | null; idempotencyKey?: string }) {
     await prisma.$transaction(async (tx) => {
-      await tx.paymentSubscriptionItem.update({ where: { id: data.itemId }, data: { status: 'CANCEL_PENDING' } });
+      await tx.paymentSubscriptionItem.update({ where: { id: data.itemId, subscriptionId: data.subscriptionId, subscription: { environment: this.databaseEnvironment } }, data: { status: 'CANCEL_PENDING' } });
       if (data.cancelEntireSubscription) {
-        await tx.paymentSubscription.update({ where: { id: data.subscriptionId }, data: { status: 'CANCEL_PENDING', cancelAtPeriodEnd: true } });
+        await tx.paymentSubscription.update({ where: { id: data.subscriptionId, environment: this.databaseEnvironment }, data: { status: 'CANCEL_PENDING', cancelAtPeriodEnd: true } });
       }
       await tx.paymentAuditEntry.create({
         data: {
@@ -106,10 +114,10 @@ export class PaymentSubscriptionRepository {
 
   async listForStudent(studentId: string) {
     const subscriptions = await prisma.paymentSubscription.findMany({
-      where: { studentId },
+      where: { studentId, environment: this.databaseEnvironment },
       include: {
         items: { include: { monitor: { select: { id: true, name: true } } } },
-        charges: { orderBy: { createdAt: 'desc' }, take: 1, include: { splits: true } },
+        charges: { where: { environment: this.databaseEnvironment }, orderBy: { createdAt: 'desc' }, take: 1, include: { splits: true } },
       },
       orderBy: { createdAt: 'desc' },
     });

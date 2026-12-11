@@ -3,18 +3,15 @@ import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/p
 import type { CheckoutIntent, CreateCheckoutRepository } from '../../infrastructure/persistence/payment-checkout.repository.js';
 import { AsaasApiError } from '../../infrastructure/providers/asaas/asaas-http.client.js';
 import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
+import { CheckoutTeacherPayoutUnavailableError, resolveCheckoutPayout } from '../../domain/checkout-payout.js';
+import type { AsaasEnvironment } from '../../infrastructure/providers/asaas/asaas.config.js';
+
+export { CheckoutTeacherPayoutUnavailableError } from '../../domain/checkout-payout.js';
 
 export class CheckoutStudentNotFoundError extends Error {}
 export class CheckoutStudentRoleError extends Error {}
 export class CheckoutMonitorNotFoundError extends Error {}
 export class CheckoutAnnualPlanUnavailableError extends Error {}
-// Kept as a typed legacy error for callers/tests; the direct checkout no longer throws it.
-export class CheckoutTeacherPayoutUnavailableError extends Error {
-  constructor() {
-    super('A conta de recebimento do professor ainda não permite repasse.');
-    this.name = 'CheckoutTeacherPayoutUnavailableError';
-  }
-}
 export class CheckoutProviderRejectedError extends Error {
   constructor(readonly providerStatus: number) {
     super('O provedor de pagamentos recusou a cobrança.');
@@ -45,7 +42,11 @@ export class CheckoutPendingError extends Error {}
 export type CreateCheckoutInput = { monitorId: string; interval?: 'MONTHLY' | 'ANNUAL'; billingType?: 'PIX' | 'CREDIT_CARD'; idempotencyKey: string; returnBaseUrl: string };
 
 export class CreateCheckoutUseCase {
-  constructor(private readonly repository: CreateCheckoutRepository, private readonly provider: PaymentProvider) {}
+  constructor(
+    private readonly repository: CreateCheckoutRepository,
+    private readonly provider: PaymentProvider,
+    private readonly environment: AsaasEnvironment = process.env.ASAAS_ENV === 'production' ? 'production' : 'sandbox',
+  ) {}
 
   async execute(userId: string, input: CreateCheckoutInput) {
     const key = input.idempotencyKey.trim();
@@ -65,6 +66,14 @@ export class CreateCheckoutUseCase {
       ? (interval === 'MONTHLY' ? { monitorId: input.monitorId } : { monitorId: input.monitorId, interval })
       : { monitorId: input.monitorId, interval, billingType };
     const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintInput)).digest('hex');
+    const productionMonitor = this.environment === 'production'
+      ? await this.repository.findPublishedMonitor(input.monitorId)
+      : undefined;
+    if (this.environment === 'production') {
+      if (!productionMonitor) throw new CheckoutMonitorNotFoundError();
+      resolveCheckoutPayout(productionMonitor.teacher, this.environment);
+    }
+
     const existing = await this.repository.findIdempotency(student.id, key);
     if (existing) {
       if (existing.requestFingerprint !== fingerprint) throw new CheckoutIdempotencyKeyReusedError();
@@ -82,6 +91,9 @@ export class CreateCheckoutUseCase {
           monitorId: input.monitorId,
         });
       } else if (existing.order) {
+        if (this.environment === 'production' && existing.splitPolicy !== 'TEACHER_ELIGIBLE') {
+          throw new CheckoutTeacherPayoutUnavailableError();
+        }
         if (!existing.checkout?.checkoutUrl) throw new CheckoutPendingError();
         return formatResult(existing.order, existing.checkout);
       }
@@ -92,7 +104,7 @@ export class CreateCheckoutUseCase {
       studentId: student.id,
       monitorId: input.monitorId,
     });
-    const monitor = await this.repository.findPublishedMonitor(input.monitorId);
+    const monitor = productionMonitor ?? await this.repository.findPublishedMonitor(input.monitorId);
     console.log('Busca de monitor para checkout concluída', {
       event: 'payments.checkout_monitor_lookup_completed',
       studentId: student.id,
