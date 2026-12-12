@@ -29,7 +29,8 @@ done
 dashboard="$DIR/dashboard.json"
 title="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["displayName"])' "$dashboard")"
 if [[ "$MODE" == apply ]]; then
-  for existing in $(gcloud monitoring dashboards list "${common[@]}" --filter "displayName=\"$title\"" --format 'value(name)'); do
+  # O filtro do servidor não aceita displayName; compara no cliente.
+  for existing in $(gcloud monitoring dashboards list "${common[@]}" --format 'value(name,displayName)' | awk -F'\t' -v t="$title" '$2==t {print $1}'); do
     run monitoring dashboards delete "$existing" --quiet "${common[@]}"
   done
 fi
