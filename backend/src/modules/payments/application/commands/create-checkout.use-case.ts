@@ -1,9 +1,8 @@
-import { quoteGrossPricing, requireGrossPrice } from '../../domain/gross-pricing.js';
+import { monitorCheckoutAmountCents } from '../../domain/gross-pricing.js';
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
 import type { CheckoutIntent, CreateCheckoutRepository } from '../../infrastructure/persistence/payment-checkout.repository.js';
 import { AsaasApiError } from '../../infrastructure/providers/asaas/asaas-http.client.js';
-import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 import { CheckoutTeacherPayoutUnavailableError, resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../../infrastructure/providers/asaas/asaas.config.js';
 
@@ -115,10 +114,8 @@ export class CreateCheckoutUseCase {
     });
     if (!monitor) throw new CheckoutMonitorNotFoundError();
     if (await this.repository.hasActiveSubscription(student.id, monitor.id)) throw new CheckoutAlreadyActiveError();
-    if (interval === 'ANNUAL' && (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0)) throw new CheckoutAnnualPlanUnavailableError();
-    const amountCents = interval === 'ANNUAL' ? calculateAnnualPriceCents(monitor.priceCents) : monitor.priceCents;
-    if (!amountCents || amountCents <= 0) throw new CheckoutAnnualPlanUnavailableError();
-    requireGrossPrice(quoteGrossPricing({ type: 'MONITOR', priceCents: monitor.priceCents, monitorTeacherPercentage: monitor.teacher.teacherPercentage.toString() }));
+    if (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0) throw new CheckoutAnnualPlanUnavailableError();
+    const amountCents = monitorCheckoutAmountCents(monitor.priceCents, monitor.teacher.teacherPercentage.toString(), interval);
     console.log('Criando intenção local de checkout', {
       event: 'payments.checkout_intent_creation_started',
       studentId: student.id,

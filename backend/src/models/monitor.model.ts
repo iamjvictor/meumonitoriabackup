@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_CATALOG_PRICE_CENTS } from '../modules/payments/domain/gross-pricing.js';
 
 const monitorTopicSchema = z.object({
   name: z.string().trim().min(2).max(1086),
@@ -30,7 +31,7 @@ const questionBankSelectionSchema = z.object({
 export const createMonitorSchema = z.object({
   name: z.string().trim().min(3).max(120),
   description: z.string().trim().max(500).optional(),
-  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(100_000_000).optional(),
+  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(MAX_CATALOG_PRICE_CENTS).optional(),
   subjects: z.array(monitorSubjectSchema).min(1).max(20),
   questionBankSelections: z.array(questionBankSelectionSchema).max(5000).optional(),
   totalSelectedQuestions: z.number().int().min(0).max(500000).optional(),
@@ -52,7 +53,7 @@ export const updateMonitorSchema = z.object({
   description: z.string().trim().max(500).optional().nullable(),
   avatarUrl: z.string().trim().optional().nullable(),
   detailedDescription: z.string().trim().max(2000).optional().nullable(),
-  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(100_000_000).optional(),
+  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(MAX_CATALOG_PRICE_CENTS).optional(),
   status: z.enum(['DRAFT', 'READY_TO_PUBLISH', 'PUBLISHED', 'PAUSED', 'ARCHIVED']).optional(),
 });
 

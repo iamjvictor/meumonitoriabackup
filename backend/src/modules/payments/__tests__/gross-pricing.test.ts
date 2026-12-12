@@ -3,7 +3,7 @@ import test from 'node:test';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { quoteGrossPricing, splitGrossPrice } from '../domain/gross-pricing.js';
-import { loadGrossPricingPolicy } from '../gross-pricing-policy.js';
+import { loadGrossPricingPolicy, pricingPolicyEnvFields } from '../gross-pricing-policy.js';
 import { grossPricingRoutes } from '../http/gross-pricing.routes.js';
 
 test('monitor aplica piso sobre o bruto, arredonda para o professor e deixa o restante à plataforma', () => {
@@ -31,14 +31,14 @@ test('mínimo mensal atende os dois períodos para porcentagens de até quatro c
   assert.equal(quoteGrossPricing({ type: 'MONITOR', priceCents: 1000, monitorTeacherPercentage: 100 }).isValid, false);
 });
 
-test('simula curso e combo com política injetada sem fixar parâmetros antigos em runtime', () => {
-  const proposed = loadGrossPricingPolicy({
-    PRICING_COURSE_PLATFORM_FLOOR_MONTHLY_CENTS: 7990,
-    PRICING_COMBO_PLATFORM_FLOOR_MONTHLY_CENTS: 9990,
-  });
+test('aplica os pisos aprovados sem variáveis e calcula os repasses dos três produtos', () => {
+  const proposed = loadGrossPricingPolicy({});
   const course = quoteGrossPricing({ type: 'COURSE' }, proposed);
   assert.equal(course.monthly.saleCents, 26634);
   assert.equal(course.annual.saleCents, 255680);
+  assert.equal(course.monthly.teacherCents, 18644);
+  assert.equal(course.monthly.platformCents, 7990);
+  assert.equal(course.annual.teacherCents, 178976);
   assert.equal(course.annual.platformCents, 76704);
   assert.equal(course.annual.platformFloorCents, 76704);
   const combo = quoteGrossPricing({ type: 'COMBO' }, proposed);
@@ -46,6 +46,9 @@ test('simula curso e combo com política injetada sem fixar parâmetros antigos 
   assert.equal(combo.annual.saleCents, 284384);
   assert.equal(combo.annual.monitorPlatformCents, 28704);
   assert.equal(combo.annual.platformFloorCents, 95904);
+  assert.equal(combo.monthly.teacherCents, 18644);
+  assert.equal(combo.monthly.platformCents, 10980);
+  assert.equal(combo.annual.teacherCents, 178976);
   assert.equal(combo.annual.platformCents, 105408);
   assert.equal(quoteGrossPricing({ type: 'COMBO', priceCents: 255680 }, { ...proposed, comboFloor: { annual: 105409 } }).isValid, false);
   assert.equal(quoteGrossPricing({ type: 'COMBO', priceCents: 240000, monitorPriceCents: 12000 }, proposed).isValid, false);
@@ -55,18 +58,40 @@ test('simula curso e combo com política injetada sem fixar parâmetros antigos 
   assert.equal(unset.annual.policyConfigured, false);
 });
 
-test('meta de oferta e pisos são independentes do valor efetivamente somado', () => {
-  const policy = loadGrossPricingPolicy({
-    PRICING_COURSE_PLATFORM_FLOOR_MONTHLY_CENTS: 2500,
-    PRICING_COMBO_PLATFORM_FLOOR_MONTHLY_CENTS: 4800,
-    PRICING_COURSE_SUGGESTION_ANNUAL_CENTS: 80000,
-    PRICING_COMBO_SUGGESTION_ANNUAL_CENTS: 119900,
-  });
+test('meta de combo é independente dos avulsos, preço efetivo e piso', () => {
+  const baseline = loadGrossPricingPolicy({});
+  const policy = loadGrossPricingPolicy({ PRICING_COMBO_SUGGESTION_ANNUAL_CENTS: 300000 });
+  for (const type of ['MONITOR', 'COURSE'] as const) {
+    assert.deepEqual(quoteGrossPricing({ type }, policy), quoteGrossPricing({ type }, baseline));
+  }
   const quote = quoteGrossPricing({ type: 'COMBO' }, policy);
-  assert.equal(quote.annual.saleCents, 108704);
-  assert.equal(quote.annual.suggestedSaleCents, 119900);
-  assert.equal(quote.annual.platformFloorCents, 46080);
+  assert.equal(quote.annual.saleCents, 284384);
+  assert.equal(quote.annual.suggestedSaleCents, 300000);
+  assert.equal(quote.annual.platformFloorCents, 95904);
   assert.equal(quote.isValid, true);
+});
+
+test('configuração não pode reduzir os pisos originais e uma sugestão baixa não os contorna', () => {
+  assert.equal(pricingPolicyEnvFields.PRICING_COURSE_PLATFORM_FLOOR_MONTHLY_CENTS.safeParse('7989').success, false);
+  assert.equal(pricingPolicyEnvFields.PRICING_COMBO_PLATFORM_FLOOR_MONTHLY_CENTS.safeParse('9989').success, false);
+  assert.equal(pricingPolicyEnvFields.PRICING_COURSE_PLATFORM_FLOOR_MONTHLY_CENTS.safeParse('7990').success, true);
+  assert.equal(pricingPolicyEnvFields.PRICING_COMBO_PLATFORM_FLOOR_MONTHLY_CENTS.safeParse('9991').success, true);
+  const policy = loadGrossPricingPolicy({ PRICING_COURSE_SUGGESTION_ANNUAL_CENTS: 80000 });
+  const quote = quoteGrossPricing({ type: 'COURSE' }, policy);
+  assert.equal(quote.annual.platformCents, 76704);
+  assert.equal(quoteGrossPricing({ type: 'COURSE', priceCents: 80000 }, policy).isValid, false);
+});
+
+test('com 40% de plataforma, a menor mensalidade que também passa no anual é R$ 74,75', () => {
+  const below = quoteGrossPricing({ type: 'MONITOR', priceCents: 7474, monitorTeacherPercentage: 60 });
+  assert.equal(below.monthly.platformCents, 2990);
+  assert.equal(below.annual.platformCents, 28700);
+  assert.equal(below.monthly.minimumSaleCents, 7475);
+  assert.equal(below.isValid, false);
+  const accepted = quoteGrossPricing({ type: 'MONITOR', priceCents: 7475, monitorTeacherPercentage: 60 });
+  assert.equal(accepted.annual.saleCents, 71760);
+  assert.equal(accepted.annual.platformCents, 28704);
+  assert.equal(accepted.isValid, true);
 });
 
 test('cotação HTTP usa percentual da conta autenticada e rejeita valores ou percentuais do cliente', async (t) => {
@@ -88,8 +113,17 @@ test('cotação HTTP usa percentual da conta autenticada e rejeita valores ou pe
   assert.equal(response.json().data.monitorTeacherPercentage, 40);
   assert.equal(response.json().data.monthly.platformCents, 3000);
   assert.equal(response.json().data.isValid, true);
-  for (const query of ['type=MONITOR&priceCents=1.5', 'type=MONITOR&monitorTeacherPercentage=0', 'type=COURSE&monitorPriceCents=5000']) {
+  for (const query of ['type=MONITOR&priceCents=1.5', 'type=MONITOR&priceCents=100000001', 'type=MONITOR&monitorTeacherPercentage=0', 'type=COURSE&monitorPriceCents=5000']) {
     assert.equal((await app.inject('/pricing/quote?' + query)).statusCode, 422);
+  }
+  const maxCatalog = await app.inject('/pricing/quote?type=MONITOR&priceCents=100000000');
+  assert.equal(maxCatalog.statusCode, 200);
+  assert.equal(maxCatalog.json().data.annual.saleCents, 960000000);
+  assert.equal(maxCatalog.json().data.isValid, true);
+  for (const [type, annualFloor] of [['MONITOR', 28704], ['COURSE', 76704], ['COMBO', 95904]] as const) {
+    const quote = await app.inject('/pricing/quote?type=' + type);
+    assert.equal(quote.statusCode, 200);
+    assert.equal(quote.json().data.annual.platformFloorCents, annualFloor);
   }
   const invalidFloor = await app.inject('/pricing/quote?type=MONITOR&priceCents=4500');
   assert.equal(invalidFloor.statusCode, 200);

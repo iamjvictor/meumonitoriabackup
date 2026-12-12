@@ -1,4 +1,4 @@
-import { PriceBelowPlatformFloorError } from '../domain/gross-pricing.js';
+import { CatalogPriceOutOfRangeError, PriceBelowPlatformFloorError } from '../domain/gross-pricing.js';
 import { CheckoutAlreadyActiveError } from '../domain/checkout-idempotency.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -33,7 +33,7 @@ export class PaymentsController {
       console.log('Checkout Asaas criado', { event: 'payments.checkout_creation_completed', requestId: request.id, userId: request.user.id, orderId: result.orderId, subscriptionId: result.subscriptionId, amountCents: result.amountCents, hasCheckoutUrl: Boolean(result.checkoutUrl) });
       return reply.code(201).send({ data: result });
     } catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
+      if (error instanceof PriceBelowPlatformFloorError || error instanceof CatalogPriceOutOfRangeError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof CheckoutIdempotencyKeyRequiredError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REQUIRED', statusCode: 422, publicMessage: 'A chave de idempotência é obrigatória.' });
       if (error instanceof CheckoutIdempotencyKeyReusedError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REUSED', statusCode: 409, publicMessage: 'A chave de idempotência já foi usada com outros dados.' });
       if (error instanceof CheckoutAlreadyActiveError) throw new AppError({ code: 'SUBSCRIPTION_ALREADY_ACTIVE', statusCode: 409, publicMessage: 'Você já tem acesso ativo a este monitor. Aguarde o fim do período para comprar novamente.' });

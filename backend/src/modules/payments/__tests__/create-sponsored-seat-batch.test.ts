@@ -226,8 +226,17 @@ test('turma de alto valor é recusada antes de exceder o limite de armazenamento
       monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_000 },
     }),
   });
-  await assert.rejects(useCase.quote('teacher-user', {
-    monitorId: 'monitor-1', interval: 'ANNUAL', beneficiaryEmails: Array.from({ length: 5 }, (_, i) => `a${i}@example.com`),
+  const input = {
+    monitorId: 'monitor-1', interval: 'ANNUAL' as const,
+    beneficiaryEmails: Array.from({ length: 5 }, (_, i) => `a${i}@example.com`),
+  };
+  const accepted = await useCase.quote('teacher-user', { ...input, beneficiaryEmails: input.beneficiaryEmails.slice(0, 4) });
+  assert.equal(accepted.grossPriceCents, 960_000_000);
+  assert.equal(accepted.totalAmountCents, 1_920_000_000);
+  await assert.rejects(useCase.quote('teacher-user', input), { code: 'BATCH_AMOUNT_TOO_HIGH' });
+  await assert.rejects(useCase.execute('teacher-user', {
+    ...input, billingType: 'PIX', idempotencyKey: 'overflow', returnBaseUrl: 'https://app.example',
   }), { code: 'BATCH_AMOUNT_TOO_HIGH' });
   assert.equal(calls.created.length, 0);
+  assert.equal(calls.provider.length, 0);
 });

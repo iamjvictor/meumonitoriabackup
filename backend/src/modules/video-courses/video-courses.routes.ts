@@ -165,7 +165,9 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       pending.push({ code: 'PRICE_REQUIRED', message: 'Informe um preço válido para o curso.' });
     } else {
       const quote = courseQuote(course.priceCents);
-      if (!quote.isValid) {
+      if (!quote.annual.policyConfigured) {
+        pending.push({ code: 'COURSE_PRICING_POLICY_REQUIRED', message: 'A publicação depende da definição da política de preços de cursos.' });
+      } else if (!quote.isValid) {
         const error = new PriceBelowPlatformFloorError(quote);
         pending.push({ code: error.code, message: error.message });
       }

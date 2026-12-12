@@ -187,4 +187,28 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal(await prisma.paymentIdempotencyKey.count({ where: { studentId: student.id, key: 'stale-approval' } }), 0);
   assert.equal((await checkout(production, 'MONTHLY')).statusCode, 409, 'não devolve o link ao perder a aprovação');
   assert.equal(fakeProviderCalls.length, 5);
+
+  // Os valores vêm do catálogo e passam pelo pedido, pelos snapshots e pelo adaptador Asaas.
+  await prisma.teacher.update({ where: { id: teacher.id }, data: { teacherPercentage: 60 } });
+  const ordersBeforeBoundary = await prisma.paymentOrder.count({ where: { studentId: student.id } });
+  for (const [priceCents, errorCode] of [[7474, 'PRICE_BELOW_PLATFORM_FLOOR'], [100000001, 'CATALOG_PRICE_OUT_OF_RANGE']] as const) {
+    await prisma.monitor.update({ where: { id: monitor.id }, data: { priceCents } });
+    const quoteRejected = await checkout(sandbox, 'ANNUAL', `boundary-${priceCents}`);
+    assert.equal(quoteRejected.statusCode, 409);
+    assert.equal(quoteRejected.json().error.code, errorCode);
+  }
+  assert.equal(fakeProviderCalls.length, 5);
+  assert.equal(await prisma.paymentOrder.count({ where: { studentId: student.id } }), ordersBeforeBoundary);
+  for (const [priceCents, expectedAnnual] of [[7475, 71760], [100000000, 960000000]] as const) {
+    await prisma.monitor.update({ where: { id: monitor.id }, data: { priceCents } });
+    const accepted = await checkout(sandbox, 'ANNUAL', `boundary-${priceCents}`);
+    assert.equal(accepted.statusCode, 201, accepted.body);
+    assert.equal(accepted.json().data.amountCents, expectedAnnual);
+    const order = await prisma.paymentOrder.findUniqueOrThrow({
+      where: { id: accepted.json().data.orderId }, include: { items: true },
+    });
+    assert.equal(order.grossCents, expectedAnnual);
+    assert.equal(order.items[0]?.priceCentsSnapshot, expectedAnnual);
+    assert.equal((fakeProviderCalls.at(-1)?.body as { items: Array<{ value: number }> }).items[0]?.value, expectedAnnual / 100);
+  }
 });

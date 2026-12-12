@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
-import { quoteGrossPricing, requireGrossPrice, type PricingQuote } from '../../domain/gross-pricing.js';
+import { MAX_STORABLE_AMOUNT_CENTS, quoteGrossPricing, requireGrossPrice, type PricingQuote } from '../../domain/gross-pricing.js';
 
 export type SponsoredInterval = 'MONTHLY' | 'ANNUAL';
 export type SponsoredMonitor = {
@@ -244,7 +244,7 @@ export class CreateSponsoredSeatBatchUseCase {
 
 function validateSponsoredPricing(prepared: { pricing: PricingQuote; totalAmountCents: number }) {
   requireGrossPrice(prepared.pricing);
-  if (prepared.totalAmountCents > 2_147_483_647) throw new SponsoredBatchValidationError('BATCH_AMOUNT_TOO_HIGH');
+  if (prepared.totalAmountCents > MAX_STORABLE_AMOUNT_CENTS) throw new SponsoredBatchValidationError('BATCH_AMOUNT_TOO_HIGH');
 }
 
 function normalizeEmail(email: string) { return email.trim().toLowerCase(); }

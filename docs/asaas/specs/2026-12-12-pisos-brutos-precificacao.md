@@ -10,7 +10,15 @@
 
 ## Configuração e pendência comercial
 
-Os números anteriores de curso e combo só aparecem como cenários de teste. A política de produção para esses produtos aguarda a definição dos novos pisos.
+O PR em rascunho usa os pisos originais aprovados abaixo como padrão sem configuração. As reduções propostas continuam fora do PR.
+
+| Produto | Piso mensal / anual da plataforma | Sugestão mensal / anual de venda |
+| --- | --- | --- |
+| Monitor com parceria padrão | 2990 / 28704 | 5980 / 57408 |
+| Curso | 7990 / 76704 | 26634 / 255680 |
+| Combo com monitor padrão | 9990 / 95904 | 29624 / 284384 |
+
+Valores em centavos. O percentual real do monitor determina a sugestão. Curso e combo têm referência mensal e preço anual de venda.
 
 | Variável opcional | Uso |
 | --- | --- |
@@ -19,7 +27,13 @@ Os números anteriores de curso e combo só aparecem como cenários de teste. A 
 | `PRICING_COURSE_SUGGESTION_ANNUAL_CENTS` | Sugestão anual de venda do curso. Independente do piso. |
 | `PRICING_COMBO_SUGGESTION_ANNUAL_CENTS` | Meta anual sugerida para o combo. O preço efetivo depende dos componentes. |
 
-Sem variáveis de piso de curso/combo, suas validações novas de piso próprio ficam desativadas. O preço positivo continua obrigatório e o piso de monitor continua valendo. A cotação explicita a ausência de política. Exemplo de composição para discutir as metas, sem ativá-las: curso a R$ 800 mais R$ 287,04 de plataforma no monitor a 50% dá R$ 1.087,04. Para chegar a R$ 1.199,00 mantendo esse monitor, o curso precisaria custar R$ 911,96.
+O schema de configuração rejeita overrides menores que os pisos originais. As sugestões são independentes e respeitam os mínimos da cotação. Alterar a meta de combo deixa intactos o preço efetivo da oferta e as partes calculadas dos dois itens.
+
+A publicação exige política anual de curso. Se uma instalação fornecer uma política ausente explicitamente, o curso fica editável em rascunho e a publicação mostra a pendência `COURSE_PRICING_POLICY_REQUIRED`. Cursos desativados permanecem desativados até publicação explícita. A prévia autenticada continua disponível para simulação e informa `policyConfigured`. Curso e combo ficam sem checkout comercial. Qualquer implementação futura de compra deve exigir o piso anual do curso, exigir também o piso anual do combo quando aplicável e revalidar o preço e os pisos dos componentes antes de criar a cobrança.
+
+## Limites técnicos
+
+O teto de entrada de catálogo é 100.000.000 centavos no monitor mensal e no componente anual do curso. O anual calculado do monitor nesse teto é 960.000.000 centavos. O checkout usa o mesmo cálculo da cotação e esse resultado cabe no `integer` dos pedidos e snapshots (até 2.147.483.647 centavos). A compra retorna 409 `CATALOG_PRICE_OUT_OF_RANGE` para um monitor legado acima do teto de entrada. O lote patrocinado valida o total, após multiplicar a parte da plataforma pelas vagas, antes de cotar ou cobrar. A referência pública do Checkout descreve `items[].value` sem publicar um teto monetário para esse fluxo. O valor no limite foi verificado até o adaptador com Asaas simulado. [Referência do Checkout Asaas](https://docs.asaas.com/reference/criar-novo-checkout)
 
 ## Contrato para o front
 

@@ -1,6 +1,8 @@
 import { calculateAnnualPriceCents } from './annual-plan-price.js';
 
 export const MAX_CATALOG_PRICE_CENTS = 100_000_000;
+// Monetary snapshots and sponsored batch totals use PostgreSQL integer columns.
+export const MAX_STORABLE_AMOUNT_CENTS = 2_147_483_647;
 export const DEFAULT_MONITOR_TEACHER_PERCENTAGE = 50;
 export const COURSE_TEACHER_PERCENTAGE = 70;
 const PERCENT_SCALE = 1_000_000;
@@ -40,7 +42,7 @@ function teacherUnits(value: number | string) {
 
 export function splitGrossPrice(saleCents: number, teacherPercentage: number | string) {
   const units = teacherUnits(teacherPercentage);
-  if (!Number.isSafeInteger(saleCents) || saleCents < 0 || saleCents > MAX_CATALOG_PRICE_CENTS * 10) {
+  if (!Number.isSafeInteger(saleCents) || saleCents < 0 || saleCents > MAX_STORABLE_AMOUNT_CENTS) {
     throw new Error('INVALID_CATALOG_PRICE');
   }
   const teacherCents = Math.floor((saleCents * units + HALF) / PERCENT_SCALE);
@@ -129,15 +131,23 @@ export function quoteGrossPricing(input: {
   const courseMonthlyFloor = policy.courseFloor?.monthly ?? null;
   const courseUnits = teacherUnits(courseTeacherPercentage);
   const courseMinimum = (floor: number | null) => underCap(minimumGross(floor, courseUnits), MAX_CATALOG_PRICE_CENTS);
-  const annualCourseSuggestion = policy.courseSuggestion?.annual ?? underCap(minimumGross(courseAnnualFloor, courseUnits, true), MAX_CATALOG_PRICE_CENTS);
-  const monthlyCourseSuggestion = policy.courseSuggestion?.monthly
+  const annualCourseMinimum = courseMinimum(courseAnnualFloor);
+  const suggestedAnnualCourse = policy.courseSuggestion?.annual;
+  const annualCourseSuggestion = courseAnnualFloor !== null && annualCourseMinimum === null
+    ? null
+    : suggestedAnnualCourse === undefined
+      ? underCap(minimumGross(courseAnnualFloor, courseUnits, true), MAX_CATALOG_PRICE_CENTS)
+      : Math.max(suggestedAnnualCourse, annualCourseMinimum ?? 1);
+  const monthlyCourseSuggestion = suggestedAnnualCourse !== undefined && annualCourseSuggestion !== null
+    ? toMonthlyEquivalent(annualCourseSuggestion)
+    : policy.courseSuggestion?.monthly
     ?? underCap(minimumGross(courseMonthlyFloor, courseUnits, true), MAX_CATALOG_PRICE_CENTS)
     ?? (annualCourseSuggestion === null ? null : toMonthlyEquivalent(annualCourseSuggestion));
   const annualCourseSale = catalogPrice(input.priceCents ?? annualCourseSuggestion);
   const monthlyCourseSale = input.priceCents === undefined ? monthlyCourseSuggestion
     : annualCourseSale === null ? null : toMonthlyEquivalent(annualCourseSale);
   const courseMonthly = periodQuote(monthlyCourseSale, courseTeacherPercentage, courseMonthlyFloor, courseMinimum(courseMonthlyFloor), monthlyCourseSuggestion);
-  const courseAnnual = periodQuote(annualCourseSale, courseTeacherPercentage, courseAnnualFloor, courseMinimum(courseAnnualFloor), annualCourseSuggestion);
+  const courseAnnual = periodQuote(annualCourseSale, courseTeacherPercentage, courseAnnualFloor, annualCourseMinimum, annualCourseSuggestion);
   if (input.type === 'COURSE') return { ...common, monthly: courseMonthly, annual: courseAnnual, isValid: courseAnnual.isValid };
 
   function combine(period: Period, course: PricePeriodQuote, monitor: PricePeriodQuote): PricePeriodQuote {
@@ -168,4 +178,23 @@ export function quoteGrossPricing(input: {
 export function requireGrossPrice(quote: PricingQuote) {
   if (!quote.isValid) throw new PriceBelowPlatformFloorError(quote);
   return quote;
+}
+
+export class CatalogPriceOutOfRangeError extends Error {
+  readonly code = 'CATALOG_PRICE_OUT_OF_RANGE';
+  constructor() {
+    super('O preço mensal cadastrado ultrapassa o limite de catálogo. O professor precisa atualizá-lo antes da compra.');
+  }
+}
+
+export function monitorCheckoutAmountCents(
+  monthlyPriceCents: number,
+  teacherPercentage: number | string,
+  interval: 'MONTHLY' | 'ANNUAL',
+): number {
+  if (monthlyPriceCents > MAX_CATALOG_PRICE_CENTS) throw new CatalogPriceOutOfRangeError();
+  const quote = requireGrossPrice(quoteGrossPricing({
+    type: 'MONITOR', priceCents: monthlyPriceCents, monitorTeacherPercentage: teacherPercentage,
+  }));
+  return (interval === 'ANNUAL' ? quote.annual : quote.monthly).saleCents!;
 }
