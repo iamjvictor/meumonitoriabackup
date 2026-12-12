@@ -29,7 +29,7 @@ export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = fal
     let levelHeight: () => number | undefined = () => undefined;
     setPlayerError('');
 
-    // Heartbeat de observabilidade: a cada 60 s tocando, ao pausar e ao sair. Acumulados desde a abertura da aula.
+    // Heartbeat de observabilidade: a cada 60 s tocando, ao pausar e ao sair. watchedSeconds e bufferingMs são DELTA desde o último heartbeat enviado.
     let watchedMs = 0;
     let bufferingMs = 0;
     let playingSince: number | null = null;
@@ -37,15 +37,22 @@ export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = fal
     let timer: ReturnType<typeof setInterval> | null = null;
     const closePlaying = () => { if (playingSince !== null) { watchedMs += Date.now() - playingSince; playingSince = null; } };
     const closeWaiting = () => { if (waitingSince !== null) { bufferingMs += Date.now() - waitingSince; waitingSince = null; } };
+    let sentWatchedMs = 0;
+    let sentBufferingMs = 0;
     const beat = () => {
       if (!courseId || !lessonId) return;
-      const liveWatched = watchedMs + (playingSince !== null ? Date.now() - playingSince : 0);
-      const liveBuffering = bufferingMs + (waitingSince !== null ? Date.now() - waitingSince : 0);
+      const totalWatched = watchedMs + (playingSince !== null ? Date.now() - playingSince : 0);
+      const totalBuffering = bufferingMs + (waitingSince !== null ? Date.now() - waitingSince : 0);
+      const deltaWatched = Math.max(0, totalWatched - sentWatchedMs);
+      const deltaBuffering = Math.max(0, totalBuffering - sentBufferingMs);
+      // zera o contador no disparo; se o envio falhar, a perda é aceita
+      sentWatchedMs = totalWatched;
+      sentBufferingMs = totalBuffering;
       StudentCourseService.heartbeat(courseId, lessonId, {
         positionSeconds: Math.round(video.currentTime || 0),
-        watchedSeconds: Math.round(liveWatched / 1000),
+        watchedSeconds: Math.round(deltaWatched / 1000),
         level: levelLabel(levelHeight() ?? video.videoHeight),
-        bufferingMs: Math.round(liveBuffering),
+        bufferingMs: Math.round(deltaBuffering),
       });
     };
     const onPlaying = () => {

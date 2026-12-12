@@ -90,11 +90,21 @@ it('envia heartbeat a cada 60 s tocando e ao pausar, sem quebrar se falhar', asy
   expect(body).toMatchObject({ level: '720p', bufferingMs: 0 });
   expect(body.watchedSeconds).toBeGreaterThanOrEqual(59);
 
+  // segundo heartbeat: delta desde o primeiro (não acumulado)
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  const second = JSON.parse(fetchMock.mock.calls[1][1].body);
+  expect(second.watchedSeconds).toBeGreaterThanOrEqual(59);
+  expect(second.watchedSeconds).toBeLessThanOrEqual(61);
+
   fetchMock.mockRejectedValueOnce(new Error('rede'));
   fireEvent(video, new Event('pause'));
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  const third = JSON.parse(fetchMock.mock.calls[2][1].body);
+  expect(third.watchedSeconds).toBeGreaterThanOrEqual(0);
+  expect(third.watchedSeconds).toBeLessThanOrEqual(1);
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it('conecta a prévia do professor ao HLS com credenciais, token e controle de velocidade', async () => {
