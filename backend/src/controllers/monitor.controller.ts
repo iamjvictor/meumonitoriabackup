@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AppError } from '../core/errors/app-error.js';
 import { addMonitorSubjectsSchema, createMonitorSchema, monitorIdParamsSchema, updateMonitorSchema } from '../models/monitor.model.js';
 import { MonitorService } from '../services/monitor.service.js';
-import { MonitorPublicationBlockedError, MonitorSubjectAlreadyExistsError, TeacherProfilePublicationBlockedError } from '../repositories/monitor.repository.js';
+import { MonitorContentPublicationBlockedError, MonitorPublicationBlockedError, MonitorSubjectAlreadyExistsError, TeacherProfilePublicationBlockedError } from '../repositories/monitor.repository.js';
 
 export const addSubjectBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -273,6 +273,9 @@ export class MonitorController {
 
       return reply.code(200).send({ data: monitor });
     } catch (error) {
+      if (error instanceof MonitorContentPublicationBlockedError) {
+        return reply.code(409).send({ error: 'MONITOR_CONTENT_INCOMPLETE', message: 'Cada tópico precisa de base de conhecimento pronta e questões antes da publicação.' });
+      }
       if (error instanceof TeacherProfilePublicationBlockedError) {
         return reply.code(403).send({ error: 'TEACHER_PROFILE_REQUIRED_FOR_PUBLICATION', message: 'Aguarde a aprovação do perfil do professor antes de publicar o monitor.' });
       }

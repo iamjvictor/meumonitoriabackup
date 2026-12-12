@@ -901,3 +901,32 @@ test('remoção de assinatura preserva acesso até o período pago terminar e es
     await removeFixture(fixture);
   }
 });
+
+test('Pix mensal cancelado mantém cancelamento após webhook financeiro posterior', { skip: !canRun }, async () => {
+  const fixture = await createFixture();
+  const paymentEvents = new PaymentEventRepository();
+  const { PaymentSubscriptionService } = await import('../application/services/payment-subscription.service.js');
+  const { createHash } = await import('node:crypto');
+  const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: fixture.monitor.id, interval: 'MONTHLY', billingType: 'PIX' })).digest('hex');
+  const paymentId = `pay-pix-cancel-${fixture.runId}`;
+  try {
+    await prisma.paymentOrder.update({ where: { id: fixture.order.id }, data: { requestFingerprint: fingerprint } });
+    await prisma.paymentSubscription.update({ where: { id: fixture.subscription.id }, data: { providerSubscriptionId: null } });
+    const event = (eventType: string, minute: string) => ({ environment: 'SANDBOX', eventId: `evt-${eventType}-${fixture.runId}`, eventType, occurredAt: new Date(`2026-10-01T00:${minute}:00.000Z`), payload: { payment: { id: paymentId, externalReference: fixture.externalReference, value: 59.9, paymentDate: '2026-10-01T00:00:00.000Z', netValue: 58.5 } } });
+    await paymentEvents.applyPaymentEvent(event('PAYMENT_CONFIRMED', '05'));
+    const repo = new PaymentSubscriptionRepository('sandbox');
+    const service = new PaymentSubscriptionService(repo, { async cancelSubscription() { throw new Error('não deve chamar o Asaas'); }, async updateSubscription() { throw new Error('não deve chamar o Asaas'); } });
+    await service.cancelItem(fixture.student.id, fixture.subscription.id, fixture.monitor.id, fixture.student.userId, `cancel-${fixture.runId}`);
+    await paymentEvents.applyPaymentEvent(event('PAYMENT_RECEIVED', '06'));
+    const subscription = await prisma.paymentSubscription.findUniqueOrThrow({ where: { id: fixture.subscription.id }, include: { items: true } });
+    const access = await prisma.studentSubscription.findUniqueOrThrow({ where: { studentId_monitorId: { studentId: fixture.student.id, monitorId: fixture.monitor.id } } });
+    assert.equal(subscription.status, 'CANCEL_PENDING');
+    assert.equal(subscription.cancelAtPeriodEnd, true);
+    assert.equal(subscription.items[0]?.status, 'CANCEL_PENDING');
+    assert.equal(access.cancelAtPeriodEnd, true);
+    assert.equal(access.expiresAt?.toISOString(), '2026-11-01T00:00:00.000Z');
+  } finally {
+    await prisma.paymentIdempotencyKey.deleteMany({ where: { studentId: fixture.student.id } });
+    await removeFixture(fixture);
+  }
+});

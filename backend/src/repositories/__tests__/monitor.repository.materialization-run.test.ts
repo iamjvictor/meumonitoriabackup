@@ -5,9 +5,10 @@ import { MonitorRepository } from '../monitor.repository.js';
 
 test('creates the materialization run in the same transaction as monitor selections', async (t) => {
   const operations: string[] = [];
+  let createdPrice: unknown;
   const transaction = {
     monitor: {
-      async create() { operations.push('monitor'); return { id: 'monitor-1' }; },
+      async create(args: { data: { priceCents?: number } }) { createdPrice = args.data.priceCents; operations.push('monitor'); return { id: 'monitor-1' }; },
       async findUniqueOrThrow() { return {
         id: 'monitor-1', status: 'DRAFT', teacher: { id: 'teacher-1' },
         subjects: [{ id: 'subject-1', name: 'Matemática', topics: [{ id: 'topic-1', name: 'Álgebra', questionBankSelections: [] }] }],
@@ -28,11 +29,13 @@ test('creates the materialization run in the same transaction as monitor selecti
 
   const result = await new MonitorRepository().createDraft('user-1', {
     name: 'Monitor Matemática',
+    priceCents: 1000,
     totalSelectedQuestions: 73,
     subjects: [{ name: 'Matemática', topics: [{ name: 'Álgebra' }] }],
     questionBankSelections: [{ subject: 'Matemática', topic: 'Álgebra', examType: 'ENEM' }],
   });
 
+  assert.equal(createdPrice, 1000);
   assert.equal(result.kind, 'CREATED');
   if (result.kind !== 'CREATED') return;
   assert.deepEqual(result.materializationRun, { id: 'run-1', status: 'QUEUED', totalSelected: 73 });

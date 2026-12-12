@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { observedPaymentSplitWhere } from './observed-payment-split.js';
 import { prisma } from '../../../../lib/prisma.js';
 import { env } from '../../../../config/env.js';
@@ -54,11 +55,15 @@ export class PaymentSubscriptionRepository {
     await prisma.paymentIdempotencyKey.update({ where: { studentId_operation_key: { studentId, operation, key } }, data: { state: 'FAILED' } });
   }
 
-  findForStudent(subscriptionId: string, studentId: string) {
-    return prisma.paymentSubscription.findFirst({
+  async findForStudent(subscriptionId: string, studentId: string) {
+    const subscription = await prisma.paymentSubscription.findFirst({
       where: { id: subscriptionId, studentId, environment: this.databaseEnvironment },
-      include: { items: true },
+      include: { items: true, order: { select: { billingInterval: true, requestFingerprint: true } } },
     });
+    if (!subscription) return null;
+    const item = subscription.items.length === 1 ? subscription.items[0] : undefined;
+    const pixFingerprint = item && createHash('sha256').update(JSON.stringify({ monitorId: item.monitorId, interval: 'MONTHLY', billingType: 'PIX' })).digest('hex');
+    return { ...subscription, isDetachedMonthlyPix: subscription.order.billingInterval === 'MONTHLY' && Boolean(pixFingerprint) && subscription.order.requestFingerprint === pixFingerprint };
   }
 
   async detailForStudent(studentId: string, subscriptionId: string) {
@@ -76,6 +81,9 @@ export class PaymentSubscriptionRepository {
 
   async finalizeCancellation(data: { itemId: string; studentId: string; subscriptionId: string; monitorId: string; actorUserId: string; cancelEntireSubscription: boolean; endsAt: string | null; idempotencyKey?: string }) {
     await prisma.$transaction(async (tx) => {
+      const subscription = await tx.paymentSubscription.findFirstOrThrow({ where: { id: data.subscriptionId, environment: this.databaseEnvironment }, select: { orderId: true } });
+      const orderLockKey = `payment-order:${subscription.orderId}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${orderLockKey}, 0)) IS NULL`;
       await tx.paymentSubscriptionItem.update({ where: { id: data.itemId, subscriptionId: data.subscriptionId, subscription: { environment: this.databaseEnvironment } }, data: { status: 'CANCEL_PENDING' } });
       if (data.cancelEntireSubscription) {
         await tx.paymentSubscription.update({ where: { id: data.subscriptionId, environment: this.databaseEnvironment }, data: { status: 'CANCEL_PENDING', cancelAtPeriodEnd: true } });

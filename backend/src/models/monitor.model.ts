@@ -30,6 +30,7 @@ const questionBankSelectionSchema = z.object({
 export const createMonitorSchema = z.object({
   name: z.string().trim().min(3).max(120),
   description: z.string().trim().max(500).optional(),
+  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(100_000_000).optional(),
   subjects: z.array(monitorSubjectSchema).min(1).max(20),
   questionBankSelections: z.array(questionBankSelectionSchema).max(5000).optional(),
   totalSelectedQuestions: z.number().int().min(0).max(500000).optional(),

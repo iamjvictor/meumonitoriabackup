@@ -61,7 +61,7 @@ export class PaymentSubscriptionController {
         throw new AppError({ code: 'CANCELLATION_RECONCILIATION_PENDING', statusCode: 409, publicMessage: 'O cancelamento foi confirmado e está sendo concluído. Atualize a página em alguns instantes.' });
       }
       const code = error instanceof Error ? error.message : 'INTERNAL_SERVER_ERROR';
-      const status = code === 'SUBSCRIPTION_NOT_FOUND' || code === 'SUBSCRIPTION_ITEM_NOT_FOUND' ? 404 : code === 'SUBSCRIPTION_NOT_ACTIVE' || code === 'IDEMPOTENCY_IN_PROGRESS' || code === 'IDEMPOTENCY_KEY_REUSED' ? 409 : code === 'IDEMPOTENCY_KEY_REQUIRED' ? 422 : 500;
+      const status = code === 'SUBSCRIPTION_NOT_FOUND' || code === 'SUBSCRIPTION_ITEM_NOT_FOUND' ? 404 : code === 'SUBSCRIPTION_NOT_ACTIVE' || code === 'PROVIDER_SUBSCRIPTION_NOT_FOUND' || code === 'IDEMPOTENCY_IN_PROGRESS' || code === 'IDEMPOTENCY_KEY_REUSED' ? 409 : code === 'IDEMPOTENCY_KEY_REQUIRED' ? 422 : 500;
       throw new AppError({ code, statusCode: status, publicMessage: status === 500 ? 'Não foi possível cancelar a assinatura.' : 'Assinatura não disponível para cancelamento.' });
     }
   }

@@ -242,3 +242,27 @@ test('não altera item, assinatura ou auditoria local quando o Asaas rejeita o c
   assert.deepEqual(localMutations, []);
   assert.equal(idempotencyState, 'FAILED');
 });
+
+test('PIX mensal avulso cancela localmente com idempotência e mantém fim do período', async () => {
+  const calls: string[] = [];
+  const service = new PaymentSubscriptionService({
+    async findForStudent() { return makeSubscription({ providerSubscriptionId: null, isDetachedMonthlyPix: true, items: [{ id: 'item_1', monitorId: 'monitor_1', status: 'ACTIVE', priceCentsSnapshot: 2990 }] }); },
+    async findIdempotency() { return null; },
+    async startIdempotency() { calls.push('start'); return true; },
+    async markProviderCancellationConfirmed() { calls.push('confirmed'); },
+    async finalizeCancellation(input) { calls.push('finalize'); assert.equal(input.endsAt, '2026-10-24T00:00:00.000Z'); assert.equal(input.cancelEntireSubscription, true); },
+  }, { async updateSubscription() { throw new Error('inesperado'); }, async cancelSubscription() { throw new Error('inesperado'); } });
+  const result = await service.cancelItem('student_1', 'sub_local_1', 'monitor_1', 'user_1', 'key');
+  assert.equal(result.status, 'CANCEL_PENDING');
+  assert.deepEqual(calls, ['start', 'confirmed', 'finalize']);
+});
+
+test('ausência de ID sem comprovar Pix avulso não cancela cobrança possivelmente recorrente', async () => {
+  let finalized = false;
+  const service = new PaymentSubscriptionService({
+    async findForStudent() { return makeSubscription({ providerSubscriptionId: null, isDetachedMonthlyPix: false }); },
+    async finalizeCancellation() { finalized = true; },
+  }, { async updateSubscription() {}, async cancelSubscription() {} });
+  await assert.rejects(service.cancelItem('student_1', 'sub_local_1', 'monitor_1', 'user_1', 'key'), /PROVIDER_SUBSCRIPTION_NOT_FOUND/);
+  assert.equal(finalized, false);
+});

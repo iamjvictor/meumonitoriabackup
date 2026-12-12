@@ -987,9 +987,10 @@ export class PaymentEventRepository {
         await syncObservedPaymentSplit(transaction, charge.id, teacherPercentage, index, observed);
       }
 
-      await transaction.paymentSubscription.update({ where: { id: currentSubscription.id }, data: { status: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? 'CANCELLED' : 'ACTIVE', accessRevocationReason: recoveredFromChargeback ? null : undefined, cancelledAt: recoveredFromChargeback ? null : undefined, cancelAtPeriodEnd: recoveredFromChargeback ? false : undefined, providerSubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, nextDueDate: periodEnd, lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId } });
+      const keepDetachedCancellation = shouldPreserveDetachedCancellation(currentSubscription.status, providerSubscriptionId);
+      await transaction.paymentSubscription.update({ where: { id: currentSubscription.id }, data: { status: keepDetachedCancellation ? 'CANCEL_PENDING' : currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? 'CANCELLED' : 'ACTIVE', accessRevocationReason: recoveredFromChargeback ? null : undefined, cancelledAt: recoveredFromChargeback ? null : undefined, cancelAtPeriodEnd: recoveredFromChargeback ? false : undefined, providerSubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, nextDueDate: periodEnd, lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId } });
       console.log('Assinatura financeira ativada', { event: 'payments.subscription_activated', tableName: 'payment_subscriptions', eventId: input.eventId, subscriptionId: currentSubscription.id, providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd });
-      await transaction.paymentSubscriptionItem.update({ where: { id: currentSubscriptionItem.id }, data: { status: 'ACTIVE' } });
+      await transaction.paymentSubscriptionItem.update({ where: { id: currentSubscriptionItem.id }, data: { status: keepDetachedCancellation ? 'CANCEL_PENDING' : 'ACTIVE' } });
 
       const writeOwners = await readAccessProjectionOwners(transaction, currentOrder.studentId, currentOrderItem.monitorId);
       const mayWriteSubscription = mayWriteAccessProjection(writeOwners.subscription, input.environment);
@@ -997,8 +998,8 @@ export class PaymentEventRepository {
       if (!mayWriteSubscription || !mayWriteEnrollment) console.warn('Projeção de acesso de outro ambiente preservada', { event: 'payments.student_projection_skipped_other_environment', eventId: input.eventId, environment: input.environment, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId });
       if (mayWriteSubscription) await transaction.studentSubscription.upsert({
         where: { studentId_monitorId: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId } },
-        create: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, status: 'active', amountPaid: currentValueCents / 100, startsAt: periodStart, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id },
-        update: { status: 'active', amountPaid: annualPeriodAlreadyGranted ? undefined : { increment: currentValueCents / 100 }, startsAt: currentOrder.billingInterval === 'ANNUAL' ? periodStart : undefined, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id, cancelledAt: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? undefined : null, cancelAtPeriodEnd: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? true : false },
+        create: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, status: 'active', amountPaid: currentValueCents / 100, startsAt: periodStart, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id, cancelAtPeriodEnd: keepDetachedCancellation },
+        update: { status: 'active', amountPaid: annualPeriodAlreadyGranted ? undefined : { increment: currentValueCents / 100 }, startsAt: currentOrder.billingInterval === 'ANNUAL' ? periodStart : undefined, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id, cancelledAt: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? undefined : null, cancelAtPeriodEnd: keepDetachedCancellation || (currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback) },
       });
       console.log('Projeção de assinatura do aluno atualizada', { event: 'payments.student_subscription_access_upserted', tableName: 'student_subscriptions', eventId: input.eventId, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, chargeId: charge.id, periodEnd });
 
@@ -1170,4 +1171,8 @@ function addMonths(date: Date, months: number) {
   const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
   result.setUTCDate(Math.min(day, lastDay));
   return result;
+}
+
+export function shouldPreserveDetachedCancellation(status: string, providerSubscriptionId: string | null): boolean {
+  return status === 'CANCEL_PENDING' && !providerSubscriptionId;
 }
