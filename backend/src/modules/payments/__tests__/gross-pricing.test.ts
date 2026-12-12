@@ -154,3 +154,50 @@ test('com 40% de plataforma, o checkout anual recusa 74,74 e aceita 74,75 (71.76
   assert.equal(monitorCheckoutAmountCents(7475, 60, 'ANNUAL'), 71_760);
   assert.equal(monitorCheckoutAmountCents(7475, 60, 'MONTHLY'), 7475);
 });
+
+test('rota de cotação sem variáveis devolve a política original: pisos, sugestões e repasses dos três produtos', async (t) => {
+  for (const key of Object.keys(pricingPolicyEnvFields)) assert.equal(process.env[key], undefined, `${key} não deve estar definida neste teste`);
+  let teacherPercentage = '50.0000';
+  const app = Fastify();
+  t.after(() => app.close());
+  app.setErrorHandler(createErrorHandler(() => undefined));
+  await app.register(grossPricingRoutes, {
+    prefix: '/pricing',
+    auth: async (request: FastifyRequest) => { request.user = { id: 'teacher-test', role: 'teacher', emailVerified: true }; },
+    findTeacher: async () => ({ teacherPercentage }),
+  });
+  const get = async (query: string) => {
+    const response = await app.inject('/pricing/quote?' + query);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().data;
+  };
+  const pick = (period: any) => [period.saleCents, period.teacherCents, period.platformCents, period.platformFloorCents, period.suggestedSaleCents];
+  const monitor = await get('type=MONITOR');
+  assert.deepEqual(pick(monitor.monthly), [5980, 2990, 2990, 2990, 5980]);
+  assert.deepEqual(pick(monitor.annual), [57408, 28704, 28704, 28704, 57408]);
+  const course = await get('type=COURSE');
+  assert.equal(course.courseTeacherPercentage, 70);
+  assert.deepEqual(pick(course.monthly), [26634, 18644, 7990, 7990, 26634]);
+  assert.deepEqual(pick(course.annual), [255680, 178976, 76704, 76704, 255680]);
+  assert.equal(course.isValid, true);
+  const combo = await get('type=COMBO');
+  assert.deepEqual(pick(combo.monthly), [29624, 18644, 10980, 9990, 29624]);
+  assert.deepEqual(pick(combo.annual), [284384, 178976, 105408, 95904, 284384]);
+  assert.equal(combo.annual.monitorPlatformCents, 28704);
+  // Combo = curso + parcela da plataforma no monitor; avulsos não mudam.
+  assert.equal(combo.annual.saleCents, course.annual.saleCents + monitor.annual.platformCents);
+  // Sugestão do monitor acompanha o percentual real do professor.
+  teacherPercentage = '60.0000';
+  const monitor60 = await get('type=MONITOR');
+  assert.deepEqual(pick(monitor60.monthly), [7475, 4485, 2990, 2990, 7475]);
+  assert.deepEqual(pick(monitor60.annual), [71760, 43056, 28704, 28704, 71760]);
+  const combo60 = await get('type=COMBO');
+  assert.equal(combo60.annual.saleCents, 255680 + 28704);
+  assert.equal(combo60.annual.teacherCents, 178976);
+  // Curso só é vendável no anual: o mês é referência e não decide a validade.
+  // Mínimo anual 255.679 (plataforma 76.704 após arredondar o professor); 255.678 fica abaixo do piso.
+  const courseLow = await get('type=COURSE&priceCents=255678');
+  assert.equal(courseLow.isValid, false);
+  assert.equal(courseLow.annual.minimumSaleCents, 255679);
+  assert.equal((await get('type=COURSE&priceCents=255679')).isValid, true);
+});
