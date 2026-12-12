@@ -10,6 +10,10 @@ import {
 import { canPublishMonitor } from '../modules/payments/application/queries/get-payout-eligibility.use-case.js';
 import { acquireEntityFence, withEntityFence } from '../core/tasks/domain-fence.js';
 
+export class MonitorContentPublicationBlockedError extends Error {
+  constructor() { super('MONITOR_CONTENT_INCOMPLETE'); }
+}
+
 export class MonitorPublicationBlockedError extends Error {
   constructor() {
     super('PAYMENT_ACCOUNT_REQUIRED_FOR_PUBLICATION');
@@ -110,6 +114,7 @@ export class MonitorRepository {
             teacherId: teacher.id,
             name: input.name,
             description: input.description || null,
+            ...(input.priceCents !== undefined ? { priceCents: input.priceCents } : {}),
             status: 'DRAFT',
             subjects: {
               create: input.subjects.map((subject, subjectIndex) => ({
@@ -823,6 +828,17 @@ export class MonitorRepository {
       if (!canPublishMonitor({ allowPublishWithoutPaymentAccount: monitor.allowPublishWithoutPaymentAccount, account: teacher.paymentAccounts[0] ?? null })) {
         throw new MonitorPublicationBlockedError();
       }
+      const subjects = await prisma.monitorSubject.findMany({
+        where: { monitorId },
+        select: {
+          documents: { where: { status: 'READY' }, select: { topicId: true } },
+          topics: { select: { id: true, questions: { take: 1, select: { id: true } } } },
+        },
+      });
+      const topics = subjects.flatMap((subject) => subject.topics.map((topic) => ({ topic, documents: subject.documents })));
+      if (topics.length === 0 || topics.some(({ topic, documents }) =>
+        !documents.some((document) => document.topicId === null || document.topicId === topic.id) || topic.questions.length === 0
+      )) throw new MonitorContentPublicationBlockedError();
     }
 
     await prisma.monitor.update({

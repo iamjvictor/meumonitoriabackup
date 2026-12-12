@@ -9,6 +9,7 @@ type PaymentSubscription = {
   id: string;
   studentId: string;
   providerSubscriptionId: string | null;
+  isDetachedMonthlyPix?: boolean;
   environment: string;
   status: string;
   cancelAtPeriodEnd: boolean;
@@ -74,7 +75,7 @@ export class PaymentSubscriptionService {
 
     const item = subscription.items.find((candidate) => candidate.monitorId === monitorId && candidate.status === 'ACTIVE');
     if (!item) throw new Error('SUBSCRIPTION_ITEM_NOT_FOUND');
-    if (!subscription.providerSubscriptionId) throw new Error('PROVIDER_SUBSCRIPTION_NOT_FOUND');
+    if (!subscription.providerSubscriptionId && !subscription.isDetachedMonthlyPix) throw new Error('PROVIDER_SUBSCRIPTION_NOT_FOUND');
 
     if (idempotencyKey && this.repository.findIdempotency) {
       if (previous?.state === 'FAILED') {
@@ -90,8 +91,10 @@ export class PaymentSubscriptionService {
     const cancelEntireSubscription = remaining.length === 0;
     if (!providerAlreadyConfirmed) {
       try {
-        console.info('Cancelamento de assinatura enviado ao provedor', { event: 'payments.subscription_cancellation_provider_started', studentId, subscriptionId, monitorId, cancelEntireSubscription });
-        if (cancelEntireSubscription) {
+        console.info('Processando cancelamento de assinatura', { event: 'payments.subscription_cancellation_started', studentId, subscriptionId, monitorId, cancelEntireSubscription, localOnly: !subscription.providerSubscriptionId });
+        if (!subscription.providerSubscriptionId) {
+          // PIX mensal é checkout avulso comprovado pelo fingerprint do pedido.
+        } else if (cancelEntireSubscription) {
           await this.provider.cancelSubscription({ subscriptionId: subscription.providerSubscriptionId });
         } else {
           const amount = remaining.reduce((sum, candidate) => sum + candidate.priceCentsSnapshot, 0);
@@ -111,7 +114,7 @@ export class PaymentSubscriptionService {
             throw new PaymentSubscriptionReconciliationError();
           }
         }
-        console.info('Cancelamento de assinatura confirmado pelo provedor', { event: 'payments.subscription_cancellation_provider_confirmed', studentId, subscriptionId, monitorId, cancelEntireSubscription });
+        console.info('Cancelamento preparado para persistência', { event: 'payments.subscription_cancellation_ready', studentId, subscriptionId, monitorId, cancelEntireSubscription, localOnly: !subscription.providerSubscriptionId });
       } catch (error) {
         if (!(error instanceof PaymentSubscriptionReconciliationError) && idempotencyKey) {
           await this.repository.failIdempotency?.(studentId, 'CANCEL_SUBSCRIPTION_ITEM', idempotencyKey);
