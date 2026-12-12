@@ -37,8 +37,8 @@ export type Link = {
   edition: Edition | null;
   candidates: string[];
   criterion: string;
-  /** Base do vínculo da prova: cadernos conferidos por texto ou leitura do ano. */
-  basis?: 'caderno' | 'ano';
+  /** Base do vínculo: cadernos oficiais conferidos por texto, leitura do ano ou QConcursos (terceiro, confiança média). */
+  basis?: 'caderno' | 'ano' | 'qconcursos';
 };
 export type LinkOrigin = 'prova inteira' | 'por item';
 

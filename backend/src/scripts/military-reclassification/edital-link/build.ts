@@ -1,7 +1,7 @@
 import { readSemicolon } from '../semicolon.js';
 import { conferProva, quantityState, type CountRow, type ProgramRow, type StructureRow } from './counts.js';
 import { editalSubjectKeys } from './subjects.js';
-import { linkProva, parseProva, specialtyKey, splitByItem, type Edition, type Link, type LinkOrigin, type Prova } from './link.js';
+import { linkProva, parseProva, specialtyKey, splitByItem, type Edition, type Link, type LinkOrigin, type LinkState, type Prova } from './link.js';
 import { canonicalBankSubject, fold } from './subjects.js';
 import { distinctQuestions } from './caderno-match.js';
 
@@ -95,7 +95,10 @@ export type BuildResult = {
   /** Vínculo por questão (id → edição), com o mesmo critério da linha da prova. */
   questions: Array<{ id: string; prova: Prova; link: Link; origin: LinkOrigin; cadernoEditions: string[] }>;
   counts: CountRow[];
+  /** Questões em que o QConcursos aponta edição diferente da que prevaleceu (caderno/ano) ou fora da família. */
+  qcConflicts: QcConflict[];
 };
+export type QcConflict = { id: string; prova: Prova; state: LinkState; edition: string | null; caderno: string[]; qc: string; reason: string };
 
 /** Famílias com prova diferente por especialidade/área; nas demais (ex.: CFS) a prova é comum e as partes se somam. */
 const SPECIALTY_FAMILIES = new Set(['EAGS', 'CFGS']);
@@ -121,6 +124,8 @@ export function titleSchoolDivergence(examName: string, school: string) {
 export function build(
   items: BankItem[], schools: ReadonlyMap<string, string>, editions: Edition[],
   structure: StructureRow[], program: ProgramRow[], caderno: ReadonlyMap<string, string[]>,
+  /** Edições apontadas pelo QConcursos por questão (já filtradas pela concordância); ausente = sem QC. */
+  qc?: ReadonlyMap<string, string[]>,
 ): BuildResult {
   const groups = new Map<string, BankItem[]>();
   for (const item of items) {
@@ -133,6 +138,45 @@ export function build(
     return subjects;
   };
   type Piece = { prova: Prova; link: Link; origin: LinkOrigin; group: BankItem[]; subjects: Map<string, number> };
+  const qcConflicts: QcConflict[] = [];
+  /**
+   * QConcursos como evidência secundária, só em questões não vinculadas: edição única do QC, do catálogo da família da
+   * prova, e compatível com o caderno da questão (se houver). Vínculo por caderno ou ano nunca é trocado; divergências
+   * vão para qcConflicts.
+   */
+  const withQc = (piece: Piece): Piece[] => {
+    if (!qc) return [piece];
+    const family = new Map(editions.filter((edition) => edition.family === piece.prova.family).map((edition) => [edition.edition, edition]));
+    const parts = new Map<string, { link: Link; items: BankItem[] }>();
+    for (const item of piece.group) {
+      const found = qc.get(item.id) ?? [];
+      const cadernoEditions = [...(caderno.get(item.id) ?? [])].sort();
+      const conflict = (reason: string) => qcConflicts.push({ id: item.id, prova: piece.prova, state: piece.link.state,
+        edition: piece.link.edition?.edition ?? null, caderno: cadernoEditions, qc: found.join(' | '), reason });
+      let link = piece.link;
+      if (found.length === 1) {
+        const target = found[0]!;
+        const edition = family.get(target);
+        if (piece.link.state === 'vinculado') {
+          if (piece.link.edition?.edition !== target) conflict(`vínculo por ${piece.link.basis === 'caderno' ? 'caderno oficial' : 'ano'} prevalece sobre o QC`);
+        } else if (!edition) conflict(`QC aponta ${target}, fora das edições ${piece.prova.family} do catálogo`);
+        else if (cadernoEditions.length && !cadernoEditions.includes(target)) conflict('caderno oficial prevalece: QC aponta edição fora das do caderno');
+        else {
+          link = { state: 'vinculado', edition, candidates: [target], basis: 'qconcursos',
+            criterion: cadernoEditions.length
+              ? `por item: QConcursos (terceiro), confiança média: escolhe ${target} entre as edições do caderno (${cadernoEditions.join(' | ')})`
+              : `por item: QConcursos (terceiro), confiança média: questão sem caderno oficial; prova do QC aponta ${target}` };
+        }
+      }
+      const key = JSON.stringify([link.state, link.edition?.edition ?? null, link.criterion]);
+      const part = parts.get(key) ?? { link, items: [] };
+      part.items.push(item);
+      parts.set(key, part);
+    }
+    if (parts.size === 1 && [...parts.values()][0]!.link === piece.link) return [piece];
+    return [...parts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, { link, items: part }]) =>
+      ({ prova: piece.prova, link, origin: 'por item' as const, group: part, subjects: subjectsOf(part) }));
+  };
   const linked = [...groups.keys()].sort().flatMap((key): Piece[] => {
     const group = groups.get(key)!;
     const first = group[0]!;
@@ -145,10 +189,10 @@ export function build(
     if (link.state === 'ambíguo' && link.basis === 'caderno') {
       return splitByItem(prova, editions, itemEditions).map(({ indexes, link: partLink }) => {
         const part = indexes.map((index) => group[index]!);
-        return { prova, link: partLink, origin: 'por item', group: part, subjects: subjectsOf(part) };
-      });
+        return { prova, link: partLink, origin: 'por item' as const, group: part, subjects: subjectsOf(part) };
+      }).flatMap(withQc);
     }
-    return [{ prova, link, origin: 'prova inteira', group, subjects: subjectsOf(group) }];
+    return withQc({ prova, link, origin: 'prova inteira', group, subjects: subjectsOf(group) });
   });
   const questions: BuildResult['questions'] = linked.flatMap(({ prova, link, origin, group }) =>
     group.map((item) => ({ id: item.id, prova, link, origin, cadernoEditions: [...(caderno.get(item.id) ?? [])].sort() })));
@@ -222,7 +266,8 @@ export function build(
   const order = (row: BuildResult['provas'][number]) => JSON.stringify([row.prova.examName, row.prova.year, row.prova.board, row.link.state, row.link.edition?.edition ?? '', row.link.criterion]);
   provas.sort((a, b) => order(a).localeCompare(order(b)));
   questions.sort((a, b) => a.id.localeCompare(b.id));
-  return { provas, questions, counts };
+  qcConflicts.sort((a, b) => a.id.localeCompare(b.id) || a.qc.localeCompare(b.qc));
+  return { provas, questions, counts, qcConflicts };
 }
 
 export function normalizationRows(result: BuildResult) {

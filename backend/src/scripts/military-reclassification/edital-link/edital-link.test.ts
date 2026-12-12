@@ -464,3 +464,117 @@ test('modalidades antigas (CFS-B, EAGS-B, EAGS-ME-B) são parte comum do caderno
   assert.deepEqual([...editalSubjects(e, eagsb, eRows, []).quantities!.entries()].map(([k, v]) => [k, v.objective]).sort(),
     [['Específica da especialidade', 60], ['Língua Portuguesa', 40]]);
 });
+
+test('QConcursos: nome da prova vira família/turma e o ano é lido como aplicação ou título', async () => {
+  const { parseQcProva, qcProvaEditions } = await import('./qconcursos.js');
+  assert.deepEqual(parseQcProva(2020, 'Aeronáutica - 2020 - EEAR - Sargento da Aeronáutica - Controle de Tráfego Aéreo (Turma 1)'), { year: 2020, family: 'CFS', turma: 1 });
+  assert.deepEqual(parseQcProva(2021, 'Aeronáutica - 2021 - EEAR - Eletrônica'), { year: 2021, family: 'EAGS', turma: null });
+  assert.deepEqual(parseQcProva(2016, 'Aeronáutica - 2016 - EEAR - Sargento da Aeronáutica - Guarda e Segurança'), { year: 2016, family: 'CFS', turma: null });
+  assert.equal(parseQcProva(2022, 'Aeronáutica - 2022 - EEAR - Sargento da Aeronáutica').family, null, 'sem área: família desconhecida');
+  const eear = [
+    edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2022', titleYear: 2022, applicationYear: 2021 }),
+    edition({ family: 'CFS', school: 'EEAR', edition: 'CFS 1/2021', titleYear: 2021, applicationYear: 2020 }),
+    edition({ family: 'CFS', school: 'EEAR', edition: 'CFS 2/2021', titleYear: 2021, applicationYear: 2020 }),
+    edition({ family: 'CFS', school: 'EEAR', edition: 'CFS-B 2017', titleYear: 2017, applicationYear: null }),
+  ];
+  assert.deepEqual(qcProvaEditions(2021, 'Aeronáutica - 2021 - EEAR - Eletrônica', eear, 'aplicacao'), ['EAGS 2022']);
+  assert.deepEqual(qcProvaEditions(2021, 'Aeronáutica - 2021 - EEAR - Eletrônica', eear, 'titulo'), []);
+  assert.deepEqual(qcProvaEditions(2020, 'Aeronáutica - 2020 - EEAR - Controle de Tráfego Aéreo (Turma 2)', eear, 'aplicacao'), ['CFS 2/2021'], 'turma = número do CFS');
+  assert.deepEqual(qcProvaEditions(2020, 'Aeronáutica - 2020 - EEAR - Controle de Tráfego Aéreo', eear, 'aplicacao'), ['CFS 1/2021', 'CFS 2/2021'], 'sem turma: duas edições');
+  assert.deepEqual(qcProvaEditions(2016, 'Aeronáutica - 2016 - EEAR - Controle de Tráfego Aéreo', eear, 'aplicacao'), [], 'edição sem ano de aplicação no catálogo não é inferida');
+});
+
+test('QConcursos: concordância com cadernos decide a convenção do ano e bloqueia o uso abaixo do mínimo', async () => {
+  const { decideQc, qcAgreement, parseQcEvidence, QC_MIN_COMPARED } = await import('./qconcursos.js');
+  const eags = [2020, 2021, 2022].map((year) => edition({ family: 'EAGS', school: 'EEAR', edition: `EAGS ${year}`, titleYear: year, applicationYear: year - 1 }));
+  const ids = Array.from({ length: QC_MIN_COMPARED }, (_, i) => `c${i}`);
+  const caderno = new Map(ids.map((id) => [id, ['EAGS 2022']]));
+  const evidence = ids.map((id) => ({ id, q: `Q${id}`, score: 0.9, provas: [{ ano: 2021, prova: 'Aeronáutica - 2021 - EEAR - Radiologia' }] }));
+  const ok = decideQc(evidence, eags, caderno);
+  assert.equal(ok.convention, 'aplicacao');
+  assert.equal(ok.usable, true);
+  assert.deepEqual([ok.byConvention.aplicacao.agree, ok.byConvention.aplicacao.compared], [100, 100]);
+  assert.deepEqual([ok.byConvention.titulo.agree, ok.byConvention.titulo.compared], [0, 100]);
+  assert.match(ok.reason, /100\/100 \(100\.0%\) com ano do QC = ano de aplicação/);
+  // Abaixo do mínimo de concordância: 10% de discordância.
+  const noisy = evidence.map((row, i) => i < 10 ? { ...row, provas: [{ ano: 2019, prova: 'Aeronáutica - 2019 - EEAR - Radiologia' }] } : row);
+  assert.equal(decideQc(noisy, eags, caderno).usable, false);
+  // Poucas questões comparáveis.
+  assert.equal(decideQc(evidence.slice(0, 10), eags, caderno).usable, false);
+  // Score abaixo de 0,5 é ignorado; questão com QC ambíguo não entra na comparação.
+  assert.equal(decideQc(evidence.map((row) => ({ ...row, score: 0.4 })), eags, caderno).byConvention.aplicacao.compared, 0);
+  const multi = qcAgreement(new Map([['c0', ['EAGS 2021', 'EAGS 2022']]]), caderno);
+  assert.deepEqual([multi.compared, multi.qcMultiple], [0, 1]);
+  assert.throws(() => parseQcEvidence('{"id":"a","q":"Q1","score":1,"provas":[],"txt":"enunciado"}'), /não pode trazer enunciado/);
+});
+
+test('QConcursos: só vincula pendentes, nunca troca caderno nem ano, e registra conflitos', () => {
+  const names = ['EEAR - EAGS - Especialidade: Obras - 2021', 'EEAR - EAGS - Especialidade: Obras - 2022'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2021;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const eags = [2021, 2022].map((year) => edition({ family: 'EAGS', school: 'EEAR', edition: `EAGS ${year}`, titleYear: year,
+    applicationYear: year - 1, structureSchool: 'EEAR', structureEdition: `EAGS ${year}` }));
+  const make = (name: string, year: number, prefix: string, n: number): BankItem[] => Array.from({ length: n }, (_, i) =>
+    ({ id: `${prefix}${String(i).padStart(2, '0')}`, exam_name: name, exam_year: year, board: 'DIRENS', institution: 'EEAR', subject: 'Engenharia Civil' }));
+  // Prova misturada (por item): m00-m04 caderno 2021; m05-m08 caderno 2022; m09 caderno 2021+2022; m10-m11 sem caderno.
+  const mixed = make(names[0]!, 2021, 'm', 12);
+  const whole = make(names[1]!, 2022, 'w', 3);
+  const caderno = new Map<string, string[]>([
+    ...mixed.slice(0, 5).map((item) => [item.id, ['EAGS 2021']] as [string, string[]]),
+    ...mixed.slice(5, 9).map((item) => [item.id, ['EAGS 2022']] as [string, string[]]),
+    [mixed[9]!.id, ['EAGS 2021', 'EAGS 2022']],
+    ...whole.map((item) => [item.id, ['EAGS 2022']] as [string, string[]]),
+  ]);
+  const qc = new Map<string, string[]>([
+    ['m00', ['EAGS 2022']], // vinculado por caderno a 2021: caderno prevalece, conflito
+    ['m09', ['EAGS 2022']], // ambíguo por item: QC escolhe entre as edições do caderno
+    ['m10', ['EAGS 2021']], // sem caderno: QC vincula
+    ['m11', ['EAGS 2030']], // fora do catálogo: conflito, segue pendente
+    ['w00', ['EAGS 2022']], // concorda com o caderno: nada muda
+  ]);
+  const rows: StructureRow[] = [2021, 2022].map((year) => ({ escola: 'EEAR', edicao: `EAGS ${year} (caderno)`,
+    modalidade_especialidade: 'Estágio (EAGS) – Obras', dia_fase: 'Prova escrita', materia: 'Específica da especialidade', n_objetivas: 10, n_discursivas: 0 }));
+  const items = [...mixed, ...whole];
+  const without = build(items, parseTriage(triage), eags, rows, [], caderno);
+  const result = build(items, parseTriage(triage), eags, rows, [], caderno, qc);
+  const byId = new Map(result.questions.map((question) => [question.id, question]));
+  const before = new Map(without.questions.map((question) => [question.id, question]));
+
+  assert.equal(byId.get('m00')!.link.edition?.edition, 'EAGS 2021', 'caderno oficial prevalece');
+  assert.equal(byId.get('m00')!.link.basis, 'caderno');
+  assert.equal(byId.get('m09')!.link.state, 'vinculado');
+  assert.equal(byId.get('m09')!.link.basis, 'qconcursos');
+  assert.match(byId.get('m09')!.link.criterion, /QConcursos \(terceiro\), confiança média: escolhe EAGS 2022 entre as edições do caderno/);
+  assert.equal(byId.get('m10')!.link.edition?.edition, 'EAGS 2021');
+  assert.match(byId.get('m10')!.link.criterion, /questão sem caderno oficial/);
+  assert.equal(byId.get('m11')!.link.state, 'pendente: sem caderno');
+  for (const [id, question] of before) {
+    if (question.link.state === 'vinculado') assert.equal(byId.get(id)!.link.edition?.edition, question.link.edition?.edition, `vínculo de ${id} preservado`);
+  }
+  assert.deepEqual(result.qcConflicts.map((row) => [row.id, row.reason]), [
+    ['m00', 'vínculo por caderno oficial prevalece sobre o QC'],
+    ['m11', 'QC aponta EAGS 2030, fora das edições EAGS do catálogo'],
+  ]);
+  assert.equal(result.questions.length, items.length);
+  assert.equal(result.provas.reduce((sum, row) => sum + row.items, 0), items.length);
+  assert.equal(result.counts.reduce((sum, row) => sum + row.bank, 0), items.length);
+  // Sem QC o resultado é idêntico ao da v6.
+  assert.deepEqual(build(items, parseTriage(triage), eags, rows, [], caderno, undefined), without);
+});
+
+test('QConcursos: prova ambígua pelo ano é dividida por item; o resto segue ambíguo', () => {
+  const name = 'EEAR - Aeronáutica - Sargento da Aeronáutica - Área Enfermagem - 2019';
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    `EEAR;EEAR;;1;2019;x;Prova: ${name} | banca: DIRENS;-`].join('\n');
+  const eags = [2019, 2020].map((year) => edition({ family: 'EAGS', school: 'EEAR', edition: `EAGS ${year}`, titleYear: year,
+    applicationYear: year - 1, structureSchool: 'EEAR', structureEdition: `EAGS ${year}` }));
+  const items: BankItem[] = Array.from({ length: 4 }, (_, i) => ({ id: `a${i}`, exam_name: name, exam_year: 2019, board: 'DIRENS', institution: 'EEAR', subject: 'Enfermagem' }));
+  const plain = build(items, parseTriage(triage), eags, [], [], new Map());
+  assert.equal(plain.provas[0]!.link.state, 'ambíguo');
+  const result = build(items, parseTriage(triage), eags, [], [], new Map(), new Map([['a0', ['EAGS 2019']], ['a1', ['EAGS 2019']], ['a2', ['EAGS 2019', 'EAGS 2020']]]));
+  assert.deepEqual(result.provas.map((row) => [row.origin, row.link.state, row.link.edition?.edition ?? null, row.items]), [
+    ['por item', 'ambíguo', null, 2],
+    ['por item', 'vinculado', 'EAGS 2019', 2],
+  ]);
+  assert.equal(result.qcConflicts.length, 0, 'QC com duas edições não decide nem conflita');
+});

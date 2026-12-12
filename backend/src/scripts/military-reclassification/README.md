@@ -40,7 +40,8 @@ node --import tsx src/scripts/military-reclassification/edital-link/run.ts \
   --entrada /caminho/privado/insumos --saida /caminho/novo \
   --edicoes edicoes-edital.csv --estrutura estrutura-provas-edital.csv \
   --programa aeronautica.csv --programa marinha.csv --programa exercito.csv --programa ita.csv \
-  --cadernos confronto-eags-local.jsonl --cadernos-edicao aeronautica-confronto-cadernos.csv
+  --cadernos confronto-eags-local.jsonl --cadernos-edicao aeronautica-confronto-cadernos.csv \
+  [--qconcursos evidencia-qc-eear.jsonl]
 ```
 
 - Prova = `exam_name` + ano + banca + instituição; a escola vem da triagem. Estados: `vinculado` (uma única edição pelo ano do título e pelo ano de aplicação, ou caderno conferido por texto apontando uma só edição), `ambíguo` (leituras do ano ou cadernos apontam edições diferentes) e `sem edital do ano`.
@@ -50,5 +51,6 @@ node --import tsx src/scripts/military-reclassification/edital-link/run.ts \
 - `run-caderno-match.ts` confronta cada enunciado com os cadernos oficiais (sequências de 8 palavras NFKD, ≥60%, mínimo 3) e lê a edição do cabeçalho do caderno ou, sem ela, da pasta da lista oficial no nome do arquivo. Vínculo por caderno exige ≥3 itens, ≥90% numa edição e ≥50% da prova casada; o critério do `ambíguo` diz o motivo (`mistura de edições`, `cobertura baixa`, `poucos itens casados`).
 - Vínculo por item: prova sem edição dominante nos cadernos é dividida pelo caderno de cada questão. `vinculo-prova-edital.csv` tem uma linha por prova×edição, com `origem_vinculo` (`prova inteira` ou `por item`); os estados por item são `vinculado`, `ambíguo por item` (várias edições ou edição fora do catálogo) e `pendente: sem caderno`. `vinculo-questao-edital.csv` traz id → edição com o mesmo critério (entrada da reclassificação de tópicos). As somas são verificadas por assert.
 - Unidades vinculadas (mesma edição e área: especialidade no EAGS/CFGS; BCT ou demais no CFS) conferem questões distintas (`n_banco_distintas`).
+- `--qconcursos` (v7): evidência secundária do QConcursos (terceiro, confiança média), uma linha por casamento QC→banco sem enunciado (`{id, q, score, provas:[{ano, prova}]}`). O nome da prova no QC dá família (especialidade do EAGS → EAGS; tráfego aéreo, aeronavegantes, guarda e segurança → CFS; sem área → ignorada) e turma (`Turma N` = CFS N/AAAA). O ano do QC é comparado com o ano de aplicação e com o do título do catálogo; vale a leitura de maior concordância com os cadernos oficiais, e o QC só é usado se concordar em ≥95% de ≥100 questões com caderno. Edição sem ano de aplicação no catálogo não é inferida. O QC só vincula questões não vinculadas, com edição única do catálogo da família da prova e compatível com o caderno da questão; caderno ou ano nunca são trocados, e as divergências vão para `conflitos-qconcursos.csv`. As saídas ganham `base_vinculo` (`caderno oficial`, `ano do edital`, `QConcursos (terceiro)`) e `confianca` (alta/média). Disciplinas e assuntos do QC não são usados.
 - Prova de sargento cadastrada sob EPCAR/AFA segue a regra de família da EEAR (o título prevalece sobre a escola).
 - Na parte comum do EAGS, somada entre especialidades, o estado usa `n_banco_distintas`: a mesma questão cadastrada em várias especialidades conta uma vez (enunciado parecido **e** alternativas coincidentes, para não fundir questões diferentes do mesmo texto-base).
