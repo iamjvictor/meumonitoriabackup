@@ -1,0 +1,16 @@
+description: Duração (s) de cada vídeo codificado na escada 720p+360p pelo job video-processor.
+filter: resource.type="cloud_run_job" AND jsonPayload.event="video.hls_encoded"
+valueExtractor: EXTRACT(jsonPayload.durationSeconds)
+labelExtractors:
+  delivery: EXTRACT(jsonPayload.delivery)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: s
+  labels:
+    - key: delivery
+bucketOptions:
+  exponentialBuckets:
+    numFiniteBuckets: 16
+    growthFactor: 2
+    scale: 30

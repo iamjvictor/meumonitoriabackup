@@ -1,0 +1,16 @@
+description: Segundos de videoaula assistidos (heartbeat do player, a cada ~60 s e ao pausar/sair).
+filter: resource.type="cloud_run_revision" AND jsonPayload.event="video.watch_heartbeat"
+valueExtractor: EXTRACT(jsonPayload.watchedSeconds)
+labelExtractors:
+  delivery: EXTRACT(jsonPayload.delivery)
+  level: EXTRACT(jsonPayload.level)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: s
+  labels:
+    - key: delivery
+    - key: level
+bucketOptions:
+  explicitBuckets:
+    bounds: [5, 15, 30, 45, 60, 90, 120, 300, 900]

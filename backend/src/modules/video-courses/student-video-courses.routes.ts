@@ -9,12 +9,20 @@ import { createPresignedVideoReadUrl } from './storage/s3-upload.service.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
 import { courseMaterialContentDisposition } from './services/course-material-validation.js';
-import { playbackAssetPath, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
+import { countHlsSegments, countingStream, playbackAssetPath, playbackDeliveryFromEnv, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
+import type { VideoDelivery } from './storage/r2-video-delivery.js';
+import { consoleVideoTelemetry, type VideoTelemetry } from './services/video-telemetry.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage };
+type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry };
 
 const uuid = z.string().uuid();
+const heartbeatSchema = z.object({
+  positionSeconds: z.number().finite().min(0).max(86_400),
+  watchedSeconds: z.number().finite().min(0).max(3_600),
+  level: z.enum(['720p', '360p']).optional(),
+  bufferingMs: z.number().int().min(0).max(3_600_000).optional(),
+}).strict();
 
 function fail(code: string, statusCode: number, publicMessage: string): never {
   throw new AppError({ code, statusCode, publicMessage });
@@ -50,6 +58,8 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
   const now = dependencies.now ?? (() => new Date());
   const courseMaterialStorage = dependencies.courseMaterialStorage ?? createGoogleCourseMaterialStorage(storageEnv);
   const courseVideoStorage = dependencies.courseVideoStorage ?? createCourseVideoGcsStorage(storageEnv);
+  const videoDelivery = dependencies.videoDelivery !== undefined ? dependencies.videoDelivery : playbackDeliveryFromEnv(storageEnv);
+  const telemetry = dependencies.telemetry ?? consoleVideoTelemetry;
 
   app.addHook('onRequest', dependencies.auth ?? authMiddleware);
 
@@ -237,6 +247,26 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     return { data: { playbackUrl: absoluteApiUrl(request, `${apiPath}/${encodeURIComponent(manifestName)}`), captions: [] } };
   });
 
+  /** Telemetria de consumo: o player envia um pulso a cada ~60 s e ao pausar/sair. Só registra log estruturado. */
+  app.post<{ Params: { courseId: string; lessonId: string } }>('/:courseId/lessons/:lessonId/playback/heartbeat', async (request, reply) => {
+    const studentId = await studentIdFor(request.user);
+    const { courseId, lessonId } = request.params;
+    if (!uuid.safeParse(lessonId).success) fail('LESSON_NOT_FOUND', 404, 'Aula não encontrada.');
+    const parsed = heartbeatSchema.safeParse(request.body ?? {});
+    if (!parsed.success) fail('VIDEO_HEARTBEAT_INVALID', 400, 'Dados de reprodução inválidos.');
+    const enrollment = await accessibleCourse(studentId, courseId);
+    const lesson = await db.videoCourseLesson.findFirst({
+      where: { id: lessonId, module: { courseId } },
+      include: { videos: { orderBy: { version: 'desc' }, take: 1 } },
+    });
+    if (!lesson) fail('LESSON_NOT_FOUND', 404, 'Aula não encontrada.');
+    const video = lesson.videos[0];
+    telemetry('video.watch_heartbeat', { studentId, courseId: enrollment.course.id, lessonId: lesson.id, videoId: video?.id ?? null,
+      delivery: videoDelivery?.provider ?? 'gcs-proxy', ...parsed.data!,
+    });
+    return reply.code(204).send();
+  });
+
   app.get<{ Params: { courseId: string; lessonId: string; '*': string } }>('/:courseId/lessons/:lessonId/playback/*', async (request, reply) => {
     const studentId = await studentIdFor(request.user);
     const { courseId, lessonId } = request.params;
@@ -259,10 +289,14 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     if (isManifest) {
       if (!video.outputKey.toLowerCase().endsWith('.m3u8')) fail('VIDEO_MANIFEST_INVALID', 502, 'O processador não retornou uma lista HLS válida.');
       const apiPath = `/api/v1/student/courses/${enrollment.course.id}/lessons/${lesson.id}/playback`;
-      const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath);
+      const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath,
+        videoDelivery ? (asset) => videoDelivery.presignGet(`${outputPrefix}${asset}`, now()) : undefined);
+      telemetry('video.playback_manifest', { audience: 'student', studentId, courseId: enrollment.course.id, lessonId: lesson.id,
+        videoId: video.id, playlist: assetPath, segments: countHlsSegments(text), delivery: videoDelivery?.provider ?? 'gcs-proxy' });
       return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(text);
     }
+    const counted = countingStream(objectStream!, (bytes) => telemetry('video.proxy_segment', { audience: 'student', videoId: video.id, bytes }));
     const contentType = assetPath.endsWith('.m4s') ? 'video/iso.segment' : assetPath.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream';
-    return reply.header('Content-Type', contentType).header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(objectStream!);
+    return reply.header('Content-Type', contentType).header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(counted);
   });
 }

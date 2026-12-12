@@ -1,0 +1,12 @@
+description: Tempo de codificação (ms) por vídeo no job video-processor (custo de CPU do Cloud Run Job).
+filter: resource.type="cloud_run_job" AND jsonPayload.event="video.hls_encoded"
+valueExtractor: EXTRACT(jsonPayload.encodeMs)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: ms
+bucketOptions:
+  exponentialBuckets:
+    numFiniteBuckets: 20
+    growthFactor: 2
+    scale: 1000

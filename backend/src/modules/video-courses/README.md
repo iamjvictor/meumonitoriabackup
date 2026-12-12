@@ -44,6 +44,14 @@ A migração `20261126000100_video_courses` cria catálogo, módulos, aulas, ver
 Defina na API e no worker:
 
 - `COURSE_VIDEOS_GCS_BUCKET`: bucket privado de origem e saída HLS (homologação indicada: `meumonitoria-hml-videoaulas`).
+- Escada HLS: toda aula é recodificada em 720p (CRF 23, teto 1,8 Mb/s) e 360p (CRF 26, teto 600 kb/s), segmentos de 6 s,
+  `hls/master.m3u8` + `hls/720p/` + `hls/360p/`. O player troca de qualidade pela conexão. Sem upscale.
+- `R2_ACCOUNT_ID`, `R2_VIDEOS_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (opcional `R2_PLAYBACK_URL_TTL_SECONDS`, padrão 6 h):
+  com tudo preenchido, o job também publica o HLS no Cloudflare R2. Configuração parcial é erro.
+- `VIDEO_PLAYBACK_DELIVERY=r2`: a API continua servindo as playlists (autenticadas, matrícula revalidada a cada pedido),
+  mas os segmentos viram URLs assinadas do R2 (egress grátis). Qualquer outro valor = proxy da API (rollback imediato).
+  Antes de ligar, rode `src/scripts/video-r2/sync-hls-to-r2.ts --apply` para copiar vídeos antigos.
+- Observabilidade: `cloudrun/observability/video/README.md`.
 - `GOOGLE_CLOUD_PROJECT` (ou projeto detectado por ADC).
 - Application Default Credentials ou Workload Identity no runtime; não use chave JSON no código ou frontend.
 - `STORAGE_EMULATOR_HOST` somente no ambiente de teste local.

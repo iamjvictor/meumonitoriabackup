@@ -16,12 +16,14 @@ import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/
 import { validateCourseCover } from './services/cover-validation.js';
 import { COURSE_MATERIAL_MAX_BYTES, courseMaterialContentDisposition, sanitizeCourseMaterialFileName, validateCourseMaterial } from './services/course-material-validation.js';
 import { loadTranscriptStatuses, NO_TRANSCRIPT } from './transcription/transcript-repository.js';
-import { playbackAssetPath, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
+import { countHlsSegments, countingStream, playbackAssetPath, playbackDeliveryFromEnv, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
+import type { VideoDelivery } from './storage/r2-video-delivery.js';
+import { consoleVideoTelemetry, type VideoTelemetry } from './services/video-telemetry.js';
 
 export { rewriteHlsManifest } from './services/hls-playback.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; pricingPolicy?: PricingPolicy; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; enqueueVideo?: (input: { videoId: string; version: number; requestId: string }) => Promise<boolean> };
+type Dependencies = { db?: Db; pricingPolicy?: PricingPolicy; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry; enqueueVideo?: (input: { videoId: string; version: number; requestId: string }) => Promise<boolean> };
 const uuid = z.string().uuid();
 const titleBody = z.object({ title: z.string().trim().min(1).max(180) });
 const moduleBody = z.object({ title: z.string().trim().min(1).max(180), subjectId: uuid.nullable().optional() }).strict();
@@ -132,6 +134,8 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
   const now = dependencies.now ?? (() => new Date());
   const courseMaterialStorage = dependencies.courseMaterialStorage ?? createGoogleCourseMaterialStorage(storageEnv);
   const courseVideoStorage = dependencies.courseVideoStorage ?? createCourseVideoGcsStorage(storageEnv);
+  const videoDelivery = dependencies.videoDelivery !== undefined ? dependencies.videoDelivery : playbackDeliveryFromEnv(storageEnv);
+  const telemetry = dependencies.telemetry ?? consoleVideoTelemetry;
   // R1: com TASK_QUEUE_DRIVER_VIDEO_PROCESSING=cloudtasks, cada pedido de processamento vira uma tarefa; em legado, o worker por polling.
   const enqueueVideo = dependencies.enqueueVideo ?? (async (input: { videoId: string; version: number; requestId: string }) => {
     const [{ getTaskQueue }, { enqueueVideoProcessing }] = await Promise.all([import('../../core/tasks/index.js'), import('../../core/tasks/producer.js')]);
@@ -529,11 +533,15 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (isManifest) {
       if (!manifestKey.toLowerCase().endsWith('.m3u8')) fail('VIDEO_MANIFEST_INVALID', 502, 'O processador não retornou uma lista HLS válida.');
       const apiPath = `/api/v1/teachers/me/courses/${courseId}/lessons/${lessonId}/playback`;
-      const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath);
+      const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath,
+        videoDelivery ? (asset) => videoDelivery.presignGet(`${outputPrefix}${asset}`, now()) : undefined);
+      telemetry('video.playback_manifest', { audience: 'teacher', courseId, lessonId, videoId: video.id, playlist: assetPath,
+        segments: countHlsSegments(text), delivery: videoDelivery?.provider ?? 'gcs-proxy' });
       return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(text);
     }
+    const counted = countingStream(objectStream!, (bytes) => telemetry('video.proxy_segment', { audience: 'teacher', videoId: video.id, bytes }));
     const contentType = assetPath.endsWith('.m4s') ? 'video/iso.segment' : assetPath.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream';
-    return reply.header('Content-Type', contentType).header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(objectStream!);
+    return reply.header('Content-Type', contentType).header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(counted);
   });
 
   app.get('/:courseId/offer-preview', async (request) => {
