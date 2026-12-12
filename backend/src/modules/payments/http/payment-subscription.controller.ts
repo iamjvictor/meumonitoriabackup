@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AppError } from '../../../core/errors/app-error.js';
 import type { PaymentSubscriptionRepository } from '../infrastructure/persistence/payment-subscription.repository.js';
 import type { PaymentSubscriptionService } from '../application/services/payment-subscription.service.js';
-import { PaymentSubscriptionProviderError, PaymentSubscriptionReconciliationError } from '../application/services/payment-subscription.service.js';
+import { AnnualPixNotRecurringError, PaymentSubscriptionProviderError, PaymentSubscriptionReconciliationError } from '../application/services/payment-subscription.service.js';
 
 const paramsSchema = z.object({ subscriptionId: z.string().uuid(), monitorId: z.string().uuid() });
 
@@ -54,6 +54,13 @@ export class PaymentSubscriptionController {
       console.info('Cancelamento de assinatura confirmado', { event: 'payments.subscription_cancellation_completed', requestId: request.id, studentId, subscriptionId: parsed.data.subscriptionId, monitorId: parsed.data.monitorId, endsAt: data.endsAt });
       return reply.send({ data });
     } catch (error) {
+      if (error instanceof AnnualPixNotRecurringError) {
+        throw new AppError({
+          code: 'PIX_ANNUAL_NOT_RECURRING',
+          statusCode: 409,
+          publicMessage: 'A compra anual por Pix é avulsa e não tem renovação automática. O período já pago continua válido.',
+        });
+      }
       if (error instanceof PaymentSubscriptionProviderError) {
         throw new AppError({ code: 'PAYMENT_PROVIDER_ERROR', statusCode: 503, publicMessage: 'Não foi possível confirmar o cancelamento com a operadora. Tente novamente em alguns instantes.' });
       }
