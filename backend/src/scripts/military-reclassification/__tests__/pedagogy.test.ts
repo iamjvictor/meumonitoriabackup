@@ -66,18 +66,45 @@ test('aprofunda apenas com tarefa e caminho compatível, sem inferir pela palavr
   assert.equal(classifyPedagogy(english).candidates.subtopic?.value, 'Verbos | Verbs');
   assert.deepEqual(classifyPedagogy({ ...english, statement: 'The verb tense appears in the passage. What is its theme?' }).candidates, {});
   assert.deepEqual(classifyPedagogy({ ...english, current: { subject: 'Língua Inglesa', topic: 'Verbos | Verbs', subtopic: null } }).candidates, {});
-  const portuguese = { ...item('Com base no texto pode-se inferir qual ideia?'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  const portuguese = { ...item('Identifique o pressuposto presente no texto.'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
   assert.equal(classifyPedagogy(portuguese).candidates.subtopic?.value, 'Pressupostos e subentendidos');
   assert.deepEqual(classifyPedagogy({ ...portuguese, statement: 'O texto menciona que é possível inferir. Qual o nome do autor?' }).candidates, {});
 });
 
-test('ignora inferência em afirmativa numerada e reconhece leitura da perspectiva do autor', () => {
+test('não confunde afirmativas, referência textual ou juros com o pedido pedagógico', () => {
+  const checks = [
+    ['Língua Portuguesa', 'Interpretação de Texto', 'III. Da fala subentende-se que ele estava triste. IV. O texto é narrativo. Estão corretas'],
+    ['Língua Portuguesa', 'Interpretação de Texto', 'Com base no texto, infere-se que o título resume o tema central.'],
+    ['Língua Inglesa', 'Gramática - Língua Inglesa', 'Select the correct statement about the verb tense used by the author.'],
+    ['Língua Inglesa', 'Gramática - Língua Inglesa', 'Choose the option that is correct about what the pronoun it refers to.'],
+    ['Matemática', null, 'Calcule a porcentagem de acréscimo no pagamento a prazo com juros compostos.'],
+  ] as const;
+  for (const [subject, topic, statement] of checks) {
+    const input = item(statement); input.current = { subject, topic, subtopic: null };
+    assert.deepEqual(classifyPedagogy(input).candidates, {});
+  }
+});
+
+test('exige alternativas compatíveis para a tarefa específica de completar verbo to be', () => {
+  const base = { ...item('Complete the sentence with the correct form of the verb to be.'), current: { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: null }, alternatives: ['is', 'are', 'were'] };
+  assert.equal(classifyPedagogy(base).candidates.subtopic?.value, 'Verbos | Verbs');
+  assert.deepEqual(classifyPedagogy({ ...base, alternatives: ['happy', 'sad', 'tired'] }).candidates, {});
+  assert.deepEqual(classifyPedagogy({ ...base, alternatives: ['is', 'is'] }).candidates, {});
+});
+
+test('reconhece leitura da perspectiva do autor sem propor subtópico', () => {
+  const base = { ...item('A partir do texto depreende-se que o autor desaprova a decisão:'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  const result = classifyPedagogy(base);
+  assert.deepEqual(result.candidates, {});
+  assert.equal(result.sufficientTopic?.value, 'Interpretação de Texto');
+});
+
+test('distingue tema central de pressuposição explícita mesmo quando o autor é mencionado', () => {
   const base = { ...item(''), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
-  const numbered = classifyPedagogy({
-    ...base, statement: 'I. Subentende-se que a personagem veio a pé. II. O título é curto. Assinale as afirmações corretas.',
-  });
-  assert.deepEqual(numbered.candidates, {});
-  const perspective = classifyPedagogy({ ...base, statement: 'A partir do texto depreende-se que o autor desaprova a decisão:' });
-  assert.deepEqual(perspective.candidates, {});
-  assert.equal(perspective.sufficientTopic?.value, 'Interpretação de Texto');
+  const theme = classifyPedagogy({ ...base, statement: 'Infere-se que o título resume o tema central.' });
+  assert.deepEqual(theme.candidates, {});
+  assert.equal(theme.sufficientTopic?.value, 'Interpretação de Texto');
+  const presupposition = classifyPedagogy({ ...base, statement: 'Depreende-se que o autor pressupõe um fato: identifique a pressuposição.' });
+  assert.equal(presupposition.candidates.subtopic?.value, 'Pressupostos e subentendidos');
+  assert.equal(presupposition.sufficientTopic, undefined);
 });

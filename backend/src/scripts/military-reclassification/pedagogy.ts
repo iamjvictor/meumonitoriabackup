@@ -12,9 +12,10 @@ const rules = [
   { subject: 'Química', topic: 'Química Cinética', id: 'quimica-cinetica-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bvelocidade (?:media )?(?:da|de uma) reacao quimica\b/ },
   { subject: 'Biologia', topic: 'Genética', id: 'biologia-genetica-tarefa', pattern: /\b(?:determine|identifique|indique)\b[^.!?]{0,100}\bgenotipo (?:dos?|das?) (?:individuos?|descendentes?)\b/ },
   { subject: 'Geografia', topic: 'Cartografia', id: 'geografia-cartografia-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bescala (?:cartografica|do mapa)\b/ },
-  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Verbos | Verbs', id: 'ingles-tempo-verbal-tarefa', pattern: /\b(?:choose|select|identify|complete)\b[^.!?]{0,120}\b(?:correct|appropriate|suitable)\b[^.!?]{0,80}\b(?:verb tense|tense of the verb|verbal tense)\b/ },
-  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Pronomes | Pronouns', id: 'ingles-pronome-tarefa', pattern: /\b(?:choose|select|identify)\b[^.!?]{0,120}\b(?:correct|appropriate|suitable)\b[^.!?]{0,80}\bpronoun\b/ },
-  { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: 'Pressupostos e subentendidos', id: 'portugues-inferencia-tarefa', pattern: /\b(?:(?:a partir do texto|com base no texto|segundo o texto)\b[^.!?]{0,100}\b(?:infere.se|pode.se inferir|depreende.se|subentende.se)|(?:infere.se|pode.se inferir|depreende.se|subentende.se) que)\b/ },
+  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Verbos | Verbs', id: 'ingles-to-be-alternativas', pattern: /\bcomplete\b[^.!?]{0,100}\b(?:correct|appropriate) form of (?:the )?verb (?:to )?be\b/ },
+  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Verbos | Verbs', id: 'ingles-tempo-verbal-tarefa', pattern: /\b(?:choose|select|identify)\s+(?:the\s+)?(?:correct|appropriate|suitable)\s+(?:verb tense|tense of the verb|verbal tense)\b/ },
+  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Pronomes | Pronouns', id: 'ingles-pronome-tarefa', pattern: /\b(?:choose|select|identify)\s+(?:the\s+)?(?:correct|appropriate|suitable)\s+pronoun\b/ },
+  { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: 'Pressupostos e subentendidos', id: 'portugues-inferencia-tarefa', pattern: /\b(?:identifique|assinale|indique|infere[- ]se|pode[- ]se inferir|depreende[- ]se)\b[^.!?]{0,120}\b(?:pressupost[oa]s?|pressuposic(?:ao|oes)|pressupoe[m]?|subentendid[oa]s?)\b/ },
   { subject: 'Língua Portuguesa', topic: 'Acentuação gráfica', subtopic: 'Regras de acentuação', id: 'portugues-regra-acentuacao', pattern: /\b(?:assinale|identifique|indique)\b[^.!?]{0,100}\bregra de acentuacao\b/ },
   { subject: 'Matemática', topic: 'Geometria Espacial', subtopic: 'Volumes', id: 'matematica-volume-solido', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bvolume (?:do|da|de um|de uma) (?:cilindro|cone|esfera|cubo|prisma|piramide)\b/ },
 ] as const;
@@ -33,26 +34,38 @@ export function classifyPedagogy(item: MilitaryItem): PedagogicalAssessment {
     return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
   }
 
-  const statement = normalized(item.statement).slice(-1200);
-  const task = statement.trim().replace(/[.!?]+$/, '').split(/[.!?]/).at(-1)?.trim() ?? '';
-  const relevantText = (ruleId: string) => ruleId === 'portugues-inferencia-tarefa' ? task : statement;
-  const matched = rules.filter((rule) => rule.subject === item.current.subject && rule.pattern.test(relevantText(rule.id)));
+  const text = normalized(item.statement).slice(-1200);
+  const clauses = text.split(/(?:[.!?]\s+|(?:^|\s)(?:[ivx]{1,5}|\d+)\s*[.)]\s*)/).map((part) => part.trim()).filter(Boolean);
+  const statement = clauses.at(-1) ?? '';
+  const explicitPresupposition = /\b(?:pressupost[oa]s?|pressuposic(?:ao|oes)|pressupoe[m]?|subentendid[oa]s?)\b/;
+  const interpretiveTask = /\b(?:infere[- ]se|pode[- ]se inferir|depreende[- ]se|subentende[- ]se)\b/;
+  const broadReading = /\b(?:autor|narrador|eu lirico|tema central|ideia central)\b/;
+  if (!blockers.length && item.current.subject === 'Língua Portuguesa'
+    && item.current.topic === 'Interpretação de Texto' && !item.current.subtopic
+    && interpretiveTask.test(statement) && broadReading.test(statement) && !explicitPresupposition.test(statement)) {
+    return {
+      candidates: {},
+      sufficientTopic: {
+        value: item.current.topic, confidence: 'medium', rule: 'portugues-leitura-da-perspectiva',
+        evidence: [statement],
+      },
+    };
+  }
+  const options = item.alternatives.map((option) => normalized(option).trim().replace(/^[a-e][).]\s*/, '').replace(/[.!?]$/, ''));
+  const beForms = new Set(['am', 'is', 'are', 'was', 'were', 'be', 'been', 'being']);
+  const hasDistinctBeForms = new Set(options).size >= 2 && options.every((option) => beForms.has(option));
+  const matched = rules.filter((rule) => rule.subject === item.current.subject && rule.pattern.test(statement)
+    && (rule.id !== 'ingles-to-be-alternativas' || hasDistinctBeForms));
   if (matched.length > 1) return { candidates: {}, blockers: ['CONFLICTING_EVIDENCE'] };
   const rule = matched[0];
+  if (rule?.id === 'matematica-percentagem-tarefa' && /\bjuros?\b/.test(text)) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
   if (!rule || (item.current.topic && item.current.topic !== rule.topic)) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
   if ('subtopic' in rule && item.current.subtopic && item.current.subtopic !== rule.subtopic) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
 
   const candidates: PedagogicalAssessment['candidates'] = {};
   const alternatives = item.alternatives.filter((alternative) => alternative.trim());
   if (rule.subject === 'Língua Inglesa' && alternatives.length < 2) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
-  const evidence = [relevantText(rule.id).match(rule.pattern)![0], ...(alternatives.length >= 2 ? [`${alternatives.length} alternativas não vazias`] : [])];
-  if (!blockers.length && !item.current.subtopic && item.current.topic === rule.topic
-    && rule.id === 'portugues-inferencia-tarefa' && /\b(?:autor|narrador|eu lirico)\b/.test(task)) {
-    return {
-      candidates,
-      sufficientTopic: { value: rule.topic, confidence: 'medium', rule: 'portugues-leitura-da-perspectiva', evidence },
-    };
-  }
+  const evidence = [statement.match(rule.pattern)![0], ...(rule.id === 'ingles-to-be-alternativas' ? ['Alternativas distintas contêm apenas formas do verbo to be'] : []), ...(alternatives.length >= 2 ? [`${alternatives.length} alternativas não vazias`] : [])];
   if (!item.current.topic) candidates.topic = { value: rule.topic, confidence: 'medium', rule: rule.id, evidence };
   if ('subtopic' in rule && !item.current.subtopic) {
     candidates.subtopic = { value: rule.subtopic, confidence: 'medium', rule: rule.id, evidence };
