@@ -16,6 +16,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { Badge, Button, Card, FieldInput } from '@/components/ui';
+import { HLS_ABR_CONFIG, hlsXhrSetup } from '@/modules/student/lib/hlsAuth';
 import {
   TeacherCourseService,
   formatDuration,
@@ -242,11 +243,8 @@ export function LessonVideoPanel({
       if (disposed) return;
       if (Hls.isSupported()) {
         const instance = new Hls({
-          xhrSetup: (xhr) => {
-            xhr.withCredentials = true;
-            const accessToken = window.localStorage.getItem('mm_access_token');
-            if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-          },
+          ...HLS_ABR_CONFIG,
+          xhrSetup: (xhr: XMLHttpRequest, url: string) => hlsXhrSetup(xhr, url),
         });
         hls = instance;
         instance.on(Hls.Events.ERROR, (_event, data) => {

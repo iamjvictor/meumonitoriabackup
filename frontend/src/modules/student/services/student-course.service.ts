@@ -55,6 +55,13 @@ export interface StudentCourseMaterial {
   createdAt: string;
 }
 
+export interface PlaybackHeartbeat {
+  positionSeconds: number;
+  watchedSeconds: number;
+  level: '720p' | '360p';
+  bufferingMs: number;
+}
+
 export class StudentCourseError extends Error {
   constructor(public readonly code: string, message: string, public readonly status: number) {
     super(message);
@@ -78,7 +85,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data as T;
 }
 
+/** Fire-and-forget: nunca lança nem bloqueia o player. */
+function sendHeartbeat(courseId: string, lessonId: string, body: PlaybackHeartbeat) {
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const token = typeof window !== 'undefined' ? window.localStorage.getItem('mm_access_token') : null;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    void fetch(`${API_URL}/api/v1/student/courses/${encodeURIComponent(courseId)}/lessons/${encodeURIComponent(lessonId)}/playback/heartbeat`, {
+      method: 'POST',
+      credentials: 'include',
+      keepalive: true,
+      headers,
+      body: JSON.stringify(body),
+    }).catch(() => undefined);
+  } catch {
+    /* observabilidade não pode quebrar o player */
+  }
+}
+
 export const StudentCourseService = {
+  heartbeat: sendHeartbeat,
   list: () => request<StudentCourseSummary[]>('/api/v1/student/courses'),
   get: (courseId: string) => request<StudentCourseDetail>(`/api/v1/student/courses/${encodeURIComponent(courseId)}`),
   playback: (courseId: string, lessonId: string) => request<StudentPlayback>(`/api/v1/student/courses/${encodeURIComponent(courseId)}/lessons/${encodeURIComponent(lessonId)}/playback`),

@@ -199,6 +199,8 @@ export default function StudentCoursePlayerPage() {
                   posterUrl={course.coverUrl}
                   loading={playbackLoading}
                   error={playbackError}
+                  courseId={courseId}
+                  lessonId={selectedLesson?.id}
                 />
                 {selectedLesson && (
                   <div className="mt-4 rounded-2xl border border-[#0F2942]/10 bg-white p-5">
