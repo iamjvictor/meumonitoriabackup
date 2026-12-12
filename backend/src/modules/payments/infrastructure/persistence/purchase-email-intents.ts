@@ -53,7 +53,7 @@ export function purchaseEmailIdempotencyKey(purpose: PurchaseEmailPurpose, resou
 export type PaidPaymentInput = {
   paymentId: string; subscriptionId: string; recurring: boolean; studentName: string; studentEmail: string; productName: string;
   amountCents: number; paymentMethod: string; nextDueAt: Date;
-  teacher: { name: string; email: string } | null; teacherNetAmountCents: number;
+  teacher: { name: string; email: string } | null; teacherNetAmountCents: number | null;
 };
 
 /** E-mail de pagamento ainda sem classificação (compra ou renovação); resolvido no envio, fora do webhook. */

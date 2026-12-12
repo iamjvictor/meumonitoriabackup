@@ -58,7 +58,7 @@ test('usa o preço do catálogo para criar o pedido e o checkout mensal', async 
   assert.match(command.successUrl, /\/checkout\/retorno\?/);
 });
 
-test('permite iniciar nova compra mesmo com assinatura ativa do mesmo monitor', async () => {
+test('recusa nova compra de monitor com assinatura ativa antes de chamar o Asaas', async () => {
   let providerCalled = false;
   const repo = repository({ hasActiveSubscription: async () => true });
   const useCase = new CreateCheckoutUseCase(repo, {
@@ -68,10 +68,10 @@ test('permite iniciar nova compra mesmo com assinatura ativa do mesmo monitor', 
     },
   });
 
-  const result = await useCase.execute('user_1', { monitorId: monitor.id, idempotencyKey: 'key_duplicate_allowed', returnBaseUrl: 'https://frontend.test' });
-
-  assert.equal(providerCalled, true);
-  assert.equal(result.checkoutUrl, 'https://sandbox.asaas.com/checkout/co_duplicate_allowed');
+  await assert.rejects(() => useCase.execute('user_1', {
+    monitorId: monitor.id, idempotencyKey: 'key_active', returnBaseUrl: 'https://frontend.test',
+  }), (error: Error) => error.constructor.name === 'CheckoutAlreadyActiveError');
+  assert.equal(providerCalled, false);
 });
 
 test('não permite iniciar checkout com papel diferente de student', async () => {

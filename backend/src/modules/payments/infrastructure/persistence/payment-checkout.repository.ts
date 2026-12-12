@@ -4,9 +4,10 @@ import { prisma } from '../../../../lib/prisma.js';
 import { legacyStudentSubscriptionEnvironmentFilter } from '../../../access/infrastructure/legacy-access-environment.js';
 import type { HostedCheckoutResult } from '../../domain/ports/payment-provider.port.js';
 import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
-import { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
+import { CheckoutAlreadyActiveError, CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 import { resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
+import { lockAccessProjection, paidAccessItemWhere } from './payment-access-projection.js';
 import { env } from '../../../../config/env.js';
 
 const CHECKOUT_OPERATION = 'CREATE_CHECKOUT';
@@ -86,11 +87,22 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
     });
   }
 
-  async hasActiveSubscription(studentId: string, monitorId: string) {
+  async hasActiveSubscription(studentId: string, monitorId: string, client: Prisma.TransactionClient = prisma) {
+    const now = new Date();
     const [payment, legacy, billing] = await Promise.all([
-      prisma.paymentSubscriptionItem.findFirst({ where: { studentId, monitorId, status: 'ACTIVE', subscription: { environment: this.databaseEnvironment, status: { in: ['ACTIVE', 'TRIALING'] } } }, select: { id: true } }),
-      prisma.studentSubscription.findFirst({ where: { studentId, monitorId, status: 'active', ...legacyStudentSubscriptionEnvironmentFilter(this.databaseEnvironment) }, select: { id: true } }),
-      prisma.billingSubscriptionItem.findFirst({ where: { monitorId, status: 'ACTIVE', subscription: { studentId, status: { in: ['ACTIVE', 'TRIALING'] } } }, select: { id: true } }),
+      client.paymentSubscriptionItem.findFirst({ where: paidAccessItemWhere(studentId, monitorId, this.databaseEnvironment, now), select: { id: true } }),
+      client.studentSubscription.findFirst({
+        where: {
+          studentId, monitorId, status: 'active', startsAt: { lte: now },
+          ...legacyStudentSubscriptionEnvironmentFilter(this.databaseEnvironment),
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        select: { id: true },
+      }),
+      this.environment === 'production' ? client.billingSubscriptionItem.findFirst({
+        where: { monitorId, status: 'ACTIVE', subscription: { studentId, status: { in: ['ACTIVE', 'TRIALING'] }, currentPeriodStart: { lte: now }, currentPeriodEnd: { gt: now } } },
+        select: { id: true },
+      }) : null,
     ]);
     return Boolean(payment || legacy || billing);
   }
@@ -144,6 +156,9 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
         if (existing.requestFingerprint !== input.requestFingerprint) throw new CheckoutIdempotencyKeyReusedError();
         throw new CheckoutPendingError();
       }
+
+      await lockAccessProjection(tx, input.studentId, input.monitor.id);
+      if (await this.hasActiveSubscription(input.studentId, input.monitor.id, tx)) throw new CheckoutAlreadyActiveError();
 
       const order = await tx.paymentOrder.create({
         data: {

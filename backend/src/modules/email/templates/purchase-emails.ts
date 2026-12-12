@@ -12,7 +12,7 @@ export type TeacherNewSaleEmailData = {
   studentName: string;
   productName: string;
   grossAmountCents: number;
-  teacherNetAmountCents: number;
+  teacherNetAmountCents: number | null;
   /** Padrão "Nova venda" (1ª cobrança); "Renovação" nas cobranças seguintes da assinatura. */
   kind?: 'NEW_SALE' | 'RENEWAL';
 };
@@ -67,7 +67,7 @@ export function renderPurchaseConfirmedEmail(data: PurchaseConfirmedEmailData): 
 
 export function renderTeacherNewSaleEmail(data: TeacherNewSaleEmailData): PurchaseEmailContent {
   const grossAmount = formatBrl(data.grossAmountCents);
-  const teacherNetAmount = formatBrl(data.teacherNetAmountCents);
+  const teacherNetAmount = data.teacherNetAmountCents === null ? 'Aguardando informações do Asaas' : formatBrl(data.teacherNetAmountCents);
   const title = data.kind === 'RENEWAL' ? 'Renovação' : 'Nova venda';
   const sentence = data.kind === 'RENEWAL' ? 'Uma renovação de assinatura foi paga.' : 'Uma nova venda foi realizada.';
   const subject = formatSubject(title, data.productName);
