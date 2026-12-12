@@ -17,6 +17,7 @@ export type SimulationRecord = {
   blockers: Blocker[];
   secondary: NonNullable<PedagogicalAssessment['secondary']>;
   findings: PedagogicalAssessment['candidates'];
+  sufficientTopic?: PedagogicalAssessment['sufficientTopic'];
   duplicateKey: string | null;
 };
 
@@ -28,7 +29,7 @@ export function simulate(
   duplicateKey: string | null,
   extraBlockers: Blocker[] = [],
 ): SimulationRecord {
-  const { candidates, secondary = [], blockers: classBlockers = [] } = assessmentSchema.parse(assessment);
+  const { candidates, sufficientTopic, secondary = [], blockers: classBlockers = [] } = assessmentSchema.parse(assessment);
   const before = item.current;
   const candidate = { ...before };
   const blockers = new Set<Blocker>([...originBlockers, ...classBlockers, ...extraBlockers]);
@@ -80,6 +81,10 @@ export function simulate(
     blockers: [...blockers].sort(),
     secondary: secondary.filter(({ value }) => !isDeepStrictEqual(value, candidate)),
     findings: candidates,
+    ...(sufficientTopic && sufficientTopic.value === before.topic && !before.subtopic
+      && sufficientTopic.confidence !== 'low' && !candidates.subtopic
+      && !item.figureDependent && !item.incomplete && !classBlockers.includes('CONFLICTING_EVIDENCE')
+      && (!candidates.topic || candidates.topic.value === before.topic) ? { sufficientTopic } : {}),
     duplicateKey,
   };
 }

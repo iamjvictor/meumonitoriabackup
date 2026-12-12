@@ -13,7 +13,11 @@ O diretório de entrada contém `itens.jsonl`, `manifesto-extracao.json`, `manif
 
 - `simulacao.jsonl` registra uma decisão por ID. `candidate` mantém o caminho avaliado e `after` o resultado hipotético em que só propostas sem bloqueios mudam. `manualFields: null` indica histórico desconhecido e `[]` indica ausência atestada. O export atual não atesta essa ausência. As secundárias têm evidência e confiança próprias e ficam fora dos totais.
 - `cobertura.json` agrupa por prova, edição e caminho; conta prefixos sem duplicar IDs em cada célula. A chave de hash é apenas um indício: itens incompletos ou com figura não são deduplicados na cobertura. Ausência exige escopo verificado e sem pendências. Registro sem nível preenchido e prova com pendências aparecem explicitamente.
-- `resumo.json` registra reconciliação, decisões e riscos contados. Para repetir o ensaio, use outro diretório de saída e compare os três arquivos.
+- `resumo.json` registra reconciliação, decisões e riscos contados. Para repetir o ensaio, use outro diretório de saída e compare todos os arquivos.
+- `sugestoes.jsonl` separa cada ID e campo com evidência, confiança, valor original, candidato e valor efetivo. `--linha-de-base` aceita o `simulacao.jsonl` anterior para medir a variação dos candidatos sobre os mesmos IDs e valores de origem.
+- `topicos-suficientes.jsonl` registra casos em que o classificador justifica que o tópico existente já descreve a questão no nível sustentado pelo enunciado. A ausência de subtópico, por si só, fica como profundidade indeterminada.
+- `pendencias-origem.jsonl` traz ID, metadados brutos do recorte e motivo. A auditoria de oficiais reconta a triagem contra título, instituição, banca e ano exatos.
+- `--evidencia-documental` registra a versão de documentos auxiliares pelo SHA-256. `--confronto-cadernos` aceita evidências locais no formato `{id, ano, docs}` e confere IDs e ano cadastrado. Evidência de um título ou caderno não vincula automaticamente uma edição a outras questões.
 
 `rehearsal.ts` executa apenas no esquema dedicado `military_rehearsal`, montado pela suíte com dados sintéticos. O roteiro trava vínculos, limita o universo a itens militares ativos, verifica estado e versão, registra antes/depois no diário na mesma transação e recusa reversão após alteração concorrente. A reversão restaura a taxonomia e o hash anteriores com nova versão operacional. O relatório local nunca abre conexão com o banco. A política de propagação para cópias em monitores exige revisão separada.
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -6,8 +7,13 @@ import { levels, type Blocker, type MilitaryItem, type PedagogicalAssessment } f
 import { buildCoverage, pathKey, prefixes, programSchema } from './coverage.js';
 import { loadExtraction, readJsonl } from './input.js';
 import { assessOrigin } from './origin.js';
-import { auditOfficialPrograms, reconcileTriage } from './semicolon.js';
+import { bookletMatchSchema, countBy as count, reconcileBooklets, reconcileOrigins, type OriginReportEntry } from './origin-report.js';
+import { auditOfficialPrograms, readSemicolon, reconcileTriage } from './semicolon.js';
 import { simulate } from './simulation.js';
+import { baselineRecordSchema, buildSuggestionReport } from './suggestions.js';
+
+const checksum = (input: string) => createHash('sha256').update(input).digest('hex');
+const jsonlOutput = (values: unknown[]) => values.map((value) => JSON.stringify(value) + '\n').join('');
 
 type Classifier = (item: MilitaryItem) => PedagogicalAssessment;
 
@@ -17,6 +23,8 @@ async function main() {
       entrada: { type: 'string' }, saida: { type: 'string' },
       classificador: { type: 'string' }, 'somente-origem': { type: 'boolean' },
       'programa-validado': { type: 'string' }, edital: { type: 'string', multiple: true },
+      'evidencia-documental': { type: 'string', multiple: true }, 'linha-de-base': { type: 'string' },
+      'confronto-cadernos': { type: 'string' },
     },
   });
   const { entrada, saida, classificador } = values;
@@ -29,15 +37,25 @@ async function main() {
     if (typeof module.classifyPedagogy !== 'function') throw new Error('Classificador sem export classifyPedagogy');
     classify = module.classifyPedagogy;
   }
-  const [jsonl, ids, manifest, triagem, programs, editais] = await Promise.all([
+  const [jsonl, ids, manifest, triagem, programs, editais, documents, baseline, booklets] = await Promise.all([
     readFile(join(entrada, 'itens.jsonl')),
     readFile(join(entrada, 'manifesto-ids.jsonl'), 'utf8'),
     readFile(join(entrada, 'manifesto-extracao.json'), 'utf8'),
     readFile(join(entrada, 'triagem.csv'), 'utf8'),
     values['programa-validado'] ? readFile(values['programa-validado'], 'utf8') : '',
-    Promise.all((values.edital ?? []).map(async (file) => ({
-      file: basename(file), ...auditOfficialPrograms(await readFile(file, 'utf8')),
-    }))),
+    Promise.all((values.edital ?? []).map(async (file) => {
+      const content = await readFile(file, 'utf8');
+      return { file: basename(file), sha256: checksum(content), ...auditOfficialPrograms(content) };
+    })),
+    Promise.all((values['evidencia-documental'] ?? []).map(async (file) => {
+      const content = await readFile(file, 'utf8');
+      return {
+        file: basename(file), sha256: checksum(content),
+        rows: file.endsWith('.csv') ? Math.max(0, readSemicolon(content).length - 1) : null,
+      };
+    })),
+    values['linha-de-base'] ? readFile(values['linha-de-base'], 'utf8') : undefined,
+    values['confronto-cadernos'] ? readFile(values['confronto-cadernos'], 'utf8') : undefined,
   ]);
   const { entries, sha256 } = loadExtraction(jsonl, ids, manifest);
   const triage = reconcileTriage(triagem, entries.length);
@@ -49,8 +67,11 @@ async function main() {
       fingerprintCounts.set(item.duplicateFingerprint, (fingerprintCounts.get(item.duplicateFingerprint) ?? 0) + 1);
     }
   }
+  const originEntries: OriginReportEntry[] = [];
   const records = entries.map(({ item, row }) => {
-    const { origin, blockers } = assessOrigin(row);
+    const { origin, blockers, reason } = assessOrigin(row);
+    const { institution, board, exam_name, exam_year } = row;
+    originEntries.push({ id: item.id, raw: { institution, board, exam_name, exam_year }, origin, reason });
     const assessment = classify(item);
     const duplicateKey = item.duplicateFingerprint && (fingerprintCounts.get(item.duplicateFingerprint) ?? 0) > 1
       ? item.duplicateFingerprint : null;
@@ -75,12 +96,19 @@ async function main() {
     records.filter(({ blockers }) => !blockers.includes('INACTIVE_ITEM')),
     triage.difference ? [] : verifiedPrograms,
   );
-  const count = (values: string[]) => Object.fromEntries([...new Set(values)].sort()
-    .map((value) => [value, values.filter((other) => other === value).length]));
+  const origins = reconcileOrigins(triagem, originEntries);
+  const bookletAudit = booklets === undefined ? null : {
+    ...reconcileBooklets(readJsonl(booklets, bookletMatchSchema, 'confronto de cadernos'), originEntries),
+    sha256: checksum(booklets),
+  };
+  const suggestions = buildSuggestionReport(records, baseline === undefined
+    ? undefined : readJsonl(baseline, baselineRecordSchema, 'linha de base'));
   const decisions = count(records.map((record) => record.decision));
   const summary = {
     mode: classificador ? 'pedagogia' : 'somente-origem',
-    sha256, records: records.length, triage, decisions, editais,
+    sha256, records: records.length, triage, decisions, editais, documents,
+    originAudit: origins.summary, bookletAudit, suggestions: suggestions.summary,
+    baselineSha256: baseline === undefined ? null : checksum(baseline),
     blockers: count(records.flatMap((record) => record.blockers)),
     originGroups: count(records.map((record) => record.origin?.value.group ?? 'indeterminado')),
     probableDuplicateGroups: [...fingerprintCounts.values()].filter((size) => size > 1).length,
@@ -91,7 +119,10 @@ async function main() {
   };
   await mkdir(saida, { mode: 0o700 });
   await Promise.all([
-    writeFile(join(saida, 'simulacao.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n', { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'simulacao.jsonl'), jsonlOutput(records), { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'sugestoes.jsonl'), jsonlOutput(suggestions.rows), { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'topicos-suficientes.jsonl'), jsonlOutput(suggestions.evidence), { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'pendencias-origem.jsonl'), jsonlOutput(origins.pending), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'cobertura.json'), JSON.stringify(coverage, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'resumo.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
   ]);

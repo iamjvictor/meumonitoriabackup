@@ -53,6 +53,7 @@ export const findingSchema = <T extends z.ZodType>(value: T) => z.object({
 });
 
 export const assessmentSchema = z.object({
+  sufficientTopic: findingSchema(label).optional(),
   candidates: z.partialRecord(z.enum(levels), findingSchema(label)),
   secondary: z.array(findingSchema(classificationSchema)).optional(),
   blockers: z.array(z.enum(blockerCodes)).optional(),
