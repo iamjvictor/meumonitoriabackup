@@ -9,7 +9,11 @@ MAX_STATEMENT = 8000
 LANG_FORCE_EN, LANG_MIXED = 0.95, 0.3
 
 # ---- vínculo prova->edital: ÚNICA fonte = vinculo-questao-edital.csv (Sênior, PR #38). Só estado "vinculado" entra. ----
-VINCULO_CSV = os.environ.get('MILITAR_VINCULO_CSV', os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv'))
+def _latest_vinculo():
+    import glob
+    c = [(int(m.group(1)), p) for p in glob.glob(os.path.join(SPEC, 'vinculo-edital-v*', 'vinculo-questao-edital.csv')) if (m := re.search(r'vinculo-edital-v(\d+)', p))]
+    return max(c)[1] if c else os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv')  # v8 do Sênior assume sozinha quando existir
+VINCULO_CSV = os.environ.get('MILITAR_VINCULO_CSV') or _latest_vinculo()
 
 def load_vinculo(path=None):
     with open(path or VINCULO_CSV, encoding='utf-8-sig', newline='') as f:
@@ -23,8 +27,26 @@ def program_for(row):
     m = _MARINHA.match(ed)
     if m: return dict(csv='marinha.csv', edicao=f'{ed} ', especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
     if ed == 'CA EsPCEx 2026/27': return dict(csv='exercito.csv', edicao='EsPCEx 2026 ', especialidade='Comum (todas)', escola=esc, edicao_edital=ed)
+    p = _aeronautica(row)
+    if p: return p
     if ed == 'CA 2026 (CFGS 2027)' and esp == 'Geral':  # especialidades Música/Enfermagem têm programa próprio
         return dict(csv='exercito.csv', edicao='CFGS 2027 ', especialidade='Geral (todas as áreas)', escola=esc, edicao_edital=ed)
+    return None
+
+def _esp_key(name):
+    return fold(re.split(r'\s[–-]\s', name or '')[0]).strip()
+
+_CFS = re.compile(r'^CFS (\d)/(\d{4})$')
+_EAGS = re.compile(r'^EAGS (\d{4})$')
+_ITA = re.compile(r'^ITA (\d{4})$')
+def _aeronautica(row):
+    """EEAR/EPCAR/ITA (aeronautica.csv, ita.csv). EAGS: Comum + especialidade da prova ("Específica: <esp>"); CFS: comum a todas.
+    Edição sem catálogo => None (fica não processada, nunca inventa programa)."""
+    ed, esp = row['edicao_edital'], row.get('especialidade', '')
+    if _EAGS.match(ed): return dict(csv='aeronautica.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed, esp_prova=esp)
+    m = _CFS.match(ed)
+    if m: return dict(csv='aeronautica.csv', edicao=f'IE/EA CFS {m.group(1)}/{m.group(2)}', especialidade='Sargento (CFS): comum a todas as especialidades', escola=row['escola'], edicao_edital=ed)
+    if _ITA.match(ed): return dict(csv='ita.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
     return None
 
 def hkey(s): return hashlib.sha256(('escala-edital|' + s).encode()).hexdigest()
@@ -41,12 +63,18 @@ def line_text(r):
 def build_program(rows, v):
     """Catálogo restrito ao edital: {disciplina: [{registro, texto}]}, só linhas com caminho preenchido."""
     out = {}
+    esp = v.get('esp_prova')
     for r in rows:
-        if r['edicao'].startswith(v['edicao']) and r['especialidade'] == v['especialidade'] and r['disciplina'].strip() and (r['materia'].strip() or r['topico'].strip()):
-            out.setdefault(r['disciplina'], []).append({'registro': r['_registro'], 'texto': line_text(r)})
+        if not (r['edicao'].startswith(v['edicao']) and r['disciplina'].strip() and (r['materia'].strip() or r['topico'].strip())): continue
+        if r['especialidade'] == v['especialidade']: disc = r['disciplina']
+        elif esp and r['disciplina'] == 'Conhecimentos Especializados' and _esp_key(r['especialidade']) == _esp_key(esp): disc = f'Específica: {esp}'
+        else: continue
+        out.setdefault(disc, []).append({'registro': r['_registro'], 'texto': line_text(r)})
     return out
 
-def program_key(v): return f"{v['csv']}|{v['edicao'].strip()}|{v['especialidade']}"
+def program_key(v):
+    k = f"{v['csv']}|{v['edicao'].strip()}|{v['especialidade']}"
+    return k + f"|{v['esp_prova']}" if v.get('esp_prova') else k
 
 # ---- guardas e verificação (determinísticas) ---------------------------------------------------------------------
 STOP = {'questao', 'texto', 'enunciado', 'conteudo', 'programa', 'edital', 'tema', 'assunto', 'sobre', 'quando', 'entre', 'esta', 'este',

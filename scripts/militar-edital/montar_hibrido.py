@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from escala_lib import SPEC
 from hibrido_lib import map_banco, map_qc, concordancia, decidir
 from montar_proposta import read_csv_at, COLS as COLS_V4
-COLS = COLS_V4 + ['fonte_banco_linha', 'fonte_qc_linha', 'concordancia', 'decisao']
+COLS = COLS_V4 + ['fonte_banco_linha', 'fonte_qc_linha', 'concordancia', 'decisao', 'status_qa']
 FILA = ['id', 'lote', 'escola', 'classificacao_atual', 'decisao', 'motivo', 'candidatas_ordenadas', 'fontes_que_concordam', 'assuntos_qc']
 QC_CSV = os.path.join(SPEC, 'qconcursos', 'qc_evidencia_todas.csv')
 
@@ -37,7 +37,8 @@ def build(lote, spec=SPEC, qc=None):
         conc = concordancia(a, b_set, c_set)
         row = dict.fromkeys(COLS, ''); row.update(id=e['id'], classificacao_atual=e['classificacao_atual'], disciplina_modelo=raw.get('disciplina') or '',
               linha_candidata=(f'{fname}:{reg}' if reg else ''), estado='analisado' if decisao == 'aceito' else 'abstencao', motivo=motivo,
-              fonte_banco_linha=ref(fname, b_set), fonte_qc_linha=ref(fname, c_set), concordancia=conc, decisao=decisao)
+              fonte_banco_linha=ref(fname, b_set), fonte_qc_linha=ref(fname, c_set), concordancia=conc, decisao=decisao,
+              status_qa=('' if decisao != 'aceito' else 'medido_qa2_v5' if int(lote) <= 4 else 'pendente_qa'))
         if decisao == 'aceito':
             r = rows[a - 2]
             row.update(materia_edital=r['disciplina'], topico_edital=r['topico'], subtopico_edital=r['subtopico'], materia_agrupador_edital=r['materia'],

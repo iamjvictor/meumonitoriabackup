@@ -61,7 +61,11 @@ class Vinculo(unittest.TestCase):
         self.assertIsNone(program_for(r(escola='ESA', edicao_edital='CA 2026 (CFGS 2027)', especialidade='Músico')))
         for estado in ('sem edital do ano', 'ambíguo', 'pendente: sem caderno', 'ambíguo por item'):
             self.assertIsNone(program_for(r(estado=estado)))
-        self.assertIsNone(program_for(r(escola='ITA', edicao_edital='ITA 2026')))
+        self.assertEqual(program_for(r(escola='ITA', edicao_edital='ITA 2026'))['csv'], 'ita.csv')
+        self.assertIsNone(program_for(r(escola='EEAR', edicao_edital='EAGS-B 2017')))   # sem catálogo da edição
+        self.assertEqual(program_for(r(escola='EEAR', edicao_edital='CFS 2/2021'))['edicao'], 'IE/EA CFS 2/2021')
+        p = program_for(r(escola='EEAR', edicao_edital='EAGS 2022', especialidade='Radiologia'))
+        self.assertEqual((p['csv'], p['esp_prova']), ('aeronautica.csv', 'Radiologia'))
     def test_lotes_so_de_questoes_vinculadas(self):
         d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-entrada.jsonl')))
         if not lotes or not os.path.exists(VINCULO_CSV): self.skipTest('sem lotes/vínculo')
@@ -93,10 +97,20 @@ class Proposta(unittest.TestCase):
         p = os.path.join(SPEC, 'escala', 'catalogo-escala.json')
         if not os.path.exists(p): self.skipTest('sem catálogo')
         for key, discs in json.load(open(p)).items():
-            fname, ed, esp = key.split('|'); rows = mp.read_csv_at(SPEC, fname)
+            fname, ed, esp = key.split('|')[:3]; rows = mp.read_csv_at(SPEC, fname)
             for disc, lines in discs.items():
                 self.assertLessEqual(len(lines), 60)
                 for l in lines:
-                    r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertEqual(r['especialidade'], esp); self.assertEqual(r['disciplina'], disc)
+                    r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertTrue(r['especialidade'] == esp or disc.startswith('Específica: ')); self.assertTrue(r['disciplina'] == disc or disc.startswith('Específica: '))
                     self.assertEqual(l['texto'], line_text(r))
+class Aeronautica(unittest.TestCase):
+    def test_eags_especifica_renomeia_disciplina(self):
+        rows = [dict(edicao='EAGS 2022', especialidade='Comum (todas)', disciplina='Língua Portuguesa', materia='Gramática', topico='x', subtopico='', _registro=2),
+                dict(edicao='EAGS 2022', especialidade='RADIOLOGIA - SRD', disciplina='Conhecimentos Especializados', materia='Física das radiações', topico='y', subtopico='', _registro=3),
+                dict(edicao='EAGS 2022', especialidade='ENFERMAGEM – SEF', disciplina='Conhecimentos Especializados', materia='Anatomia', topico='z', subtopico='', _registro=4)]
+        v = dict(csv='aeronautica.csv', edicao='EAGS 2022', especialidade='Comum (todas)', esp_prova='Radiologia')
+        prog = build_program(rows, v)
+        self.assertEqual(sorted(prog), ['Específica: Radiologia', 'Língua Portuguesa'])
+        self.assertEqual([x['registro'] for x in prog['Específica: Radiologia']], [3])   # nunca linhas de outra especialidade
+        self.assertTrue(program_key(v).endswith('|Radiologia'))
 if __name__ == '__main__': unittest.main()

@@ -8,10 +8,16 @@ OUT = os.path.join(SPEC, 'escala'); os.makedirs(OUT, exist_ok=True)
 def w(name, text):
     p = os.path.join(OUT, name); fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f: f.write(text)
-csvs = {}; catalog = {}; sel = []; vinc = load_vinculo()
+import glob, re
+ORDEM = ['EEAR', 'CN', 'Escola Naval', 'ITA', 'EPCAR', 'EsPCEx', 'ESA', 'EAM']
+CAT_PATH = os.path.join(OUT, 'catalogo-escala.json')
+catalog = json.load(open(CAT_PATH)) if os.path.exists(CAT_PATH) else {}
+feitos = {json.loads(l)['id'] for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl')) for l in open(f)}
+inicio = max([int(re.search(r'lote-(\d+)-', f).group(1)) for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl'))] or [0]) + 1
+csvs = {}; sel = []; vinc = load_vinculo()
 for l in open(os.path.join(SPEC, 'itens.jsonl')):
     d = json.loads(l); row = vinc.get(d['id'])
-    v = program_for(row) if row else None
+    v = program_for(row) if row and d['id'] not in feitos else None
     if not v: continue
     csvs.setdefault(v['csv'], read_csv(v['csv']))
     key = program_key(v)
@@ -19,13 +25,13 @@ for l in open(os.path.join(SPEC, 'itens.jsonl')):
         catalog[key] = build_program(csvs[v['csv']], v)
     if not catalog[key]: continue  # edição sem linhas no CSV do edital -> sem vínculo
     sel.append((key, v, d))
-sel.sort(key=lambda t: hkey(t[2]['id']))
+sel.sort(key=lambda t: (ORDEM.index(t[1]['escola']) if t[1]['escola'] in ORDEM else 99, hkey(t[2]['id'])))
 assert len({d['id'] for _, _, d in sel}) == len(sel)
 lotes = [sel[i:i + SIZE] for i in range(0, len(sel), SIZE)]
-for n, lote in enumerate(lotes, 1):
+for n, lote in enumerate(lotes, inicio):
     w(f'lote-{n}-entrada.jsonl', ''.join(json.dumps({
         'id': d['id'], 'programa': key, 'escola': v['escola'], 'ano': int(d['exam_year']), 'classificacao_atual': ' > '.join(p for p in (d.get('subject'), d.get('topic'), d.get('subtopic')) if p and p != 'None'),
         'enunciado': d['statement_text'], 'alternativas': [a['text'] for a in d['alternatives']], 'possui_imagem': d['image_count'] > 0},
         ensure_ascii=False, sort_keys=True) + '\n' for key, v, d in lote))
 w('catalogo-escala.json', json.dumps(catalog, ensure_ascii=False, sort_keys=True, indent=1))
-print(len(sel), 'questões;', len(lotes), 'lotes;', {k: sum(len(x) for x in c.values()) for k, c in catalog.items()})
+print('vinculo:', VINCULO_CSV.split('/')[-2], '| lotes a partir de', inicio, '|', len(sel), 'questões;', len(lotes), 'lotes;', {k: sum(len(x) for x in c.values()) for k, c in catalog.items()})

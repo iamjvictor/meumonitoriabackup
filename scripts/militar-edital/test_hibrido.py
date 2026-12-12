@@ -35,7 +35,7 @@ class T(unittest.TestCase):
 
     def test_fora_do_programa(self):
         nada = dict(OK, registro=0, registro_b=0)
-        self.assertEqual(decidir(nada, 0, [], [])[0], 'fora_do_programa')
+        self.assertEqual(decidir(nada, 0, [], [])[0], 'revisao_humana')       # fora do programa deixou de ser decisão
         self.assertEqual(decidir(nada, 0, [11], [])[0], 'revisao_humana')       # banco mapeia => revisão, não fora
         self.assertEqual(decidir(nada, 0, [], [11])[0], 'revisao_humana')       # QC mapeia => revisão
         self.assertEqual(decidir(dict(OK, registro=10, registro_b=0), 0, [], [])[0], 'revisao_humana')  # instável não é fora
@@ -44,4 +44,8 @@ class T(unittest.TestCase):
         self.assertEqual(decidir(dict(OK, motivo_pre='imagem'), 10, [10], [])[0], 'imagem')
         self.assertEqual(decidir(dict(OK, idioma={'en': 0.5}), 10, [10], [])[0], 'idioma_misto')
         self.assertEqual(decidir(dict(OK, disciplina='ABSTER'), 0, [], [])[0], 'revisao_humana')
+    def test_especifica_aceita_materia_nao_comum(self):
+        L = [dict(registro=5, disciplina='Específica: Radiologia', texto='Específica: Radiologia | Física das radiações | Raios X | produção')]
+        self.assertEqual(map_banco('Conhecimentos Específicos > Raios X', L), [5])
+        self.assertEqual(map_banco('Língua Portuguesa > Raios X', L), [])
 if __name__ == '__main__': unittest.main()

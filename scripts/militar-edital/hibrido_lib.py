@@ -6,6 +6,7 @@ from escala_lib import fold, stems, LANG_MIXED, LANG_FORCE_EN
 # stems genéricos que não identificam um assunto (nomes de disciplina e rótulos vazios)
 GENERIC = {'lingu', 'portu', 'ingle', 'outro', 'geral', 'verbs', 'nouns', 'texto', 'gener', 'basic', 'conce', 'nocoe'}
 MAX_TIES = 3  # mais de 3 linhas empatadas = mapeamento ambíguo => sem mapeamento
+COMUNS = ('portugues', 'ingles', 'matematica', 'fisica', 'quimica', 'historia', 'geografia', 'redacao')
 ALIAS = {'lingua portuguesa': 'portugues', 'lingua inglesa': 'ingles', 'lingua ingles': 'ingles'}
 
 def disc_key(name):
@@ -15,6 +16,8 @@ def disc_key(name):
 def disc_match(a, b):
     """Disciplina do banco/QC compatível com a do edital: igualdade após alias, ou uma é prefixo da outra (História / História do Brasil)."""
     a, b = disc_key(a), disc_key(b)
+    if b.startswith('especifica'):  # EAGS: "Específica: <especialidade>" recebe qualquer matéria de banco que não seja das comuns
+        return not any(a.startswith(x) for x in COMUNS)
     return bool(a and b and (a == b or a.startswith(b) or b.startswith(a)))
 
 def specific_stems(segment):
@@ -56,7 +59,7 @@ def concordancia(a, b_set, c_set):
 
 def decidir(raw, a, b_set, c_set):
     """-> (decisao, motivo). a: registro estável do modelo nas duas ordens (0 se não há); raw: saída bruta do classificador.
-    Pré-guardas (imagem, idioma) valem antes de qualquer fonte; (c) nunca aceita sozinha; fora_do_programa só sem (a) nas duas ordens E sem (b)/(c)."""
+    Pré-guardas (imagem, idioma) valem antes de qualquer fonte; (c) nunca aceita sozinha; 'fora do programa' NÃO é mais decisão (QA 2: 75/75 indevidos): vai para revisao_humana."""
     mp = raw.get('motivo_pre') or ''
     if mp == 'imagem': return 'imagem', 'questão com imagem'
     if mp == 'idioma misto': return 'idioma_misto', 'idioma misto'
@@ -75,5 +78,5 @@ def decidir(raw, a, b_set, c_set):
         return 'revisao_humana', 'modelo estável sem concordância com banco/QC'
     reg, regb = int(raw.get('registro') or 0), int(raw.get('registro_b') or 0)
     if reg == 0 and regb == 0 and not b_set and not c_set:
-        return 'fora_do_programa', 'nenhuma linha nas duas ordens e banco/QC sem mapeamento'
+        return 'revisao_humana', 'sem linha do modelo nas duas ordens e banco/QC sem mapeamento (não é decisão de fora do programa)'
     return 'revisao_humana', 'seleção instável' if (reg or regb) else 'sem linha do modelo; banco/QC mapeiam'
