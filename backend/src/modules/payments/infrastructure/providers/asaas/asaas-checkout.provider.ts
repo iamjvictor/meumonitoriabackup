@@ -106,10 +106,14 @@ function buildCheckoutUrl(environment: 'sandbox' | 'production', checkoutId: str
 // O limite de 30 do item foi observado no sandbox (30 aceito, 31 recusado).
 // Conte unidades UTF-16 de forma conservadora e nunca corte um grafema ao meio.
 function checkoutItemName(name: string): string {
-  if (name.length <= 30) return name;
+  const safeName = name
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\u{10000}-\u{10FFFF}\u200D\uFE00-\uFE0F\u20E3]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim() || 'Monitor';
+  if (safeName.length <= 30) return safeName;
   const segmenter = new Intl.Segmenter('pt-BR', { granularity: 'grapheme' });
   let prefix = '';
-  for (const { segment } of segmenter.segment(name)) {
+  for (const { segment } of segmenter.segment(safeName)) {
     if (prefix.length + segment.length > 29) break;
     prefix += segment;
   }
