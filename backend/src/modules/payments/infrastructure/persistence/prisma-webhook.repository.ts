@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
-import type { PaymentWebhookInbox, PaymentWebhookInboxInput } from '../../application/commands/accept-webhook.use-case.js';
+import { WebhookEnvironmentMismatchError, type PaymentWebhookInbox, type PaymentWebhookInboxInput } from '../../application/commands/accept-webhook.use-case.js';
 import { PrismaPaymentOutboxRepository } from './prisma-outbox.repository.js';
 
 export const MAX_PAYMENT_WEBHOOK_ATTEMPTS = 10;
@@ -71,12 +71,17 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
     }
   }
 
+  /** Conta do próprio ambiente → id vinculado. Conta de OUTRO ambiente → recusa sem efeito. Sem vínculo local → undefined. */
   private async resolveLinkedProviderAccountId(providerAccountId: string | undefined) {
     if (!providerAccountId) return undefined;
     const account = await prisma.paymentAccount.findUnique({
       where: { providerAccountId },
-      select: { providerAccountId: true },
+      select: { providerAccountId: true, environment: true },
     });
+    if (account && account.environment !== this.environment) {
+      console.warn('Webhook Asaas recusado: conta pertence a outro ambiente', { event: 'payments.webhook_environment_mismatch', expectedEnvironment: this.environment, accountEnvironment: account.environment, reason: 'PROVIDER_ACCOUNT_OTHER_ENVIRONMENT' });
+      throw new WebhookEnvironmentMismatchError();
+    }
     if (account?.providerAccountId) return account.providerAccountId;
 
     console.log('Webhook recebido de conta Asaas sem vínculo local', {
@@ -87,12 +92,16 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
     return undefined;
   }
 
+  /** Ambiente que este repositório atende; todo job/consulta fica restrito a ele. */
+  get scopedEnvironment() { return this.environment; }
+
   async claim(eventId: string) {
     console.log('Tentando reivindicar webhook Asaas para processamento', { event: 'payments.webhook_claim_started', tableName: 'payment_webhook_events', eventId });
     const leaseUntil = new Date(Date.now() + 5 * 60_000);
     const claimed = await prisma.paymentWebhookEvent.updateMany({
       where: {
         id: eventId,
+        environment: this.environment,
         OR: [
           { state: 'RECEIVED' },
           { state: 'FAILED', nextAttemptAt: { lte: new Date() } },
@@ -106,7 +115,7 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
       console.log('Webhook Asaas não foi reivindicado', { event: 'payments.webhook_claim_skipped', tableName: 'payment_webhook_events', eventId });
       return null;
     }
-    const event = await prisma.paymentWebhookEvent.findUnique({ where: { id: eventId } });
+    const event = await prisma.paymentWebhookEvent.findFirst({ where: { id: eventId, environment: this.environment } });
     console.log('Webhook Asaas reivindicado', { event: 'payments.webhook_claim_completed', tableName: 'payment_webhook_events', eventId, eventType: event?.eventType, attempts: event?.attempts });
     return event;
   }
@@ -114,6 +123,7 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
   findRecoverable(limit = 100) {
     return prisma.paymentWebhookEvent.findMany({
       where: {
+        environment: this.environment,
         attempts: { lt: 10 },
         OR: [
           { state: 'RECEIVED' },
@@ -132,6 +142,7 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
     const now = new Date();
     const exhausted = await prisma.paymentWebhookEvent.findMany({
       where: {
+        environment: this.environment,
         attempts: { gte: MAX_PAYMENT_WEBHOOK_ATTEMPTS },
         OR: [
           { state: 'RECEIVED' },
@@ -146,7 +157,7 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
     });
     if (exhausted.length === 0) return 0;
     const result = await prisma.paymentWebhookEvent.updateMany({
-      where: { id: { in: exhausted.map(({ id }) => id) }, attempts: { gte: MAX_PAYMENT_WEBHOOK_ATTEMPTS } },
+      where: { id: { in: exhausted.map(({ id }) => id) }, environment: this.environment, attempts: { gte: MAX_PAYMENT_WEBHOOK_ATTEMPTS } },
       data: { state: 'DEAD_LETTER', leaseUntil: null, processedAt: null, nextAttemptAt: null, failureMessage: 'WEBHOOK_RETRY_LIMIT_REACHED' },
     });
     if (result.count > 0) console.error('Webhooks esgotados enviados para revisão operacional', { event: 'payments.webhook_dead_letter_batch', count: result.count });
@@ -156,8 +167,8 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
   markWaitingCorrelation(eventId: string, attempts = 0) {
     const state = getWebhookRetryState(attempts);
     if (state === 'DEAD_LETTER') console.error('Webhook atingiu o limite de tentativas aguardando correlação', { event: 'payments.webhook_dead_letter', eventId, attempts, reason: 'CORRELATION_RETRY_LIMIT_REACHED' });
-    return prisma.paymentWebhookEvent.update({
-      where: { id: eventId },
+    return prisma.paymentWebhookEvent.updateMany({
+      where: { id: eventId, environment: this.environment },
       data: {
         state,
         leaseUntil: null,
@@ -169,19 +180,19 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
   }
 
   markProcessed(eventId: string, state = 'PROCESSED') {
-    return prisma.paymentWebhookEvent.update({
-      where: { id: eventId },
+    return prisma.paymentWebhookEvent.updateMany({
+      where: { id: eventId, environment: this.environment },
       data: { state, leaseUntil: null, processedAt: new Date(), nextAttemptAt: null },
     });
   }
 
   markIgnored(eventId: string) {
-    return prisma.paymentWebhookEvent.update({ where: { id: eventId }, data: { state: 'IGNORED', leaseUntil: null, processedAt: new Date() } });
+    return prisma.paymentWebhookEvent.updateMany({ where: { id: eventId, environment: this.environment }, data: { state: 'IGNORED', leaseUntil: null, processedAt: new Date() } });
   }
 
   markFailed(eventId: string, message: string, attempts = 0) {
     const state = attempts >= MAX_PAYMENT_WEBHOOK_ATTEMPTS ? 'DEAD_LETTER' : 'FAILED';
     if (state === 'DEAD_LETTER') console.error('Webhook atingiu o limite de tentativas de processamento', { event: 'payments.webhook_dead_letter', eventId, attempts, reason: 'PROCESSING_RETRY_LIMIT_REACHED' });
-    return prisma.paymentWebhookEvent.update({ where: { id: eventId }, data: { state, leaseUntil: null, failureMessage: state === 'DEAD_LETTER' ? 'WEBHOOK_PROCESSING_RETRY_LIMIT_REACHED' : message, nextAttemptAt: state === 'DEAD_LETTER' ? null : new Date(Date.now() + 60_000), processedAt: null } });
+    return prisma.paymentWebhookEvent.updateMany({ where: { id: eventId, environment: this.environment }, data: { state, leaseUntil: null, failureMessage: state === 'DEAD_LETTER' ? 'WEBHOOK_PROCESSING_RETRY_LIMIT_REACHED' : message, nextAttemptAt: state === 'DEAD_LETTER' ? null : new Date(Date.now() + 60_000), processedAt: null } });
   }
 }

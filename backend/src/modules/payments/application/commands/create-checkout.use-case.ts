@@ -6,6 +6,9 @@ import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 import { CheckoutTeacherPayoutUnavailableError, resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../../infrastructure/providers/asaas/asaas.config.js';
 
+import { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
+
+export { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 export { CheckoutTeacherPayoutUnavailableError } from '../../domain/checkout-payout.js';
 
 export class CheckoutStudentNotFoundError extends Error {}
@@ -36,8 +39,6 @@ function mapProviderRejection(error: unknown, orderId: string): Error | null {
 }
 
 export class CheckoutIdempotencyKeyRequiredError extends Error {}
-export class CheckoutIdempotencyKeyReusedError extends Error {}
-export class CheckoutPendingError extends Error {}
 
 export type CreateCheckoutInput = { monitorId: string; interval?: 'MONTHLY' | 'ANNUAL'; billingType?: 'PIX' | 'CREDIT_CARD'; idempotencyKey: string; returnBaseUrl: string };
 

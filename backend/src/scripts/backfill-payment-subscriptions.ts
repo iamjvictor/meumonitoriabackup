@@ -1,10 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 
-const environment = (process.env.ASAAS_ENV ?? 'sandbox').toUpperCase();
+if (process.env.ASAAS_ENV !== 'production') {
+  throw new Error('Assinaturas legadas sem vínculo pertencem à produção. Execute somente com ASAAS_ENV=production.');
+}
+const environment = 'PRODUCTION';
 
 const legacyRows = await prisma.studentSubscription.findMany({
-  where: { status: { in: ['active', 'ACTIVE'] } },
+  where: { status: { in: ['active', 'ACTIVE'] }, paymentSubscriptionItemId: null },
   include: { student: true, monitor: { include: { teacher: true } } },
 });
 
@@ -26,8 +29,8 @@ for (const legacy of legacyRows) {
     const existingItem = existingProviderSubscription.items.find((item) => item.studentId === legacy.studentId && item.monitorId === legacy.monitorId);
     if (existingItem) {
       await prisma.$transaction([
-        prisma.studentSubscription.update({ where: { id: legacy.id }, data: { paymentSubscriptionItemId: existingItem.id } }),
-        prisma.studentEnrollment.updateMany({ where: { studentId: legacy.studentId, monitorId: legacy.monitorId }, data: { paymentSubscriptionItemId: existingItem.id } }),
+        prisma.studentSubscription.update({ where: { id: legacy.id, AND: { paymentSubscriptionItemId: null } }, data: { paymentSubscriptionItemId: existingItem.id } }),
+        prisma.studentEnrollment.updateMany({ where: { studentId: legacy.studentId, monitorId: legacy.monitorId, paymentSubscriptionItemId: null }, data: { paymentSubscriptionItemId: existingItem.id } }),
       ]);
       skipped += 1;
       continue;
@@ -77,8 +80,8 @@ for (const legacy of legacyRows) {
     });
     const item = order.subscription?.items[0];
     if (item) {
-      await tx.studentSubscription.update({ where: { id: legacy.id }, data: { paymentSubscriptionItemId: item.id } });
-      await tx.studentEnrollment.updateMany({ where: { studentId: legacy.studentId, monitorId: legacy.monitorId }, data: { paymentSubscriptionItemId: item.id } });
+      await tx.studentSubscription.update({ where: { id: legacy.id, AND: { paymentSubscriptionItemId: null } }, data: { paymentSubscriptionItemId: item.id } });
+      await tx.studentEnrollment.updateMany({ where: { studentId: legacy.studentId, monitorId: legacy.monitorId, paymentSubscriptionItemId: null }, data: { paymentSubscriptionItemId: item.id } });
     }
     return order;
   });

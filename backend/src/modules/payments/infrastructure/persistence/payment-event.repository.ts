@@ -44,6 +44,46 @@ export function isSponsoredBatchTerminalForPayment(status: string, billingInterv
   return status === 'EXPIRED' && !(billingInterval === 'MONTHLY' && billingType === 'PIX');
 }
 
+type ProjectionClient = Pick<typeof prisma, 'studentSubscription' | 'studentEnrollment'>;
+/** Chave única da projeção studentId+monitorId: serializa sandbox/produção antes de ler o dono (o lock por pedido difere por ambiente). */
+export const accessProjectionLockKey = (studentId: string, monitorId: string) => `student-access:${studentId}:${monitorId}`;
+/**
+ * Ordem de locks nas duas rotas (CHECKOUT_PAID anual e PAYMENT_CONFIRMED/RECEIVED): pedido → cobrança → projeção.
+ * Nunca adquirir a projeção antes do pedido/cobrança, para não inverter a ordem entre transações concorrentes.
+ */
+export async function lockAccessProjection(transaction: { $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> }, studentId: string, monitorId: string) {
+  const key = accessProjectionLockKey(studentId, monitorId);
+  await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0)) IS NULL`;
+}
+
+export type AccessProjectionOwner = { environment: string; expiresAt: Date | null } | null;
+
+/**
+ * student_subscriptions/student_enrollments não têm coluna de ambiente (chave studentId+monitorId). O dono é o ambiente do
+ * paymentSubscriptionItem vinculado; linha legada sem vínculo é PRODUÇÃO (mesma regra do filtro de leitura de acesso).
+ */
+export async function readAccessProjectionOwners(client: ProjectionClient, studentId: string, monitorId: string) {
+  const where = { studentId_monitorId: { studentId, monitorId } };
+  const select = { paymentSubscriptionItem: { select: { subscription: { select: { environment: true } } } } } as const;
+  const [subscription, enrollment] = await Promise.all([
+    client.studentSubscription.findUnique({ where, select: { expiresAt: true, ...select } }),
+    client.studentEnrollment.findUnique({ where, select: { endsAt: true, ...select } }),
+  ]);
+  const ownerOf = (row: { paymentSubscriptionItem: { subscription: { environment: string } } | null } | null, expiresAt: Date | null): AccessProjectionOwner =>
+    row ? { environment: row.paymentSubscriptionItem?.subscription.environment ?? 'PRODUCTION', expiresAt } : null;
+  return { subscription: ownerOf(subscription, subscription?.expiresAt ?? null), enrollment: ownerOf(enrollment, enrollment?.endsAt ?? null) };
+}
+
+/** Vencimento só vale se for do mesmo ambiente do evento: sandbox nunca estende/lê vencimento de produção e vice-versa. */
+export function sameEnvironmentExpiry(owner: AccessProjectionOwner, environment: string): Date | null {
+  return owner && owner.environment === environment ? owner.expiresAt : null;
+}
+
+/** Sandbox nunca sobrescreve projeção de produção/legado; produção tem prioridade e pode assumir linha de sandbox. */
+export function mayWriteAccessProjection(owner: AccessProjectionOwner, environment: string): boolean {
+  return !owner || owner.environment === environment || environment === 'PRODUCTION';
+}
+
 export class PaymentEventRepository {
   constructor(
     private readonly sponsoredEmails?: SponsoredSeatEmailIntents,
@@ -63,7 +103,7 @@ export class PaymentEventRepository {
     if (!nextStatus) return { updatedRows: 0 };
 
     const checkout = await prisma.paymentCheckout.findFirst({
-      where: { environment: input.environment, providerCheckoutId },
+      where: { environment: input.environment, providerCheckoutId, order: { environment: input.environment } },
       select: { id: true, status: true, order: { select: { id: true, billingInterval: true } } },
     });
     if (!checkout) return this.applySponsoredCheckoutEvent(input, providerCheckoutId, nextStatus);
@@ -73,11 +113,11 @@ export class PaymentEventRepository {
     if (['PAID', 'CANCELED', 'EXPIRED'].includes(checkout.status) && nextStatus === 'ACTIVE') return { updatedRows: 1 };
     if (checkout.status === 'PAID' && nextStatus !== 'PAID') return { updatedRows: 1 };
     const updated = await prisma.paymentCheckout.updateMany({
-      where: { id: checkout.id },
+      where: { id: checkout.id, environment: input.environment },
       data: { status: nextStatus },
     });
     if (input.eventType === 'CHECKOUT_PAID' && checkout.order.billingInterval === 'ANNUAL') {
-      const grant = await this.grantDirectAnnualCheckout(checkout.order.id, input.eventId, input.occurredAt);
+      const grant = await this.grantDirectAnnualCheckout(checkout.order.id, input.eventId, input.occurredAt, input.environment);
       return { updatedRows: updated.count || grant.updatedRows, studentId: grant.studentId };
     }
     return { updatedRows: updated.count };
@@ -128,7 +168,7 @@ export class PaymentEventRepository {
     return { updatedRows };
   }
 
-  private async grantDirectAnnualCheckout(orderId: string, eventId: string, occurredAt: Date) {
+  private async grantDirectAnnualCheckout(orderId: string, eventId: string, occurredAt: Date, environment: string) {
     return transactionWithEmails(prisma, async (transaction) => {
       await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment-order:${orderId}`}, 0)) IS NULL`;
       const order = await transaction.paymentOrder.findUnique({ where: { id: orderId }, select: {
@@ -149,21 +189,23 @@ export class PaymentEventRepository {
       }
       const { studentId } = order;
       const monitorId = order.items[0].monitorId;
-      const priorAccess = await transaction.studentSubscription.findUnique({ where: { studentId_monitorId: { studentId, monitorId } }, select: { expiresAt: true, startsAt: true } });
-      const period = calculateServicePeriod(occurredAt, priorAccess?.expiresAt ?? null, order.serviceMonths);
+      await lockAccessProjection(transaction, studentId, monitorId);
+      const owners = await readAccessProjectionOwners(transaction, studentId, monitorId);
+      const period = calculateServicePeriod(occurredAt, sameEnvironmentExpiry(owners.subscription, environment), order.serviceMonths);
       const itemId = order.subscription.items[0].id;
       await transaction.paymentSubscription.update({ where: { id: order.subscription.id }, data: { status: 'ACTIVE', currentPeriodStart: period.startsAt, currentPeriodEnd: period.endsAt, nextDueDate: period.endsAt, lastProviderEventAt: occurredAt, lastProviderEventId: eventId } });
       await transaction.paymentSubscriptionItem.update({ where: { id: itemId }, data: { status: 'ACTIVE' } });
-      await transaction.studentSubscription.upsert({
+      if (mayWriteAccessProjection(owners.subscription, environment)) await transaction.studentSubscription.upsert({
         where: { studentId_monitorId: { studentId, monitorId } },
         create: { studentId, monitorId, status: 'active', amountPaid: order.grossCents / 100, startsAt: period.startsAt, expiresAt: period.endsAt, currentPeriodStart: period.startsAt, currentPeriodEnd: period.endsAt, paymentSubscriptionItemId: itemId },
         update: { status: 'active', amountPaid: { increment: order.grossCents / 100 }, startsAt: period.startsAt, expiresAt: period.endsAt, currentPeriodStart: period.startsAt, currentPeriodEnd: period.endsAt, paymentSubscriptionItemId: itemId, cancelledAt: null, cancelAtPeriodEnd: false },
       });
-      await transaction.studentEnrollment.upsert({
+      if (mayWriteAccessProjection(owners.enrollment, environment)) await transaction.studentEnrollment.upsert({
         where: { studentId_monitorId: { studentId, monitorId } },
         create: { studentId, monitorId, status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt, paymentSubscriptionItemId: itemId },
         update: { status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt, paymentSubscriptionItemId: itemId },
       });
+      if (!mayWriteAccessProjection(owners.subscription, environment) || !mayWriteAccessProjection(owners.enrollment, environment)) console.warn('Projeção de acesso de outro ambiente preservada', { event: 'payments.student_projection_skipped_other_environment', eventId, environment, studentId, monitorId });
       return { updatedRows: 1, studentId };
     });
   }
@@ -187,7 +229,7 @@ export class PaymentEventRepository {
     const split = await prisma.paymentSplit.findFirst({
       where: {
         providerSplitId: splitId,
-        ...(providerPaymentId ? { charge: { is: { environment: input.environment, providerPaymentId } } } : {}),
+        charge: { is: { environment: input.environment, ...(providerPaymentId ? { providerPaymentId } : {}) } },
       },
       select: { id: true, status: true, expectedCents: true },
     });
@@ -210,6 +252,7 @@ export class PaymentEventRepository {
 
     const externalReference = readString(payment.externalReference);
     const providerCheckoutId = readString(payment.checkoutSession) ?? readString(payment.checkoutId);
+    const paymentSubscriptionId = readString(payment.subscription);
     if (getSponsoredPaymentEventStatus(input.eventType)) {
       const sponsored = await this.applySponsoredPaymentEvent({ ...input, providerPaymentId, externalReference, providerCheckoutId, payment });
       if (sponsored) return { updatedRows: sponsored.updatedRows, state: sponsored.state ?? 'PAYMENT_STATE_APPLIED', accessGranted: false };
@@ -221,9 +264,10 @@ export class PaymentEventRepository {
       return { updatedRows: applied.updatedRows, studentId: applied.studentId, state: 'PAYMENT_STATE_APPLIED', accessGranted: false };
     }
     const order = await prisma.paymentOrder.findFirst({
-      where: { environment: input.environment, OR: [
+      where: { environment: input.environment, subscription: { environment: input.environment }, OR: [
         ...(externalReference ? [{ externalReference }] : []),
-        ...(providerCheckoutId ? [{ checkouts: { some: { providerCheckoutId } } }] : []),
+        ...(paymentSubscriptionId ? [{ subscription: { is: { environment: input.environment, providerSubscriptionId: paymentSubscriptionId } } }] : []),
+        ...(providerCheckoutId ? [{ checkouts: { some: { environment: input.environment, providerCheckoutId } } }] : []),
       ] },
       select: { id: true, items: { take: 1, select: { id: true, priceCentsSnapshot: true } }, subscription: { select: { id: true, status: true } } },
     });
@@ -360,7 +404,7 @@ export class PaymentEventRepository {
         where: { environment: input.environment, externalReference },
         select: { subscription: { select: { id: true } } },
       });
-      if (order?.subscription) subscription = await prisma.paymentSubscription.findUnique({ where: { id: order.subscription.id }, include: { items: true } });
+      if (order?.subscription) subscription = await prisma.paymentSubscription.findUnique({ where: { id: order.subscription.id, environment: input.environment }, include: { items: true } });
     }
     if (!subscription) return { updatedRows: 0 };
 
@@ -477,13 +521,13 @@ export class PaymentEventRepository {
       if (!order) return false;
       await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment-order:${order.orderId}`}, 0)) IS NULL`;
       const subscription = await transaction.paymentSubscription.findUnique({
-        where: { id: candidate.subscriptionId }, include: { items: { take: 1 } },
+        where: { id: candidate.subscriptionId, environment }, include: { items: { take: 1 } },
       });
       const item = subscription?.items[0];
       if (!subscription || !item) return false;
-      const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId } }) : null;
-      const event = await transaction.paymentWebhookEvent.findUniqueOrThrow({ where: { id: candidate.eventId } });
-      if (event.environment !== environment || (candidate.chargeId && charge?.subscriptionId !== subscription.id)) return false;
+      const charge = candidate.chargeId ? await transaction.paymentCharge.findUnique({ where: { id: candidate.chargeId, environment } }) : null;
+      const event = await transaction.paymentWebhookEvent.findUnique({ where: { id: candidate.eventId, environment } });
+      if (!event || (candidate.chargeId && charge?.subscriptionId !== subscription.id)) return false;
       const paymentPayload = asRecord(asRecord(event.payload).payment);
       if (event.eventType === 'PAYMENT_CONFIRMED' || event.eventType === 'PAYMENT_RECEIVED') {
         if (event.state !== 'PAYMENT_ACCESS_APPLIED' || !charge?.servicePeriodEnd) return false;
@@ -776,15 +820,18 @@ export class PaymentEventRepository {
 
     const externalReference = readString(payment.externalReference);
     const providerCheckoutId = readString(payment.checkoutSession) ?? readString(payment.checkoutId);
+    const paymentSubscriptionId = readString(payment.subscription);
     console.log('Correlação de pagamento Asaas iniciada', { event: 'payments.payment_correlation_started', eventId: input.eventId, eventType: input.eventType, providerPaymentId, externalReference, providerCheckoutId });
     const sponsoredResult = await this.applySponsoredPaymentEvent({ ...input, providerPaymentId, externalReference, providerCheckoutId, payment });
     if (sponsoredResult) return sponsoredResult;
     const order = await prisma.paymentOrder.findFirst({
       where: {
         environment: input.environment,
+        subscription: { environment: input.environment },
         OR: [
           ...(externalReference ? [{ externalReference }] : []),
-          ...(providerCheckoutId ? [{ checkouts: { some: { providerCheckoutId } } }] : []),
+          ...(paymentSubscriptionId ? [{ subscription: { is: { environment: input.environment, providerSubscriptionId: paymentSubscriptionId } } }] : []),
+          ...(providerCheckoutId ? [{ checkouts: { some: { environment: input.environment, providerCheckoutId } } }] : []),
         ],
       },
       select: {
@@ -815,8 +862,8 @@ export class PaymentEventRepository {
       periodStart = subscription.currentPeriodStart ?? paymentPeriodStart;
       periodEnd = subscription.currentPeriodEnd!;
     } else if (order.billingInterval === 'ANNUAL') {
-      const currentAccess = await prisma.studentSubscription.findUnique({ where: { studentId_monitorId: { studentId: order.studentId, monitorId: order.items[0]!.monitorId } }, select: { expiresAt: true } });
-      ({ startsAt: periodStart, endsAt: periodEnd } = calculateServicePeriod(paymentPeriodStart, currentAccess?.expiresAt ?? null, order.serviceMonths));
+      const currentOwners = await readAccessProjectionOwners(prisma, order.studentId, order.items[0]!.monitorId);
+      ({ startsAt: periodStart, endsAt: periodEnd } = calculateServicePeriod(paymentPeriodStart, sameEnvironmentExpiry(currentOwners.subscription, input.environment), order.serviceMonths));
     } else {
       const paymentPeriodEnd = addOneMonth(paymentPeriodStart);
       const advancesPeriod = !subscription.currentPeriodEnd || paymentPeriodEnd > subscription.currentPeriodEnd;
@@ -849,6 +896,7 @@ export class PaymentEventRepository {
       }
       const currentSubscription = currentOrder.subscription;
       const currentOrderItem = currentOrder.items[0];
+      await lockAccessProjection(transaction, currentOrder.studentId, currentOrderItem.monitorId);
       const currentSubscriptionItem = currentSubscription.items[0]!;
       const currentValueCents = readMoneyInCents(payment.value) ?? currentOrderItem.priceCentsSnapshot;
       const annualPeriodAlreadyGranted = currentOrder.billingInterval === 'ANNUAL'
@@ -858,8 +906,8 @@ export class PaymentEventRepository {
         periodStart = currentSubscription.currentPeriodStart!;
         periodEnd = currentSubscription.currentPeriodEnd!;
       } else if (currentOrder.billingInterval === 'ANNUAL') {
-        const currentAccess = await transaction.studentSubscription.findUnique({ where: { studentId_monitorId: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId } }, select: { expiresAt: true } });
-        ({ startsAt: periodStart, endsAt: periodEnd } = calculateServicePeriod(paymentPeriodStart, currentAccess?.expiresAt ?? null, currentOrder.serviceMonths));
+        const currentOwners = await readAccessProjectionOwners(transaction, currentOrder.studentId, currentOrderItem.monitorId);
+        ({ startsAt: periodStart, endsAt: periodEnd } = calculateServicePeriod(paymentPeriodStart, sameEnvironmentExpiry(currentOwners.subscription, input.environment), currentOrder.serviceMonths));
       }
       const existingCharge = await transaction.paymentCharge.findUnique({
         where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId } },
@@ -924,14 +972,18 @@ export class PaymentEventRepository {
       console.log('Assinatura financeira ativada', { event: 'payments.subscription_activated', tableName: 'payment_subscriptions', eventId: input.eventId, subscriptionId: currentSubscription.id, providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd });
       await transaction.paymentSubscriptionItem.update({ where: { id: currentSubscriptionItem.id }, data: { status: 'ACTIVE' } });
 
-      await transaction.studentSubscription.upsert({
+      const writeOwners = await readAccessProjectionOwners(transaction, currentOrder.studentId, currentOrderItem.monitorId);
+      const mayWriteSubscription = mayWriteAccessProjection(writeOwners.subscription, input.environment);
+      const mayWriteEnrollment = mayWriteAccessProjection(writeOwners.enrollment, input.environment);
+      if (!mayWriteSubscription || !mayWriteEnrollment) console.warn('Projeção de acesso de outro ambiente preservada', { event: 'payments.student_projection_skipped_other_environment', eventId: input.eventId, environment: input.environment, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId });
+      if (mayWriteSubscription) await transaction.studentSubscription.upsert({
         where: { studentId_monitorId: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId } },
         create: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, status: 'active', amountPaid: currentValueCents / 100, startsAt: periodStart, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id },
         update: { status: 'active', amountPaid: annualPeriodAlreadyGranted ? undefined : { increment: currentValueCents / 100 }, startsAt: currentOrder.billingInterval === 'ANNUAL' ? periodStart : undefined, expiresAt: periodEnd, gatewaySubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id, lastPaymentChargeId: charge.id, cancelledAt: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? undefined : null, cancelAtPeriodEnd: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? true : false },
       });
       console.log('Projeção de assinatura do aluno atualizada', { event: 'payments.student_subscription_access_upserted', tableName: 'student_subscriptions', eventId: input.eventId, studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, chargeId: charge.id, periodEnd });
 
-      await transaction.studentEnrollment.upsert({
+      if (mayWriteEnrollment) await transaction.studentEnrollment.upsert({
         where: { studentId_monitorId: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId } },
         create: { studentId: currentOrder.studentId, monitorId: currentOrderItem.monitorId, status: 'ACTIVE', startsAt: periodStart, endsAt: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id },
         update: { status: 'ACTIVE', startsAt: currentOrder.billingInterval === 'ANNUAL' ? periodStart : undefined, endsAt: periodEnd, paymentSubscriptionItemId: currentSubscriptionItem.id },

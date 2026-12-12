@@ -35,3 +35,28 @@ regularizar as que ainda podem cobrar com a Infra. Nenhum contrato existente
 
 - [Checkout com Split de Pagamento](https://docs.asaas.com/docs/checkout-com-split-de-pagamento)
 - [Fluxo de bloqueio de assinatura por divergência de Split](https://docs.asaas.com/docs/fluxo-de-bloqueio-de-assinatura-por-diverg%C3%AAncia-de-split)
+
+## Isolamento da operação Asaas
+
+- `payment-webhooks-recovery` (agendado e worker BullMQ) trabalha na inbox do
+  `ASAAS_ENV` do processo. Listagem, reserva e mudança de estado exigem o mesmo
+  ambiente. Uma tarefa com o ID de outro ambiente é ignorada.
+- `payment-account-webhooks-sync` limita a recuperação de criações pendentes,
+  a reserva e as atualizações de contas de recebimento ao mesmo ambiente.
+  Os dois jobs agendados têm uma trava independente por ambiente.
+- A entrada HTTP exige o token do ambiente e recusa com 403 um ambiente
+  declarado diferente ou uma conta vinculada a outro ambiente. Quando o evento
+  chega sem ambiente e sem conta vinculada, a origem é autenticada pelo token.
+  Use tokens distintos para sandbox e produção.
+- A aplicação do evento cruza pedidos, assinaturas, cobranças e splits dentro
+  do ambiente do evento. Se sandbox e produção disputarem a mesma projeção
+  legada de acesso de aluno, a projeção de produção prevalece.
+- A reconciliação de e-mails cruza evento, pedido, assinatura, cobrança e outbox
+  no ambiente configurado. Os scripts manuais do Asaas exigem produção, assim
+  como a vinculação de assinaturas legadas ainda sem ponte de pagamento. O painel
+  financeiro usa conta, credencial e cliente Asaas do ambiente do processo.
+- A chave de checkout é reservada antes da criação do pedido, na mesma
+  transação. Requisições concorrentes com o mesmo conteúdo recebem
+  `409 CHECKOUT_PENDING` enquanto a reserva está em andamento. Uma repetição
+  após a conclusão pode receber o link já existente. A mesma chave com outro
+  conteúdo continua sendo recusada.

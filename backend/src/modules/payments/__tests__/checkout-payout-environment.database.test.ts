@@ -15,7 +15,7 @@ const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
 const canRun = Boolean(databaseUrl && databaseUrl === process.env.DATABASE_URL && databaseUrl.includes('mm_asaas_flow_test'));
 after(() => prisma.$disconnect());
 
-test('checkout: exige carteira aprovada do ambiente em produção e preserva sandbox', { skip: !canRun }, async (t) => {
+test('checkout: exige carteira aprovada do ambiente em produção e preserva sandbox', { skip: !canRun, timeout: 30_000 }, async (t) => {
   const id = randomUUID();
   const student = await prisma.student.create({
     data: { userId: randomUUID(), email: `student-${id}@example.test`, fullName: 'Aluno de teste' },
@@ -30,16 +30,34 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   const monitor = await prisma.monitor.create({
     data: { name: 'Monitor de teste', teacherId: teacher.id, status: 'PUBLISHED', priceCents: 1000, allowPublishWithoutPaymentAccount: true },
   });
+  let competingReads = 0;
+  let notifyAllRead!: () => void;
+  let releaseProvider!: () => void;
+  const allRead = new Promise<void>((resolve) => { notifyAllRead = resolve; });
+  const providerReleased = new Promise<void>((resolve) => { releaseProvider = resolve; });
+  let holdProvider = false;
+  class CheckoutRepositoryWithBarrier extends PaymentCheckoutRepository {
+    override async findIdempotency(studentId: string, key: string) {
+      const existing = await super.findIdempotency(studentId, key);
+      if (key === 'concurrent' && holdProvider) {
+        if (++competingReads === 8) notifyAllRead();
+        await allRead;
+      }
+      return existing;
+    }
+  }
+
   const fakeProviderCalls: Array<{ environment: AsaasEnvironment; body: unknown }> = [];
   function checkoutApp(environment: AsaasEnvironment) {
     const provider = new AsaasCheckoutProvider({
       async request<T>(path: string, request: { body?: unknown }) {
         assert.equal(path, '/checkouts');
         fakeProviderCalls.push({ environment, body: request.body });
+        if (holdProvider) await providerReleased;
         return { id: `co-${randomUUID()}` } as T;
       },
     }, environment);
-    const repo = new PaymentCheckoutRepository(environment);
+    const repo = new CheckoutRepositoryWithBarrier(environment);
     const controller = new PaymentsController(new CreateCheckoutUseCase(repo, provider, environment), 'https://app.example.test');
     const app = Fastify();
     t.after(() => app.close());
@@ -76,7 +94,7 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal((await checkout(sandbox, 'MONTHLY')).json().data.orderId, sandboxCheckout.json().data.orderId);
 
   await prisma.paymentAccount.create({
-    data: { teacherId: teacher.id, environment: 'SANDBOX', walletId: `sandbox-${id}`, status: 'APPROVED', generalStatus: 'APPROVED' },
+    data: { teacherId: teacher.id, environment: 'SANDBOX', walletId: `sandbox-${id}`, status: 'APPROVED', generalStatus: 'APPROVED', webhookSyncNextAttemptAt: null },
   });
   const noProductionAccount = await checkout(production, 'MONTHLY');
   assert.equal(noProductionAccount.statusCode, 409);
@@ -84,7 +102,7 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
 
   const walletId = `production-${id}`;
   const productionAccount = await prisma.paymentAccount.create({
-    data: { teacherId: teacher.id, environment: 'PRODUCTION', walletId, status: 'APPROVED', generalStatus: 'APPROVED' },
+    data: { teacherId: teacher.id, environment: 'PRODUCTION', walletId, status: 'APPROVED', generalStatus: 'APPROVED', webhookSyncNextAttemptAt: null },
   });
 
   // A mesma chave nos dois ambientes deve criar pedidos independentes.
@@ -116,6 +134,24 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal(await new PaymentSubscriptionRepository('sandbox').findForStudent(productionSubscription, student.id), null);
   assert.deepEqual((await new PaymentSubscriptionRepository('sandbox').listForStudent(student.id)).map((item) => item.id), [sandboxSubscription]);
 
+  holdProvider = true;
+  let completedWhilePending = 0;
+  const requests = Array.from({ length: 8 }, () => checkout(production, 'MONTHLY', 'concurrent').then((response) => {
+    if (++completedWhilePending === 7) releaseProvider();
+    return response;
+  }));
+  const concurrent = await Promise.all(requests);
+  holdProvider = false;
+  assert.deepEqual(concurrent.map(({ statusCode }) => statusCode).sort(), [201, 409, 409, 409, 409, 409, 409, 409]);
+  for (const response of concurrent.filter(({ statusCode }) => statusCode === 409)) {
+    assert.equal(response.json().error.code, 'CHECKOUT_PENDING');
+  }
+  assert.equal(fakeProviderCalls.length, 5);
+  const winningOrderId = concurrent.find(({ statusCode }) => statusCode === 201)!.json().data.orderId;
+  assert.equal((await checkout(production, 'MONTHLY', 'concurrent')).json().data.orderId, winningOrderId);
+  assert.equal(await prisma.paymentOrder.count({ where: { studentId: student.id, environment: 'PRODUCTION' } }), 4);
+  assert.equal(await prisma.paymentCheckout.count({ where: { orderId: winningOrderId } }), 1);
+
   const productionRepo = new PaymentCheckoutRepository('production');
   const publishedBeforeSuspension = await productionRepo.findPublishedMonitor(monitor.id);
   assert.ok(publishedBeforeSuspension);
@@ -128,5 +164,5 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal(await prisma.paymentOrder.count({ where: { studentId: student.id } }), existingOrders);
   assert.equal(await prisma.paymentIdempotencyKey.count({ where: { studentId: student.id, key: 'stale-approval' } }), 0);
   assert.equal((await checkout(production, 'MONTHLY')).statusCode, 409, 'não devolve o link ao perder a aprovação');
-  assert.equal(fakeProviderCalls.length, 4);
+  assert.equal(fakeProviderCalls.length, 5);
 });

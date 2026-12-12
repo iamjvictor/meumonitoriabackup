@@ -17,14 +17,27 @@ export class WebhookAuthenticationError extends Error {
   }
 }
 
+export class WebhookEnvironmentMismatchError extends Error {
+  constructor() {
+    super('Asaas webhook belongs to another environment');
+  }
+}
+
 export type AcceptWebhookInput = {
   token: string | undefined;
   payload: unknown;
   providerAccountId?: string;
 };
 
+/**
+ * Isolamento por ambiente no ingress (limite conhecido): o Asaas usa token independente por ambiente e nem sempre envia
+ * `environment`. A defesa é (1) o token do ambiente, (2) `environment` do payload quando vier, (3) conta de recebimento
+ * vinculada a OUTRO ambiente. Sem vínculo local (conta principal/subconta externa) e sem `environment` no payload não há
+ * como cruzar o ambiente aqui; nesse caso só o token separa os ambientes, e o processamento continua escopado por
+ * ambiente (todo evento é gravado e consultado com o `environment` do serviço).
+ */
 export class AsaasWebhookIngress {
-  constructor(private readonly dependencies: { accessToken: string; inbox: PaymentWebhookInbox; enqueue?: (eventId: string) => Promise<void> }) {}
+  constructor(private readonly dependencies: { accessToken: string; environment?: string; inbox: PaymentWebhookInbox; enqueue?: (eventId: string) => Promise<void> }) {}
 
   async accept(input: AcceptWebhookInput) {
     const payload = asRecord(input.payload);
@@ -40,6 +53,13 @@ export class AsaasWebhookIngress {
     });
     if (!safeTokenEqual(input.token, this.dependencies.accessToken)) {
       throw new WebhookAuthenticationError();
+    }
+
+    // O Asaas usa token independente por ambiente e pode não mandar `environment`; se mandar, tem que bater.
+    const declared = readString(payload.environment)?.toUpperCase();
+    if (declared && this.dependencies.environment && declared !== this.dependencies.environment.toUpperCase()) {
+      console.warn('Webhook Asaas recusado: ambiente declarado difere do ambiente do serviço', { event: 'payments.webhook_environment_mismatch', expectedEnvironment: this.dependencies.environment.toUpperCase(), reason: 'PAYLOAD_ENVIRONMENT_MISMATCH' });
+      throw new WebhookEnvironmentMismatchError();
     }
 
     const eventType = readString(payload.event);
