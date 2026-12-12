@@ -1,9 +1,9 @@
+import { monitorCheckoutAmountCents } from '../../domain/gross-pricing.js';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../../lib/prisma.js';
 import { legacyStudentSubscriptionEnvironmentFilter } from '../../../access/infrastructure/legacy-access-environment.js';
 import type { HostedCheckoutResult } from '../../domain/ports/payment-provider.port.js';
-import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 import { CheckoutAlreadyActiveError, CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 import { resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
@@ -126,8 +126,7 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
   }
 
   async createIntent(input: { studentId: string; monitor: CheckoutMonitor; interval: 'MONTHLY' | 'ANNUAL'; idempotencyKey: string; requestFingerprint: string }) {
-    const amountCents = input.interval === 'ANNUAL' ? calculateAnnualPriceCents(input.monitor.priceCents) : input.monitor.priceCents;
-    if (!amountCents || amountCents <= 0) throw new Error('ANNUAL_PLAN_UNAVAILABLE');
+    const amountCents = monitorCheckoutAmountCents(input.monitor.priceCents, input.monitor.teacher.teacherPercentage.toString(), input.interval);
     const serviceMonths = input.interval === 'ANNUAL' ? 12 : 1;
     const referral = input.monitor.teacher.referralReceived?.status === 'ACTIVE' ? input.monitor.teacher.referralReceived : null;
     const orderId = randomUUID();

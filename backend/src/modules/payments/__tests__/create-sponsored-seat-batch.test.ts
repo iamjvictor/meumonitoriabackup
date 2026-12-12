@@ -196,3 +196,63 @@ test('mesma chave com outro método conflita, mesma combinação de método reut
   await assert.rejects(() => different.useCase.execute('teacher-user', { ...request, billingType: 'PIX' }), /IDEMPOTENCY_KEY_REUSED/);
   assert.equal(different.calls.provider.length, 0);
 });
+
+test('legado abaixo do piso impede nova cotação e checkout patrocinado, preservando o existente', async () => {
+  const finder = async () => ({
+    teacherId: 'teacher-1', teacherPercentage: 50,
+    monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 5979 },
+  });
+  const input = {
+    monitorId: 'monitor-1', interval: 'MONTHLY' as const, billingType: 'PIX' as const,
+    beneficiaryEmails: ['a@example.com'], idempotencyKey: 'existing-key', returnBaseUrl: 'https://app.example',
+  };
+  const fresh = setup({ findTeacherMonitor: finder });
+  await assert.rejects(fresh.useCase.quote('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  await assert.rejects(fresh.useCase.execute('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  assert.equal(fresh.calls.provider.length, 0);
+  assert.equal(fresh.calls.created.length, 0);
+  const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: input.monitorId, classId: null, interval: input.interval, billingType: input.billingType, emails: input.beneficiaryEmails })).digest('hex');
+  const old = setup({ findTeacherMonitor: finder, findBatchByIdempotency: async () => ({
+    fingerprint, batch: { id: 'batch-old', amountCents: 2989, status: 'PENDING', checkoutUrl: 'https://pay.test/old', expiresAt: null },
+  }) });
+  assert.equal((await old.useCase.execute('teacher-user', input)).amountCents, 2989);
+  assert.equal(old.calls.provider.length, 0);
+});
+
+test('turma de alto valor é recusada antes de exceder o limite de armazenamento em centavos', async () => {
+  const { calls, useCase } = setup({
+    findTeacherMonitor: async () => ({
+      teacherId: 'teacher-1', teacherPercentage: 50,
+      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_000 },
+    }),
+  });
+  const input = {
+    monitorId: 'monitor-1', interval: 'ANNUAL' as const,
+    beneficiaryEmails: Array.from({ length: 5 }, (_, i) => `a${i}@example.com`),
+  };
+  const accepted = await useCase.quote('teacher-user', { ...input, beneficiaryEmails: input.beneficiaryEmails.slice(0, 4) });
+  assert.equal(accepted.grossPriceCents, 960_000_000);
+  assert.equal(accepted.totalAmountCents, 1_920_000_000);
+  await assert.rejects(useCase.quote('teacher-user', input), { code: 'BATCH_AMOUNT_TOO_HIGH' });
+  await assert.rejects(useCase.execute('teacher-user', {
+    ...input, billingType: 'PIX', idempotencyKey: 'overflow', returnBaseUrl: 'https://app.example',
+  }), { code: 'BATCH_AMOUNT_TOO_HIGH' });
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.provider.length, 0);
+});
+
+test('turma com preço legado acima do teto de catálogo é recusada como fora do catálogo, sem pedido nem Asaas', async () => {
+  const { calls, useCase } = setup({
+    findTeacherMonitor: async () => ({
+      teacherId: 'teacher-1', teacherPercentage: 50,
+      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_001 },
+    }),
+  });
+  const input = { monitorId: 'monitor-1', interval: 'ANNUAL' as const, beneficiaryEmails: ['a@example.com'] };
+  await assert.rejects(useCase.quote('teacher-user', input), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  await assert.rejects(useCase.execute('teacher-user', {
+    ...input, billingType: 'PIX', idempotencyKey: 'over-cap', returnBaseUrl: 'https://app.example',
+  }), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.provider.length, 0);
+});

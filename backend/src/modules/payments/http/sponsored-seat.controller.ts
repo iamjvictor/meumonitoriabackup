@@ -1,3 +1,4 @@
+import { CatalogPricingError } from '../domain/gross-pricing.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../../core/errors/app-error.js';
@@ -44,6 +45,7 @@ export class SponsoredSeatController {
       const data = await this.createBatch.execute(user.id, { ...parsed.data, idempotencyKey: idempotencyKey.trim(), returnBaseUrl: this.returnBaseUrl });
       return reply.code(201).send({ data });
     } catch (error) {
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }
@@ -55,6 +57,7 @@ export class SponsoredSeatController {
     if (!parsed.success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 422, publicMessage: 'Confira o monitor, o plano e os e-mails dos alunos.' });
     try { return reply.send({ data: await this.createBatch.quote(user.id, parsed.data) }); }
     catch (error) {
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }
@@ -73,6 +76,7 @@ export class SponsoredSeatController {
     try {
       return reply.send({ data: await this.createBatch.updatePending(user.id, params.data.batchId, { ...body.data, returnBaseUrl: this.returnBaseUrl }) });
     } catch (error) {
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }
@@ -133,6 +137,7 @@ function mapValidationError(code: string) {
     MONITOR_NOT_AVAILABLE: 'Monitor não encontrado ou não publicado por você.',
     CLASS_NOT_AVAILABLE: 'Turma não encontrada neste monitor ou arquivada.',
     PLAN_NOT_AVAILABLE: 'Este plano ainda não está disponível para compra.',
+    BATCH_AMOUNT_TOO_HIGH: 'O total do lote é alto demais. Escolha menos vagas por pedido.',
     PRICE_CHANGED: 'O preço mudou desde a cotação. Atualize a revisão antes de continuar.',
     BATCH_NOT_EDITABLE: 'Este lote já foi pago ou não pode mais ser editado.',
     CHECKOUT_CANNOT_BE_CANCELLED: 'Não foi possível cancelar o checkout anterior. Atualize a lista e tente novamente.',
