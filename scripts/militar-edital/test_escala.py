@@ -1,0 +1,83 @@
+import json, os, sys, tempfile, unittest, glob
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from escala_lib import *
+import montar_proposta as mp
+
+LINE_GRAM = 'Português | GRAMÁTICA | GRAMÁTICA | Vocabulário: sinonímia, antonímia, homonímia e aspectos semânticos dos vocábulos'
+LINES = {10: LINE_GRAM, 11: 'Português | INTERPRETAÇÃO | Interpretação | Intelecção de textos literários e não literários'}
+def ent(q, alts=('a', 'b')): return {'enunciado': q, 'alternativas': list(alts)}
+def raw(**k):
+    r = {'id': 'x', 'disciplina': 'Português', 'registro': 10, 'habilidade': '', 'idioma': {'en': 0.0, 'pt': 1.0}, 'erro': '', 'motivo_pre': '',
+         'verificacao': {'cobra': 'SIM', 'conteudo_citado': 'sinônimo da palavra', 'justificativa': 'cobra sinonímia dos vocábulos'}}
+    r.update(k); return r
+
+class Guardas(unittest.TestCase):
+    def test_fora_do_programa_constituicao(self):  # caso real: Constituição classificada em Gramática
+        e = ent('Segundo a Constituição Federal, são direitos fundamentais do cidadão a liberdade e a igualdade. Assinale a correta.')
+        self.assertEqual(decide(raw(disciplina='FORA_DO_PROGRAMA', registro=0), e, LINES)[:2], ('abstencao', 'fora do programa'))
+    def test_modelo_insiste_em_gramatica_mas_verificacao_barra(self):
+        e = ent('Segundo a Constituição Federal, são direitos fundamentais a liberdade e a igualdade.')
+        r = raw(verificacao={'cobra': 'NAO', 'conteudo_citado': 'direitos fundamentais', 'justificativa': 'trata de direito constitucional'})
+        self.assertEqual(decide(r, e, LINES)[:2], ('abstencao', 'verificação: a questão não cobra a linha'))
+    def test_verificacao_sim_sem_citar_conteudo_da_linha(self):  # SIM mas justificativa não cita o conteúdo cobrado
+        e = ent('Segundo a Constituição Federal, são direitos fundamentais a liberdade e a igualdade.')
+        r = raw(verificacao={'cobra': 'SIM', 'conteudo_citado': 'direitos fundamentais', 'justificativa': 'a questão exige leitura atenta'})
+        self.assertEqual(decide(r, e, LINES)[:2], ('abstencao', 'verificação: justificativa não cita o conteúdo cobrado'))
+    def test_conteudo_citado_que_nao_esta_na_questao(self):
+        e = ent('Segundo a Constituição Federal, são direitos fundamentais a liberdade e a igualdade.')
+        r = raw(verificacao={'cobra': 'SIM', 'conteudo_citado': 'sinonímia', 'justificativa': 'cobra sinonímia dos vocábulos'})
+        self.assertEqual(decide(r, e, LINES)[0], 'abstencao')
+    def test_aceita_quando_cita_conteudo_da_questao_e_da_linha(self):
+        e = ent('Assinale o sinônimo da palavra "efêmero" no texto.', ('transitório', 'eterno'))
+        self.assertEqual(decide(raw(), e, LINES), ('analisado', '', 10))
+    def test_conflito_de_idioma(self):
+        e = ent('Choose the synonym of "fast".')
+        self.assertEqual(decide(raw(idioma={'en': 0.95, 'pt': 0.0}), e, LINES)[1], 'conflito de idioma')
+        ok = raw(disciplina='Inglês', idioma={'en': 0.95, 'pt': 0.0}, verificacao={'cobra': 'SIM', 'conteudo_citado': 'synonym of fast', 'justificativa': 'sinonímia dos vocábulos'})
+        self.assertEqual(decide(ok, e, LINES)[0], 'analisado')
+    def test_imagem_erro_e_linha_fora_do_catalogo(self):
+        e = ent('x')
+        self.assertEqual(decide(raw(motivo_pre='imagem'), e, LINES)[1], 'imagem')
+        self.assertEqual(decide(raw(erro='x'), e, LINES)[1], 'erro do modelo')
+        self.assertEqual(decide(raw(registro=999), e, LINES)[1], 'linha fora do catálogo')
+        self.assertEqual(decide(raw(disciplina='ABSTER'), e, LINES)[0], 'abstencao')
+
+class Vinculo(unittest.TestCase):
+    def test_vinculos(self):
+        self.assertEqual(vinculo('SSPM - CN - Aluno do Colégio Naval Dia 1 - 2023', 2023)['edicao'], 'CPACN 2023 ')
+        self.assertIsNone(vinculo('SSPM - CN - Aluno do Colégio Naval Dia 1 - 2021', 2021))
+        self.assertEqual(vinculo('SSPM - Escola Naval - Aspirante da Escola Naval - Prova 1 - 2023', 2023)['edicao'], 'CPAEN 2023 ')
+        self.assertEqual(vinculo('ESA - ESA - Sargento - Área: Geral - 2026', 2026)['especialidade'], 'Geral (todas as áreas)')
+        self.assertIsNone(vinculo('ESA - ESA - Sargento - Área: Música - 2026', 2026))
+        self.assertIsNone(vinculo('ESA - ESA - Sargento - Área: Geral - 2019', 2019))
+        self.assertIsNone(vinculo('ITA - ITA - Engenheiro - 2020', 2020))
+
+class Proposta(unittest.TestCase):
+    """Integração sobre os lotes reais (se já gerados): caminho literal no CSV do edital, IDs únicos, métricas."""
+    def test_lotes_gerados(self):
+        d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-bruto.jsonl')))
+        if not lotes: self.skipTest('sem lotes')
+        seen = set()
+        for p in lotes:
+            n = os.path.basename(p).split('-')[1]; out, ent_ = mp.build(n)
+            for r in out:
+                self.assertNotIn(r['id'], seen); seen.add(r['id'])
+                self.assertIn(r['estado'], ('analisado', 'abstencao'))
+                if r['estado'] == 'analisado':
+                    fname, reg = r['linha_edital'].split(':'); c = mp.read_csv_at(SPEC, fname)[int(reg) - 2]
+                    self.assertEqual((c['disciplina'], c['topico'], c['subtopico'], c['materia']), (r['materia_edital'], r['topico_edital'], r['subtopico_edital'], r['materia_agrupador_edital']))
+                    self.assertTrue(r['confianca']); self.assertEqual(r['motivo'], '')
+                else:
+                    self.assertTrue(r['motivo']); self.assertEqual(r['linha_edital'], '')
+            m = mp.metrics(out, ent_); self.assertEqual(m['total'], len(out)); self.assertLessEqual(m['total'], 200)
+    def test_catalogo_so_do_edital(self):
+        p = os.path.join(SPEC, 'escala', 'catalogo-escala.json')
+        if not os.path.exists(p): self.skipTest('sem catálogo')
+        for key, discs in json.load(open(p)).items():
+            fname, ed, esp = key.split('|'); rows = mp.read_csv_at(SPEC, fname)
+            for disc, lines in discs.items():
+                self.assertLessEqual(len(lines), 60)
+                for l in lines:
+                    r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertEqual(r['especialidade'], esp); self.assertEqual(r['disciplina'], disc)
+                    self.assertEqual(l['texto'], line_text(r))
+if __name__ == '__main__': unittest.main()

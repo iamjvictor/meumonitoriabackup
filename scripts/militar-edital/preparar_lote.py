@@ -1,0 +1,30 @@
+"""Seleciona questões com vínculo exato escola+ano e monta os lotes (<=200) + catálogo restrito ao edital. Uso: preparar_lote.py [tamanho]"""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from escala_lib import *
+SIZE = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+assert SIZE <= 200
+OUT = os.path.join(SPEC, 'escala'); os.makedirs(OUT, exist_ok=True)
+def w(name, text):
+    p = os.path.join(OUT, name); fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f: f.write(text)
+csvs = {}; catalog = {}; sel = []
+for l in open(os.path.join(SPEC, 'itens.jsonl')):
+    d = json.loads(l); v = vinculo(d['exam_name'], d['exam_year'], d.get('institution', ''))
+    if not v: continue
+    csvs.setdefault(v['csv'], read_csv(v['csv']))
+    key = program_key(v)
+    if key not in catalog:
+        catalog[key] = build_program(csvs[v['csv']], v)
+    if not catalog[key]: continue  # edição sem linhas no CSV do edital -> sem vínculo
+    sel.append((key, v, d))
+sel.sort(key=lambda t: hkey(t[2]['id']))
+assert len({d['id'] for _, _, d in sel}) == len(sel)
+lotes = [sel[i:i + SIZE] for i in range(0, len(sel), SIZE)]
+for n, lote in enumerate(lotes, 1):
+    w(f'lote-{n}-entrada.jsonl', ''.join(json.dumps({
+        'id': d['id'], 'programa': key, 'escola': v['escola'], 'ano': int(d['exam_year']), 'classificacao_atual': ' > '.join(p for p in (d.get('subject'), d.get('topic'), d.get('subtopic')) if p and p != 'None'),
+        'enunciado': d['statement_text'], 'alternativas': [a['text'] for a in d['alternatives']], 'possui_imagem': d['image_count'] > 0},
+        ensure_ascii=False, sort_keys=True) + '\n' for key, v, d in lote))
+w('catalogo-escala.json', json.dumps(catalog, ensure_ascii=False, sort_keys=True, indent=1))
+print(len(sel), 'questões;', len(lotes), 'lotes;', {k: sum(len(x) for x in c.values()) for k, c in catalog.items()})
