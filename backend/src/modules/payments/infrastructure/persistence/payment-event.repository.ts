@@ -1,3 +1,5 @@
+import { observedPaymentSplitWhere } from './observed-payment-split.js';
+import { findRemainingPaidAccess, lockAccessProjection } from './payment-access-projection.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
 import { enqueueOptionalEmails, transactionWithEmails } from '../../../email/transactional-email.js';
@@ -45,17 +47,6 @@ export function isSponsoredBatchTerminalForPayment(status: string, billingInterv
 }
 
 type ProjectionClient = Pick<typeof prisma, 'studentSubscription' | 'studentEnrollment'>;
-/** Chave única da projeção studentId+monitorId: serializa sandbox/produção antes de ler o dono (o lock por pedido difere por ambiente). */
-export const accessProjectionLockKey = (studentId: string, monitorId: string) => `student-access:${studentId}:${monitorId}`;
-/**
- * Ordem de locks nas duas rotas (CHECKOUT_PAID anual e PAYMENT_CONFIRMED/RECEIVED): pedido → cobrança → projeção.
- * Nunca adquirir a projeção antes do pedido/cobrança, para não inverter a ordem entre transações concorrentes.
- */
-export async function lockAccessProjection(transaction: { $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> }, studentId: string, monitorId: string) {
-  const key = accessProjectionLockKey(studentId, monitorId);
-  await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0)) IS NULL`;
-}
-
 export type AccessProjectionOwner = { environment: string; expiresAt: Date | null } | null;
 
 /**
@@ -226,22 +217,50 @@ export class PaymentEventRepository {
     const providerPaymentId = readString(paymentPayload.id);
     if (!splitId) return { updatedRows: 0 };
 
-    const split = await prisma.paymentSplit.findFirst({
+    const correlated = await prisma.paymentSplit.findFirst({
       where: {
         providerSplitId: splitId,
         charge: { is: { environment: input.environment, ...(providerPaymentId ? { providerPaymentId } : {}) } },
       },
-      select: { id: true, status: true, expectedCents: true },
+      select: { charge: { select: { providerPaymentId: true } } },
     });
-    if (!split) return { updatedRows: 0 };
-    if (split.status === nextStatus
-      || (split.status === 'SETTLED' && nextStatus !== 'SETTLED')
-      || (split.status === 'DIVERGENCE_BLOCK_FINISHED' && nextStatus === 'DIVERGENCE_BLOCKED')) return { updatedRows: 1 };
-    const updated = await prisma.paymentSplit.updateMany({
-      where: { id: split.id },
-      data: { status: nextStatus, settledCents: nextStatus === 'SETTLED' ? split.expectedCents ?? undefined : undefined },
+    const chargeProviderId = providerPaymentId ?? correlated?.charge.providerPaymentId;
+    if (!chargeProviderId) return { updatedRows: 0 };
+
+    return prisma.$transaction(async (transaction) => {
+      const chargeLockKey = `${input.environment}:${chargeProviderId}`;
+      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${chargeLockKey}, 0)) IS NULL`;
+      const charge = await transaction.paymentCharge.findUnique({
+        where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: chargeProviderId } },
+        select: { id: true, grossCents: true, netCents: true, subscription: {
+          select: { items: { take: 1, select: { teacherPercentageSnapshot: true } } },
+        } },
+      });
+      if (!charge) return { updatedRows: 0 };
+
+      const current = await transaction.paymentSplit.findFirst({
+        where: { chargeId: charge.id, providerSplitId: splitId },
+        select: { id: true, status: true, expectedCents: true },
+      });
+      if (!current) {
+        const splits = readEffectiveSplits(input.payload, charge.grossCents, input.eventType, charge.netCents);
+        const index = splits.findIndex((observed) => observed.providerSplitId === splitId);
+        if (index < 0) return { updatedRows: 0 };
+        const observed = splits[index]!;
+        const teacherPercentage = Number(charge.subscription.items[0]?.teacherPercentageSnapshot ?? 0);
+        await syncObservedPaymentSplit(transaction, charge.id, teacherPercentage, index, {
+          ...observed, status: nextStatus, settledCents: nextStatus === 'SETTLED' ? observed.amountCents : null,
+        });
+        return { updatedRows: 1 };
+      }
+      if (current.status === nextStatus || current.status === 'SETTLED'
+        || (current.status === 'DIVERGENCE_BLOCK_FINISHED' && nextStatus === 'DIVERGENCE_BLOCKED')) return { updatedRows: 1 };
+      const updated = await transaction.paymentSplit.updateMany({
+        where: { id: current.id },
+        data: { status: nextStatus, settledCents: nextStatus === 'SETTLED' ? current.expectedCents ?? undefined : undefined },
+      });
+      return { updatedRows: updated.count };
     });
-    return { updatedRows: updated.count };
   }
 
   async applyPaymentLifecycleEvent(input: { environment: string; eventId: string; eventType: string; payload: unknown; occurredAt: Date }): Promise<PaymentLifecycleResult> {
@@ -483,21 +502,43 @@ export class PaymentEventRepository {
       }
       if (isTerminal) {
         await transaction.paymentSubscriptionItem.updateMany({ where: { subscriptionId: currentSubscription.id, status: { in: ['ACTIVE', 'CANCEL_PENDING'] } }, data: { status: 'CANCELLED' } });
-        for (const item of currentSubscription.items) {
-          await transaction.studentSubscription.updateMany({ where: { paymentSubscriptionItemId: item.id }, data: {
+      }
+      if (isTerminal || input.eventType === 'PAYMENT_DELETED') {
+        // Order and charge locks were acquired above. Order the remaining locks
+        // by monitor so concurrent purchases or refunds cannot lose an entitlement.
+        const items = [...currentSubscription.items].sort((left, right) => left.monitorId.localeCompare(right.monitorId));
+        for (const item of items) {
+          await lockAccessProjection(transaction, currentSubscription.studentId, item.monitorId);
+          const replacement = await findRemainingPaidAccess(
+            transaction, currentSubscription.studentId, item.monitorId, currentSubscription.id, input.environment, input.occurredAt,
+          );
+          const where = { studentId: currentSubscription.studentId, monitorId: item.monitorId, paymentSubscriptionItemId: item.id };
+          if (replacement && (isAccessRevoked || replacement.endsAt > end)) {
+            const startsAt = replacement.startsAt ?? undefined;
+            await transaction.studentSubscription.updateMany({ where, data: {
+              status: 'active', startsAt, expiresAt: replacement.endsAt,
+              currentPeriodStart: replacement.startsAt, currentPeriodEnd: replacement.endsAt,
+              paymentSubscriptionItemId: replacement.paymentSubscriptionItemId, lastPaymentChargeId: null,
+              gatewaySubscriptionId: replacement.gatewaySubscriptionId, cancelledAt: replacement.cancelledAt,
+              cancelAtPeriodEnd: replacement.cancelAtPeriodEnd,
+            } });
+            await transaction.studentEnrollment.updateMany({ where, data: {
+              status: 'ACTIVE', startsAt, endsAt: replacement.endsAt,
+              paymentSubscriptionItemId: replacement.paymentSubscriptionItemId, subscriptionItemId: replacement.subscriptionItemId,
+            } });
+            continue;
+          }
+          const expiresAt = isAccessRevoked ? input.occurredAt : end;
+          await transaction.studentSubscription.updateMany({ where, data: {
             status: isAccessRevoked ? 'cancelled' : 'active',
             cancelAtPeriodEnd: true,
-            cancelledAt: input.occurredAt,
-            expiresAt: isAccessRevoked ? input.occurredAt : end,
+            cancelledAt: isTerminal ? input.occurredAt : undefined,
+            expiresAt,
           } });
-          await transaction.studentEnrollment.updateMany({ where: { paymentSubscriptionItemId: item.id }, data: {
-            status: getStudentEnrollmentStatusForSubscriptionEvent(input.eventType),
-            endsAt: isAccessRevoked ? input.occurredAt : end,
+          await transaction.studentEnrollment.updateMany({ where, data: {
+            status: getStudentEnrollmentStatusForSubscriptionEvent(input.eventType), endsAt: expiresAt,
           } });
         }
-      } else if (input.eventType === 'PAYMENT_DELETED') {
-        await transaction.studentSubscription.updateMany({ where: { paymentSubscriptionItemId: { in: currentSubscription.items.map((item) => item.id) } }, data: { status: 'active', cancelAtPeriodEnd: true, expiresAt: end ?? undefined } });
-        await transaction.studentEnrollment.updateMany({ where: { paymentSubscriptionItemId: { in: currentSubscription.items.map((item) => item.id) } }, data: { status: 'ACTIVE', endsAt: end ?? undefined } });
       }
       await transaction.paymentAuditEntry.create({ data: { origin: 'ASAAS_WEBHOOK', reason: input.eventType, studentId: currentSubscription.studentId, after: { providerSubscriptionId: providerSubscriptionId ?? currentSubscription.providerSubscriptionId, status: nextStatus, eventId: input.eventId } } });
       if (this.purchaseEmails && currentSubscription.items[0] && this.isPurchaseEmailEvent(input.eventType)) {
@@ -546,7 +587,7 @@ export class PaymentEventRepository {
         }
         await this.enqueuePaidEmails(transaction, {
           payment: { ...paymentPayload, id: charge.providerPaymentId }, order: subscription, subscription, item,
-          chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: charge.servicePeriodEnd,
+          chargeId: charge.id, amountCents: charge.grossCents, netCents: charge.netCents, nextDueAt: charge.servicePeriodEnd,
           recurring: Boolean(subscription.providerSubscriptionId),
         });
         return true;
@@ -619,7 +660,7 @@ export class PaymentEventRepository {
     payment: Record<string, unknown>;
     order: { studentId: string }; subscription: { id: string; providerSubscriptionId: string | null };
     item: { monitorId: string; teacherId: string; teacherPercentageSnapshot: Prisma.Decimal };
-    chargeId: string; amountCents: number; nextDueAt: Date; recurring: boolean;
+    chargeId: string; amountCents: number; netCents: number | null; nextDueAt: Date; recurring: boolean;
   }) {
     const { payment } = context;
     const purchaseEmails = this.purchaseEmails!;
@@ -629,12 +670,16 @@ export class PaymentEventRepository {
     const monitor = await transaction.monitor.findUnique({ where: { id: context.item.monitorId }, select: { name: true } });
     if (!student || !monitor) return;
     const teacher = await transaction.teacher.findUnique({ where: { id: context.item.teacherId }, select: { fullName: true, email: true } });
-    const split = await transaction.paymentSplit.findFirst({ where: { chargeId: context.chargeId, role: 'TEACHER' }, select: { expectedCents: true } });
+    const split = await transaction.paymentSplit.findFirst({ where: { chargeId: context.chargeId, role: 'TEACHER', ...observedPaymentSplitWhere }, select: { expectedCents: true } });
+    const teacherPercentage = Number(context.item.teacherPercentageSnapshot);
+    const estimatedTeacherCents = teacherPercentage <= 0 ? 0
+      : context.netCents === null ? null
+        : Math.round(context.netCents * teacherPercentage / 100);
     const common = {
       paymentId: providerPaymentId, subscriptionId: context.subscription.id, recurring: context.recurring, studentName: student.fullName, studentEmail: student.email, productName: monitor.name,
       amountCents: context.amountCents, paymentMethod: readString(payment.billingType) ?? '', nextDueAt: context.nextDueAt,
       teacher: teacher ? { name: teacher.fullName, email: teacher.email } : null,
-      teacherNetAmountCents: split?.expectedCents ?? Math.round(context.amountCents * Number(context.item.teacherPercentageSnapshot) / 100),
+      teacherNetAmountCents: split?.expectedCents ?? estimatedTeacherCents,
     };
 
     await purchaseEmails.enqueuePendingPaidEmails(transaction, common);
@@ -935,37 +980,11 @@ export class PaymentEventRepository {
       }
       console.log('Cobrança Asaas persistida', { event: 'payments.payment_charge_persisted', tableName: 'payment_charges', eventId: input.eventId, chargeId: charge.id, providerPaymentId, status });
 
+      // Persist only splits identified by Asaas. A contractual percentage
+      // alone is not evidence of a payable (or even configured) split.
       const teacherPercentage = Number(currentSubscriptionItem.teacherPercentageSnapshot);
-      const existingTeacherSplit = await transaction.paymentSplit.findFirst({ where: { chargeId: charge.id, role: 'TEACHER' } });
-      const splitData = { destination: teacherPercentage > 0 ? 'TEACHER' : 'PLATFORM', payoutMode: teacherPercentage > 0 ? 'TEACHER_ACCOUNT' as const : 'PLATFORM_FALLBACK' as const, contractedPercentage: teacherPercentage, effectivePercentage: teacherPercentage, expectedCents: Math.round(valueCents * teacherPercentage / 100), fallbackReason: teacherPercentage > 0 ? null : 'TEACHER_ACCOUNT_NOT_ELIGIBLE' };
-      if (existingTeacherSplit) await transaction.paymentSplit.update({ where: { id: existingTeacherSplit.id }, data: splitData });
-      else await transaction.paymentSplit.create({ data: { chargeId: charge.id, role: 'TEACHER', ...splitData, settledCents: null, status: 'PENDING' } });
-
-      for (const [index, observed] of readEffectiveSplits(input.payload, valueCents, input.eventType).entries()) {
-        const role = index === 0 ? 'TEACHER' : `SPLIT_${index + 1}`;
-        const existing = await transaction.paymentSplit.findFirst({
-          where: {
-            chargeId: charge.id,
-            OR: [
-              ...(observed.providerSplitId ? [{ providerSplitId: observed.providerSplitId }] : []),
-              ...(observed.walletId ? [{ walletId: observed.walletId, role }] : []),
-            ],
-          },
-        });
-        const observedData = {
-          role,
-          walletId: observed.walletId,
-          providerSplitId: observed.providerSplitId,
-          destination: 'TEACHER',
-          payoutMode: 'TEACHER_ACCOUNT' as const,
-          effectivePercentage: observed.effectivePercentage,
-          expectedCents: observed.amountCents,
-          settledCents: observed.settledCents,
-          status: observed.status,
-          fallbackReason: null,
-        };
-        if (existing) await transaction.paymentSplit.update({ where: { id: existing.id }, data: observedData });
-        else await transaction.paymentSplit.create({ data: { chargeId: charge.id, contractedPercentage: index === 0 ? teacherPercentage : observed.effectivePercentage, ...observedData } });
+      for (const [index, observed] of readEffectiveSplits(input.payload, currentValueCents, input.eventType, charge.netCents).entries()) {
+        await syncObservedPaymentSplit(transaction, charge.id, teacherPercentage, index, observed);
       }
 
       await transaction.paymentSubscription.update({ where: { id: currentSubscription.id }, data: { status: currentSubscription.status === 'CANCELLED' && !recoveredFromChargeback ? 'CANCELLED' : 'ACTIVE', accessRevocationReason: recoveredFromChargeback ? null : undefined, cancelledAt: recoveredFromChargeback ? null : undefined, cancelAtPeriodEnd: recoveredFromChargeback ? false : undefined, providerSubscriptionId: providerSubscriptionId ?? undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, nextDueDate: periodEnd, lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId } });
@@ -992,7 +1011,7 @@ export class PaymentEventRepository {
       await transaction.paymentOrder.update({ where: { id: currentOrder.id }, data: { status: 'PAYMENT_CONFIRMED' } });
       if (this.purchaseEmails) {
         await enqueueOptionalEmails(transaction, { paymentId: providerPaymentId }, () => this.enqueuePaidEmails(transaction, {
-          payment, order: currentOrder, subscription: currentSubscription, item: currentSubscriptionItem, chargeId: charge.id, amountCents: charge.grossCents, nextDueAt: periodEnd,
+          payment, order: currentOrder, subscription: currentSubscription, item: currentSubscriptionItem, chargeId: charge.id, amountCents: charge.grossCents, netCents: charge.netCents, nextDueAt: periodEnd,
           recurring: Boolean(providerSubscriptionId),
         }));
       }
@@ -1017,6 +1036,43 @@ export type EffectivePaymentSplit = {
   status: string;
 };
 
+async function syncObservedPaymentSplit(
+  transaction: Prisma.TransactionClient, chargeId: string, teacherPercentage: number, index: number, observed: EffectivePaymentSplit,
+) {
+  const existingById = observed.providerSplitId ? await transaction.paymentSplit.findFirst({
+    where: { chargeId, providerSplitId: observed.providerSplitId },
+  }) : null;
+  const existing = existingById ?? (observed.walletId ? await transaction.paymentSplit.findFirst({
+    where: {
+      chargeId,
+      walletId: observed.walletId,
+      ...(observed.providerSplitId ? { providerSplitId: null } : {}),
+    },
+  }) : null);
+  const role = existing?.role ?? (index === 0 ? 'TEACHER' : `SPLIT_${index + 1}`);
+  const observedData = {
+    walletId: observed.walletId ?? existing?.walletId,
+    providerSplitId: observed.providerSplitId ?? existing?.providerSplitId,
+    destination: 'TEACHER',
+    payoutMode: 'TEACHER_ACCOUNT' as const,
+    effectivePercentage: observed.effectivePercentage,
+    expectedCents: observed.amountCents,
+    settledCents: observed.settledCents,
+    status: observed.status,
+    fallbackReason: null,
+  };
+  if (!existing) {
+    await transaction.paymentSplit.create({ data: { chargeId, role, contractedPercentage: role === 'TEACHER' ? teacherPercentage : observed.effectivePercentage, ...observedData } });
+  } else if (existing.status === 'SETTLED' || (observed.status === 'PENDING' && existing.status !== 'PENDING')) {
+    // A later delivery can fill in missing identifiers. It cannot undo a settlement or cancellation.
+    await transaction.paymentSplit.update({ where: { id: existing.id }, data: {
+      walletId: observedData.walletId, providerSplitId: observedData.providerSplitId,
+    } });
+  } else {
+    await transaction.paymentSplit.update({ where: { id: existing.id }, data: observedData });
+  }
+}
+
 /**
  * Soma dos estornos concluídos (`payment.refunds[]` com status DONE) informados no webhook. Lista ausente, vazia ou sem
  * entrada válida é valor AUSENTE (null), nunca R$ 0,00.
@@ -1035,7 +1091,7 @@ export function readRefundedCents(payment: Record<string, unknown>): number | nu
   return totalDoneCents;
 }
 
-export function readEffectiveSplits(payload: unknown, grossCents: number, eventType: string): EffectivePaymentSplit[] {
+export function readEffectiveSplits(payload: unknown, grossCents: number, eventType: string, netCents?: number | null): EffectivePaymentSplit[] {
   const root = asRecord(payload);
   const payment = asRecord(root.payment);
   const rawSplits = Array.isArray(payment.split)
@@ -1049,8 +1105,11 @@ export function readEffectiveSplits(payload: unknown, grossCents: number, eventT
           : [];
   return rawSplits.flatMap((value) => {
     const split = asRecord(value);
-    const amountCents = readMoneyInCents(split.totalValue) ?? readMoneyInCents(split.value) ?? readMoneyInCents(split.fixedValue);
-    const percentage = readNumber(split.percentualValue) ?? (amountCents === null || grossCents <= 0 ? null : amountCents / grossCents * 100);
+    const reportedPercentage = readNumber(split.percentualValue) ?? readNumber(split.percentageValue);
+    const amountCents = readMoneyInCents(split.totalValue) ?? readMoneyInCents(split.value) ?? readMoneyInCents(split.fixedValue)
+      ?? (netCents != null && reportedPercentage != null ? Math.round(netCents * reportedPercentage / 100) : null);
+    const percentageBase = netCents ?? grossCents;
+    const percentage = reportedPercentage ?? (amountCents === null ? null : percentageBase > 0 ? amountCents / percentageBase * 100 : 0);
     const providerSplitId = readString(split.id) ?? null;
     const walletId = readString(split.walletId) ?? null;
     if (amountCents === null || percentage === null || (!providerSplitId && !walletId)) return [];
@@ -1062,7 +1121,7 @@ export function readEffectiveSplits(payload: unknown, grossCents: number, eventT
       effectivePercentage: percentage,
       amountCents,
       settledCents: settled ? amountCents : null,
-      status: settled ? 'SETTLED' : 'PENDING',
+      status: settled ? 'SETTLED' : rawStatus && ['CANCELLED', 'REFUSED', 'REFUNDED'].includes(rawStatus) ? rawStatus : 'PENDING',
     }];
   });
 }

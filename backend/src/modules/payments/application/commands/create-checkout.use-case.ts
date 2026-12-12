@@ -6,9 +6,9 @@ import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 import { CheckoutTeacherPayoutUnavailableError, resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../../infrastructure/providers/asaas/asaas.config.js';
 
-import { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
+import { CheckoutAlreadyActiveError, CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 
-export { CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
+export { CheckoutAlreadyActiveError, CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 export { CheckoutTeacherPayoutUnavailableError } from '../../domain/checkout-payout.js';
 
 export class CheckoutStudentNotFoundError extends Error {}
@@ -113,6 +113,7 @@ export class CreateCheckoutUseCase {
       found: Boolean(monitor),
     });
     if (!monitor) throw new CheckoutMonitorNotFoundError();
+    if (await this.repository.hasActiveSubscription(student.id, monitor.id)) throw new CheckoutAlreadyActiveError();
     if (interval === 'ANNUAL' && (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0)) throw new CheckoutAnnualPlanUnavailableError();
     const amountCents = interval === 'ANNUAL' ? calculateAnnualPriceCents(monitor.priceCents) : monitor.priceCents;
     if (!amountCents || amountCents <= 0) throw new CheckoutAnnualPlanUnavailableError();

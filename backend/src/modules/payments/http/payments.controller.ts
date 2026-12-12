@@ -1,3 +1,4 @@
+import { CheckoutAlreadyActiveError } from '../domain/checkout-idempotency.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../../core/errors/app-error.js';
@@ -33,6 +34,7 @@ export class PaymentsController {
     } catch (error) {
       if (error instanceof CheckoutIdempotencyKeyRequiredError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REQUIRED', statusCode: 422, publicMessage: 'A chave de idempotência é obrigatória.' });
       if (error instanceof CheckoutIdempotencyKeyReusedError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REUSED', statusCode: 409, publicMessage: 'A chave de idempotência já foi usada com outros dados.' });
+      if (error instanceof CheckoutAlreadyActiveError) throw new AppError({ code: 'SUBSCRIPTION_ALREADY_ACTIVE', statusCode: 409, publicMessage: 'Você já tem acesso ativo a este monitor. Aguarde o fim do período para comprar novamente.' });
       if (error instanceof CheckoutPendingError) throw new AppError({ code: 'CHECKOUT_PENDING', statusCode: 409, publicMessage: 'Já existe um checkout em processamento para esta solicitação. Aguarde a reconciliação.' });
       if (error instanceof CheckoutStudentNotFoundError) throw new AppError({ code: 'STUDENT_NOT_FOUND', statusCode: 404, publicMessage: 'Perfil de aluno não encontrado.' });
       if (error instanceof CheckoutStudentRoleError) throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Somente alunos podem iniciar uma assinatura.' });

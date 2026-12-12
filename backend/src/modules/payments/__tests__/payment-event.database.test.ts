@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
+import { PrismaStudentAccessRepository } from '../../student-access/student-access.repository.js';
+import { PaymentSubscriptionRepository } from '../infrastructure/persistence/payment-subscription.repository.js';
 import { prisma } from '../../../lib/prisma.js';
 import { getSponsoredPaymentEventStatus, isSponsoredAnnualPeriodAlreadyGranted, isSponsoredBatchTerminalForPayment, PaymentEventRepository } from '../infrastructure/persistence/payment-event.repository.js';
 
@@ -322,6 +324,157 @@ test('SUBSCRIPTION_CREATED correlaciona por externalReference e guarda o ID do A
   } finally {
     await removeFixture(fixture);
   }
+});
+
+test('estorno ou cancelamento da assinatura projetada conserva outro período pago do mesmo ambiente', { skip: !canRun }, async () => {
+  for (const eventType of ['PAYMENT_REFUNDED', 'SUBSCRIPTION_DELETED'] as const) {
+    const f = await createFixture();
+    const repository = new PaymentEventRepository();
+    const now = new Date();
+    const survivingEnd = new Date(now.getTime() + 30 * 86_400_000);
+    const alternate = await prisma.paymentOrder.create({ data: {
+      studentId: f.student.id, environment: 'SANDBOX', status: 'PAYMENT_CONFIRMED',
+      grossCents: 5990, externalReference: randomUUID(), requestFingerprint: randomUUID(),
+      subscription: { create: {
+        studentId: f.student.id, environment: 'SANDBOX', status: 'ACTIVE',
+        currentPeriodStart: new Date(now.getTime() - 86_400_000), currentPeriodEnd: survivingEnd,
+        items: { create: {
+          studentId: f.student.id, monitorId: f.monitor.id, teacherId: f.teacher.id,
+          priceCentsSnapshot: 5990, teacherPercentageSnapshot: 50, status: 'ACTIVE',
+        } },
+      } },
+    }, include: { subscription: { include: { items: true } } } });
+    const survivingItem = alternate.subscription!.items[0]!;
+    const providerSubscriptionId = f.subscription.providerSubscriptionId!;
+    try {
+      await prisma.paymentSubscription.update({ where: { id: f.subscription.id }, data: { status: 'ACTIVE', currentPeriodEnd: new Date(now.getTime() + 86_400_000) } });
+      await prisma.paymentSubscriptionItem.update({ where: { id: f.subscriptionItem.id }, data: { status: 'ACTIVE' } });
+      await repository.applySubscriptionEvent({
+        environment: 'SANDBOX', eventId: randomUUID(), eventType, occurredAt: now,
+        payload: eventType === 'PAYMENT_REFUNDED'
+          ? { payment: { id: randomUUID(), subscription: providerSubscriptionId, value: 59.9 } }
+          : { subscription: { id: providerSubscriptionId } },
+      });
+      const where = { studentId_monitorId: { studentId: f.student.id, monitorId: f.monitor.id } };
+      const enrollment = await prisma.studentEnrollment.findUniqueOrThrow({ where });
+      const access = await prisma.studentSubscription.findUniqueOrThrow({ where });
+      assert.equal(enrollment.status, 'ACTIVE');
+      assert.equal(enrollment.paymentSubscriptionItemId, survivingItem.id);
+      assert.deepEqual(enrollment.endsAt, survivingEnd);
+      assert.equal(access.paymentSubscriptionItemId, survivingItem.id);
+      assert.deepEqual(access.expiresAt, survivingEnd);
+      assert.equal(await new PrismaStudentAccessRepository('SANDBOX').hasActiveEnrollment(f.student.id, f.monitor.id), true);
+      assert.equal((await prisma.paymentSubscription.findUniqueOrThrow({ where: { id: f.subscription.id } })).status, 'CANCELLED');
+    } finally {
+      await prisma.studentEnrollment.deleteMany({ where: { studentId: f.student.id } });
+      await prisma.studentSubscription.deleteMany({ where: { studentId: f.student.id } });
+      await prisma.paymentSubscriptionItem.delete({ where: { id: survivingItem.id } });
+      await prisma.paymentSubscription.delete({ where: { id: alternate.subscription!.id } });
+      await prisma.paymentOrder.delete({ where: { id: alternate.id } });
+      await removeFixture(f);
+    }
+  }
+});
+
+test('estorno Asaas em produção mantém o acesso de uma compra legada vigente', { skip: !canRun }, async () => {
+  const f = await createFixture();
+  const repository = new PaymentEventRepository();
+  const now = new Date();
+  const startsAt = new Date(now.getTime() - 86_400_000);
+  const endsAt = new Date(now.getTime() + 30 * 86_400_000);
+  const customer = await prisma.stripeCustomer.create({ data: { studentId: f.student.id, providerCustomerId: randomUUID() } });
+  const billing = await prisma.billingSubscription.create({ data: {
+    studentId: f.student.id, customerId: customer.id, billingInterval: 'MONTH',
+    providerSubscriptionId: randomUUID(), subtotalAmount: 5990, totalAmount: 5990,
+    currentPeriodStart: startsAt, currentPeriodEnd: endsAt,
+    items: { create: { monitorId: f.monitor.id, amountBeforeDiscount: 5990, finalAmount: 5990, currentPeriodEnd: endsAt } },
+  }, include: { items: true } });
+  try {
+    await prisma.paymentOrder.update({ where: { id: f.order.id }, data: { environment: 'PRODUCTION' } });
+    await prisma.paymentSubscription.update({ where: { id: f.subscription.id }, data: { environment: 'PRODUCTION' } });
+    await repository.applySubscriptionEvent({
+      environment: 'PRODUCTION', eventId: randomUUID(), eventType: 'PAYMENT_REFUNDED', occurredAt: now,
+      payload: { payment: { id: randomUUID(), subscription: f.subscription.providerSubscriptionId, value: 59.9 } },
+    });
+    const where = { studentId_monitorId: { studentId: f.student.id, monitorId: f.monitor.id } };
+    const enrollment = await prisma.studentEnrollment.findUniqueOrThrow({ where });
+    assert.equal(enrollment.status, 'ACTIVE');
+    assert.equal(enrollment.subscriptionItemId, billing.items[0]?.id);
+    assert.equal(enrollment.paymentSubscriptionItemId, null);
+    assert.deepEqual(enrollment.endsAt, endsAt);
+    assert.equal(await new PrismaStudentAccessRepository('PRODUCTION').hasActiveEnrollment(f.student.id, f.monitor.id), true);
+    assert.equal(await new PrismaStudentAccessRepository('SANDBOX').hasActiveEnrollment(f.student.id, f.monitor.id), false);
+  } finally {
+    await prisma.studentEnrollment.deleteMany({ where: { studentId: f.student.id } });
+    await prisma.stripeCustomer.delete({ where: { id: customer.id } });
+    await removeFixture(f);
+  }
+});
+
+test('charge mantém apenas o split real, usa valor líquido e preserva repasse liquidado em replay', { skip: !canRun }, async () => {
+  const f = await createFixture();
+  const repository = new PaymentEventRepository();
+  const payment = { id: randomUUID(), externalReference: f.externalReference, value: 59.9, netValue: 58.1 };
+  const providerSplitId = randomUUID();
+  const confirm = (eventType: 'PAYMENT_CONFIRMED' | 'PAYMENT_RECEIVED', occurredAt: string, details = {}) =>
+    repository.applyPaymentEvent({ environment: 'SANDBOX', eventId: randomUUID(), eventType, occurredAt: new Date(occurredAt), payload: { payment: { ...payment, ...details } } });
+  const splits = () => prisma.paymentSplit.findMany({ where: { charge: { environment: 'SANDBOX', providerPaymentId: payment.id } } });
+  try {
+    await confirm('PAYMENT_CONFIRMED', '2026-11-01T12:00:00Z');
+    assert.equal((await splits()).length, 0, 'sem split informado pelo Asaas, não há pendência de repasse');
+    const split = { id: providerSplitId, walletId: 'wallet-synthetic', percentualValue: 50, status: 'AWAITING_CREDIT' };
+    await confirm('PAYMENT_RECEIVED', '2026-11-02T12:00:00Z', { split: [split] });
+    const [pending] = await splits();
+    assert.equal((await splits()).length, 1);
+    assert.equal(pending?.expectedCents, 2905);
+    assert.equal(pending?.providerSplitId, providerSplitId);
+    assert.equal(pending?.status, 'PENDING');
+
+    await repository.applySplitEvent({ environment: 'SANDBOX', eventId: randomUUID(), eventType: 'PAYMENT_SPLIT_DONE',
+      occurredAt: new Date('2026-11-03T12:00:00Z'), payload: { payment: { id: payment.id }, additionalInfo: { splitId: providerSplitId } } });
+    await confirm('PAYMENT_RECEIVED', '2026-11-04T12:00:00Z', { split: [split] });
+    const [settled] = await splits();
+    assert.equal((await splits()).length, 1);
+    assert.equal(settled?.status, 'SETTLED');
+    assert.equal(settled?.settledCents, 2905);
+    assert.equal(settled?.expectedCents, 2905);
+
+    const placeholder = await prisma.paymentSplit.create({ data: {
+      chargeId: settled!.chargeId, role: 'TEACHER', contractedPercentage: 50, effectivePercentage: 50, expectedCents: 2995,
+    } });
+    const subscriptions = await new PaymentSubscriptionRepository('sandbox').listForStudent(f.student.id);
+    assert.equal(subscriptions[0]?.latestCharge?.splits.length, 1);
+    assert.equal((await prisma.paymentSplit.findUniqueOrThrow({ where: { id: placeholder.id } })).status, 'PENDING');
+  } finally { await removeFixture(f); }
+});
+
+test('evento de split com snapshot vincula a carteira e encerra a pendência mesmo sem ID anterior', { skip: !canRun }, async () => {
+  const f = await createFixture();
+  const repository = new PaymentEventRepository();
+  const payment = { id: randomUUID(), externalReference: f.externalReference, value: 59.9, netValue: 58.1 };
+  const providerSplitId = randomUUID();
+  const split = { walletId: 'wallet-without-id', percentualValue: 50 };
+  try {
+    await repository.applyPaymentEvent({
+      environment: 'SANDBOX', eventId: randomUUID(), eventType: 'PAYMENT_CONFIRMED', occurredAt: new Date('2026-11-01T12:00:00Z'),
+      payload: { payment: { ...payment, split: [split] } },
+    });
+    const where = { charge: { environment: 'SANDBOX', providerPaymentId: payment.id } };
+    const initial = await prisma.paymentSplit.findFirstOrThrow({ where });
+    assert.equal(initial.providerSplitId, null);
+    assert.equal(await prisma.paymentSplit.count({ where }), 1);
+
+    const result = await repository.applySplitEvent({
+      environment: 'SANDBOX', eventId: randomUUID(), eventType: 'PAYMENT_SPLIT_DONE', occurredAt: new Date('2026-11-02T12:00:00Z'),
+      payload: { payment: { ...payment, split: [{ ...split, id: providerSplitId }] }, additionalInfo: { splitId: providerSplitId } },
+    });
+    assert.equal(result.updatedRows, 1);
+    const settled = await prisma.paymentSplit.findUniqueOrThrow({ where: { id: initial.id } });
+    assert.equal(settled.providerSplitId, providerSplitId);
+    assert.equal(settled.status, 'SETTLED');
+    assert.equal(settled.settledCents, 2905);
+    assert.equal(await prisma.paymentSplit.count({ where }), 1);
+  } finally { await removeFixture(f); }
 });
 
 test('PAYMENT_SPLIT_DONE liquida só o split vinculado e não altera o estado da cobrança nem do aluno', { skip: !canRun }, async () => {

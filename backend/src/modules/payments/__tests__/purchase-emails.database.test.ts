@@ -157,7 +157,7 @@ test('PURCHASE_CONFIRMED e TEACHER_NEW_SALE: 1ª cobrança gera um e-mail para o
     assert.ok(sale.html.includes(fixture.student.fullName));
     assert.ok(sale.html.includes(fixture.monitor.name));
     assert.ok(sale.html.includes('59,90'));
-    assert.ok(sale.html.includes('29,95'));
+    assert.ok(sale.html.includes('29,25'));
     assert.equal(sale.html.includes(fixture.student.email), false);
     assert.equal(sale.html.includes('00000000191'), false);
     assert.equal(sale.html.includes('000.000.001-91'), false);

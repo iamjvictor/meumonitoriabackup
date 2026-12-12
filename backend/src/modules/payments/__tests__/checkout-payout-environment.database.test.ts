@@ -152,6 +152,18 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal(await prisma.paymentOrder.count({ where: { studentId: student.id, environment: 'PRODUCTION' } }), 4);
   assert.equal(await prisma.paymentCheckout.count({ where: { orderId: winningOrderId } }), 1);
 
+  await prisma.paymentSubscription.update({ where: { id: productionSubscription }, data: {
+    status: 'ACTIVE', currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 86_400_000),
+  } });
+  await prisma.paymentSubscriptionItem.updateMany({ where: { subscriptionId: productionSubscription }, data: { status: 'ACTIVE' } });
+  const blocked = await checkout(production, 'ANNUAL', 'active-duplicate');
+  assert.equal(blocked.statusCode, 409);
+  assert.equal(blocked.json().error.code, 'SUBSCRIPTION_ALREADY_ACTIVE');
+  assert.equal(fakeProviderCalls.length, 5);
+  assert.equal(await prisma.paymentIdempotencyKey.count({ where: { studentId: student.id, key: 'active-duplicate' } }), 0);
+  assert.equal((await checkout(production, 'MONTHLY')).json().data.orderId, monthly.json().data.orderId);
+
+  await prisma.paymentSubscription.update({ where: { id: productionSubscription }, data: { currentPeriodEnd: new Date(Date.now() - 1_000) } });
   const productionRepo = new PaymentCheckoutRepository('production');
   const publishedBeforeSuspension = await productionRepo.findPublishedMonitor(monitor.id);
   assert.ok(publishedBeforeSuspension);
