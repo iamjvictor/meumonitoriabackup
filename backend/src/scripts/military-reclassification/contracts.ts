@@ -9,6 +9,14 @@ export const classificationSchema = z.object({
   subtopic: label.nullable(),
 });
 
+export const blockerCodes = [
+  'CONFLICTING_EVIDENCE', 'INCOMPLETE_TEXT', 'FIGURE_DEPENDENT', 'MANUAL_EDIT',
+  'UNRESOLVED_DUPLICATE', 'UNKNOWN_MANUAL_HISTORY', 'UNKNOWN_LINKS', 'LINKED_COPY',
+  'UNRESOLVED_ORIGIN', 'INSUFFICIENT_EVIDENCE', 'INCOMPATIBLE_HIERARCHY',
+  'DEEPER_EXISTING_PATH', 'NO_CLASSIFICATION', 'INACTIVE_ITEM',
+] as const;
+export type Blocker = typeof blockerCodes[number];
+
 export const scopeSchema = z.object({
   group: label,
   institution: label,
@@ -20,6 +28,7 @@ export const scopeSchema = z.object({
   applicationYear: z.number().int().nullable(),
   admissionYear: z.number().int().nullable(),
   edition: label,
+  paper: label,
 });
 
 export const itemSchema = z.object({
@@ -44,8 +53,8 @@ export const findingSchema = <T extends z.ZodType>(value: T) => z.object({
 
 export const assessmentSchema = z.object({
   candidates: z.partialRecord(z.enum(levels), findingSchema(label)),
-  secondary: z.array(classificationSchema).optional(),
-  blockers: z.array(label).optional(),
+  secondary: z.array(findingSchema(classificationSchema)).optional(),
+  blockers: z.array(z.enum(blockerCodes)).optional(),
 });
 
 export type ClassificationPath = z.infer<typeof classificationSchema>;
