@@ -1,4 +1,4 @@
-import { PriceBelowPlatformFloorError } from '../domain/gross-pricing.js';
+import { CatalogPricingError } from '../domain/gross-pricing.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../../core/errors/app-error.js';
@@ -45,7 +45,7 @@ export class SponsoredSeatController {
       const data = await this.createBatch.execute(user.id, { ...parsed.data, idempotencyKey: idempotencyKey.trim(), returnBaseUrl: this.returnBaseUrl });
       return reply.code(201).send({ data });
     } catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }
@@ -57,7 +57,7 @@ export class SponsoredSeatController {
     if (!parsed.success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 422, publicMessage: 'Confira o monitor, o plano e os e-mails dos alunos.' });
     try { return reply.send({ data: await this.createBatch.quote(user.id, parsed.data) }); }
     catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }
@@ -76,7 +76,7 @@ export class SponsoredSeatController {
     try {
       return reply.send({ data: await this.createBatch.updatePending(user.id, params.data.batchId, { ...body.data, returnBaseUrl: this.returnBaseUrl }) });
     } catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
       throw error;
     }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
-import { quoteGrossPricing, splitGrossPrice } from '../domain/gross-pricing.js';
+import { CatalogPriceOutOfRangeError, MAX_CATALOG_PRICE_CENTS, MAX_STORABLE_AMOUNT_CENTS, monitorCheckoutAmountCents, quoteGrossPricing, splitGrossPrice } from '../domain/gross-pricing.js';
 import { loadGrossPricingPolicy, pricingPolicyEnvFields } from '../gross-pricing-policy.js';
 import { grossPricingRoutes } from '../http/gross-pricing.routes.js';
 
@@ -128,4 +128,29 @@ test('cotação HTTP usa percentual da conta autenticada e rejeita valores ou pe
   const invalidFloor = await app.inject('/pricing/quote?type=MONITOR&priceCents=4500');
   assert.equal(invalidFloor.statusCode, 200);
   assert.equal(invalidFloor.json().data.isValid, false);
+});
+
+test('teto de entrada x valores derivados: 100.000.000 vale, 100.000.001 é recusado como fora do catálogo, e derivados cabem no armazenamento', () => {
+  const max = quoteGrossPricing({ type: 'MONITOR', priceCents: MAX_CATALOG_PRICE_CENTS, monitorTeacherPercentage: 60 });
+  assert.equal(max.annual.saleCents, 960_000_000);
+  assert.equal(max.isValid, true);
+  for (const input of [
+    { type: 'MONITOR' as const, priceCents: MAX_CATALOG_PRICE_CENTS + 1 },
+    { type: 'COURSE' as const, priceCents: MAX_CATALOG_PRICE_CENTS + 1 },
+    { type: 'COMBO' as const, priceCents: 80_000, monitorPriceCents: MAX_CATALOG_PRICE_CENTS + 1 },
+  ]) {
+    assert.throws(() => quoteGrossPricing(input), (error: unknown) => error instanceof CatalogPriceOutOfRangeError && error.code === 'CATALOG_PRICE_OUT_OF_RANGE');
+  }
+  assert.throws(() => monitorCheckoutAmountCents(MAX_CATALOG_PRICE_CENTS + 1, 50, 'ANNUAL'), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  // Pior caso do combo: curso no teto + parcela anual da plataforma com monitor no teto e professor 0%.
+  const combo = quoteGrossPricing({ type: 'COMBO', priceCents: MAX_CATALOG_PRICE_CENTS, monitorPriceCents: MAX_CATALOG_PRICE_CENTS, monitorTeacherPercentage: 0 }, { courseFloor: { annual: 76704 }, comboFloor: { annual: 95904 } });
+  assert.equal(combo.annual.saleCents, 1_060_000_000);
+  assert.ok(combo.annual.saleCents! <= MAX_STORABLE_AMOUNT_CENTS);
+});
+
+test('com 40% de plataforma, o checkout anual recusa 74,74 e aceita 74,75 (71.760 centavos)', () => {
+  assert.throws(() => monitorCheckoutAmountCents(7474, 60, 'ANNUAL'), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  assert.throws(() => monitorCheckoutAmountCents(7474, 60, 'MONTHLY'), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  assert.equal(monitorCheckoutAmountCents(7475, 60, 'ANNUAL'), 71_760);
+  assert.equal(monitorCheckoutAmountCents(7475, 60, 'MONTHLY'), 7475);
 });

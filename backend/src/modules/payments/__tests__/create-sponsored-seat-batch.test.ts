@@ -240,3 +240,19 @@ test('turma de alto valor é recusada antes de exceder o limite de armazenamento
   assert.equal(calls.created.length, 0);
   assert.equal(calls.provider.length, 0);
 });
+
+test('turma com preço legado acima do teto de catálogo é recusada como fora do catálogo, sem pedido nem Asaas', async () => {
+  const { calls, useCase } = setup({
+    findTeacherMonitor: async () => ({
+      teacherId: 'teacher-1', teacherPercentage: 50,
+      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_001 },
+    }),
+  });
+  const input = { monitorId: 'monitor-1', interval: 'ANNUAL' as const, beneficiaryEmails: ['a@example.com'] };
+  await assert.rejects(useCase.quote('teacher-user', input), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  await assert.rejects(useCase.execute('teacher-user', {
+    ...input, billingType: 'PIX', idempotencyKey: 'over-cap', returnBaseUrl: 'https://app.example',
+  }), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.provider.length, 0);
+});

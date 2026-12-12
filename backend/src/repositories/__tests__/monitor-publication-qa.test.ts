@@ -28,6 +28,9 @@ test('publicação exige material pronto por matéria ou tópico e questão em c
   const run = () => repo.update('user1', 'm1', { status: 'PUBLISHED' });
   await assert.rejects(run(), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
   assert.equal(writes, 0);
+  priceCents = 100_000_001; // legado acima do teto: erro de catálogo, não de piso
+  await assert.rejects(run(), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+  assert.equal(writes, 0);
   priceCents = 5980;
   for (const data of [[], [{ documents: [], topics: [topic('t1')] }], [{ documents: [{ topicId: null }], topics: [topic('t1', false)] }], [{ documents: [{ topicId: 't1' }], topics: [topic('t1'), topic('t2')] }], [{ documents: [{ topicId: null }], topics: [topic('t1')] }, { documents: [], topics: [topic('t2')] }]]) {
     rows = data; await assert.rejects(run(), MonitorContentPublicationBlockedError);

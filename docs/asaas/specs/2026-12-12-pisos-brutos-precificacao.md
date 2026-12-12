@@ -29,11 +29,21 @@ Valores em centavos. O percentual real do monitor determina a sugestão. Curso e
 
 O schema de configuração rejeita overrides menores que os pisos originais. As sugestões são independentes e respeitam os mínimos da cotação. Alterar a meta de combo deixa intactos o preço efetivo da oferta e as partes calculadas dos dois itens.
 
-A publicação exige política anual de curso. Se uma instalação fornecer uma política ausente explicitamente, o curso fica editável em rascunho e a publicação mostra a pendência `COURSE_PRICING_POLICY_REQUIRED`. Cursos desativados permanecem desativados até publicação explícita. A prévia autenticada continua disponível para simulação e informa `policyConfigured`. Curso e combo ficam sem checkout comercial. Qualquer implementação futura de compra deve exigir o piso anual do curso, exigir também o piso anual do combo quando aplicável e revalidar o preço e os pisos dos componentes antes de criar a cobrança.
+A publicação exige política anual de curso. Se uma instalação fornecer uma política ausente explicitamente, o curso fica editável em rascunho e a publicação mostra a pendência `COURSE_PRICING_POLICY_REQUIRED`. Um curso já publicado não muda de preço sem política: a edição responde 409 `COURSE_PRICING_POLICY_REQUIRED` e nada é gravado. Nenhum preço pendente é ativado automaticamente. Cursos desativados permanecem desativados até publicação explícita. A prévia autenticada continua disponível para simulação e informa `policyConfigured`. Curso e combo ficam sem checkout comercial. Qualquer implementação futura de compra deve exigir o piso anual do curso, exigir também o piso anual do combo quando aplicável e revalidar o preço e os pisos dos componentes antes de criar a cobrança.
 
 ## Limites técnicos
 
-O teto de entrada de catálogo é 100.000.000 centavos no monitor mensal e no componente anual do curso. O anual calculado do monitor nesse teto é 960.000.000 centavos. O checkout usa o mesmo cálculo da cotação e esse resultado cabe no `integer` dos pedidos e snapshots (até 2.147.483.647 centavos). A compra retorna 409 `CATALOG_PRICE_OUT_OF_RANGE` para um monitor legado acima do teto de entrada. O lote patrocinado valida o total, após multiplicar a parte da plataforma pelas vagas, antes de cotar ou cobrar. A referência pública do Checkout descreve `items[].value` sem publicar um teto monetário para esse fluxo. O valor no limite foi verificado até o adaptador com Asaas simulado. [Referência do Checkout Asaas](https://docs.asaas.com/reference/criar-novo-checkout)
+O teto de entrada de catálogo é 100.000.000 centavos no monitor mensal e no componente anual do curso. O anual calculado do monitor nesse teto é 960.000.000 centavos. O checkout usa o mesmo cálculo da cotação e esse resultado cabe no `integer` dos pedidos e snapshots (até 2.147.483.647 centavos). Um preço legado acima do teto de entrada (gravado antes da validação ou direto no banco) recebe `CATALOG_PRICE_OUT_OF_RANGE` em todos os caminhos, nunca o erro de piso: compra (409), publicação de monitor (409), cotação e criação de turma patrocinada (409), prévia da oferta (409) e pendência de publicação do curso. O teto vale para preços informados; valores derivados não são recortados por ele.
+
+| Valor | Origem | Máximo | Cabe em `integer` |
+| --- | --- | --- | --- |
+| Monitor mensal | entrada | 100.000.000 | ✓ |
+| Monitor anual (×9,6) | derivado | 960.000.000 | ✓ |
+| Curso anual | entrada | 100.000.000 | ✓ |
+| Combo anual (curso + parte anual da plataforma no monitor) | derivado | 1.060.000.000 (professor do monitor a 0%) | ✓ |
+| Total do lote patrocinado | derivado | validado contra 2.147.483.647 (`BATCH_AMOUNT_TOO_HIGH`) | ✓ |
+
+Não há teto comercial além desses; nenhum foi criado. Com 40% de plataforma (professor 60%), R$ 74,74 passa no mensal (plataforma 2.990) mas falha no anual (71.750 → plataforma 28.700 < 28.704) e é recusado; R$ 74,75 gera anual 71.760 e plataforma 28.704, aceito na cotação e no checkout. O lote patrocinado valida o total, após multiplicar a parte da plataforma pelas vagas, antes de cotar ou cobrar. A referência pública do Checkout descreve `items[].value` sem publicar um teto monetário para esse fluxo. O valor no limite foi verificado até o adaptador com Asaas simulado. [Referência do Checkout Asaas](https://docs.asaas.com/reference/criar-novo-checkout)
 
 ## Contrato para o front
 

@@ -8,7 +8,7 @@ import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
 import { authMiddleware } from '../../middleware/auth.middleware.js';
 import { env } from '../../config/env.js';
-import { MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
+import { CatalogPriceOutOfRangeError, CatalogPricingError, MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
 import { loadGrossPricingPolicy } from '../payments/gross-pricing-policy.js';
 import { createPresignedVideoReadUrl, createPresignedVideoUpload } from './storage/s3-upload.service.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
@@ -161,7 +161,10 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       const uploadExpired = video?.uploadStatus === 'UPLOADING' && video.uploadExpiresAt < now();
       if (video?.processingStatus !== 'READY') pending.push({ code: video?.uploadStatus === 'FAILED' || video?.uploadStatus === 'EXPIRED' || uploadExpired ? 'VIDEO_UPLOAD_FAILED' : video?.processingStatus === 'FAILED' ? 'VIDEO_PROCESSING_FAILED' : 'VIDEO_NOT_READY', message: `O vídeo da aula “${lesson.title}” ainda não está pronto.`, lessonId: lesson.id, moduleId: lesson.moduleId });
     }
-    if (!coursePrice.safeParse(course.priceCents).success) {
+    if (Number.isInteger(course.priceCents) && course.priceCents > MAX_CATALOG_PRICE_CENTS) {
+      const error = new CatalogPriceOutOfRangeError();
+      pending.push({ code: error.code, message: error.message });
+    } else if (!coursePrice.safeParse(course.priceCents).success) {
       pending.push({ code: 'PRICE_REQUIRED', message: 'Informe um preço válido para o curso.' });
     } else {
       const quote = courseQuote(course.priceCents);
@@ -259,7 +262,13 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (course.status === 'PUBLISHED' && (body.priceCents === undefined || Object.keys(body).length !== 1)) {
       fail('COURSE_ALREADY_PUBLISHED', 409, 'Apenas o preço pode ser alterado em um curso publicado.');
     }
-    if (body.priceCents !== undefined) validateCoursePrice(body.priceCents);
+    if (body.priceCents !== undefined) {
+      validateCoursePrice(body.priceCents);
+      // Rascunho aceita preço sem política; curso publicado (à venda) não muda de preço sem política de curso definida.
+      if (course.status === 'PUBLISHED' && !courseQuote(body.priceCents).annual.policyConfigured) {
+        fail('COURSE_PRICING_POLICY_REQUIRED', 409, 'A alteração de preço de um curso publicado depende da definição da política de preços de cursos.');
+      }
+    }
     if (body.monitorId) {
       const monitor = await db.monitor.findFirst({ where: { id: body.monitorId, teacher: { userId } }, select: { id: true } });
       if (!monitor) fail('MONITOR_NOT_FOUND', 404, 'Monitor não encontrado ou não pertence a este professor.');
@@ -510,11 +519,17 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (!Number.isInteger(course.priceCents) || course.priceCents <= 0) fail('COURSE_PRICE_REQUIRED', 409, 'Informe o preço do curso antes de pré-visualizar a oferta.');
     if (!Number.isInteger(course.monitor.priceCents) || course.monitor.priceCents <= 0) fail('MONITOR_PLAN_NOT_AVAILABLE', 409, 'O plano anual do monitor não está disponível.');
     const monitorTeacherPercentage = course.monitor.teacher.teacherPercentage.toString();
-    const monitorPricing = quoteGrossPricing({ type: 'MONITOR', priceCents: course.monitor.priceCents, monitorTeacherPercentage });
-    const coursePricing = courseQuote(course.priceCents);
-    const pricing = quoteGrossPricing({
-      type: 'COMBO', priceCents: course.priceCents, monitorPriceCents: course.monitor.priceCents, monitorTeacherPercentage,
-    }, pricingPolicy);
+    let monitorPricing, coursePricing, pricing;
+    try {
+      monitorPricing = quoteGrossPricing({ type: 'MONITOR', priceCents: course.monitor.priceCents, monitorTeacherPercentage });
+      coursePricing = courseQuote(course.priceCents);
+      pricing = quoteGrossPricing({
+        type: 'COMBO', priceCents: course.priceCents, monitorPriceCents: course.monitor.priceCents, monitorTeacherPercentage,
+      }, pricingPolicy);
+    } catch (error) {
+      if (error instanceof CatalogPricingError) fail(error.code, 409, error.message);
+      throw error;
+    }
     const failed = [monitorPricing, coursePricing, pricing].find((quote) => !quote.isValid);
     if (failed) {
       const error = new PriceBelowPlatformFloorError(failed);

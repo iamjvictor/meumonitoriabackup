@@ -1,4 +1,4 @@
-import { PriceBelowPlatformFloorError } from '../modules/payments/domain/gross-pricing.js';
+import { CatalogPricingError } from '../modules/payments/domain/gross-pricing.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../core/errors/app-error.js';
@@ -71,7 +71,7 @@ export class MonitorController {
         materialization: result.materialization,
       });
     } catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: 422, publicMessage: error.message });
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 422, publicMessage: error.message });
       console.log('Falha ao criar Monitor de IA', {
         event: 'monitor.create_failed',
         requestId: request.id,
@@ -275,7 +275,7 @@ export class MonitorController {
 
       return reply.code(200).send({ data: monitor });
     } catch (error) {
-      if (error instanceof PriceBelowPlatformFloorError) throw new AppError({ code: error.code, statusCode: parsed.data.priceCents === undefined ? 409 : 422, publicMessage: error.message });
+      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: parsed.data.priceCents === undefined ? 409 : 422, publicMessage: error.message });
       if (error instanceof MonitorContentPublicationBlockedError) {
         return reply.code(409).send({ error: 'MONITOR_CONTENT_INCOMPLETE', message: 'Cada tópico precisa de base de conhecimento pronta e questões antes da publicação.' });
       }

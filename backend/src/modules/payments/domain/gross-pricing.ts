@@ -19,7 +19,12 @@ export type PricingPolicy = {
   comboSuggestion?: PeriodAmounts;
 };
 
-export class PriceBelowPlatformFloorError extends Error {
+/** Base comum dos erros de preço de catálogo, para os controladores mapearem num único ponto. */
+export abstract class CatalogPricingError extends Error {
+  abstract readonly code: 'PRICE_BELOW_PLATFORM_FLOOR' | 'CATALOG_PRICE_OUT_OF_RANGE';
+}
+
+export class PriceBelowPlatformFloorError extends CatalogPricingError {
   readonly code = 'PRICE_BELOW_PLATFORM_FLOOR';
   constructor(readonly quote: PricingQuote) {
     super(`O preço está abaixo do mínimo para a parte da plataforma. ${formatMinimum(quote)}`.trim());
@@ -63,6 +68,23 @@ function catalogPrice(value: number | null) {
   return value !== null && Number.isInteger(value) && value > 0 && value <= MAX_CATALOG_PRICE_CENTS ? value : null;
 }
 
+/**
+ * Teto de ENTRADA: 100.000.000 centavos no preço mensal do monitor e no preço anual do curso.
+ * Valores derivados podem passar disso (anual do monitor até 960.000.000; combo anual até
+ * 100.000.000 + parcela anual da plataforma no monitor) e continuam abaixo de MAX_STORABLE_AMOUNT_CENTS.
+ * Um preço legado acima do teto é recusado com CATALOG_PRICE_OUT_OF_RANGE, nunca com erro de piso.
+ */
+export class CatalogPriceOutOfRangeError extends CatalogPricingError {
+  readonly code = 'CATALOG_PRICE_OUT_OF_RANGE';
+  constructor() {
+    super('O preço cadastrado ultrapassa o limite de catálogo de R$ 1.000.000,00. Atualize o preço antes de vender.');
+  }
+}
+
+function assertCatalogInput(value: number | undefined) {
+  if (value !== undefined && Number.isInteger(value) && value > MAX_CATALOG_PRICE_CENTS) throw new CatalogPriceOutOfRangeError();
+}
+
 function toMonthlyEquivalent(annualCents: number) {
   return Math.ceil(annualCents * 5 / 48);
 }
@@ -103,6 +125,8 @@ export function quoteGrossPricing(input: {
   priceCents?: number;
   monitorPriceCents?: number;
 }, policy: PricingPolicy = {}): PricingQuote {
+  assertCatalogInput(input.priceCents);
+  assertCatalogInput(input.monitorPriceCents);
   const monitorUnits = teacherUnits(input.monitorTeacherPercentage ?? DEFAULT_MONITOR_TEACHER_PERCENTAGE);
   const monitorTeacherPercentage = monitorUnits / 10_000;
   const courseTeacherPercentage = COURSE_TEACHER_PERCENTAGE;
@@ -180,19 +204,11 @@ export function requireGrossPrice(quote: PricingQuote) {
   return quote;
 }
 
-export class CatalogPriceOutOfRangeError extends Error {
-  readonly code = 'CATALOG_PRICE_OUT_OF_RANGE';
-  constructor() {
-    super('O preço mensal cadastrado ultrapassa o limite de catálogo. O professor precisa atualizá-lo antes da compra.');
-  }
-}
-
 export function monitorCheckoutAmountCents(
   monthlyPriceCents: number,
   teacherPercentage: number | string,
   interval: 'MONTHLY' | 'ANNUAL',
 ): number {
-  if (monthlyPriceCents > MAX_CATALOG_PRICE_CENTS) throw new CatalogPriceOutOfRangeError();
   const quote = requireGrossPrice(quoteGrossPricing({
     type: 'MONITOR', priceCents: monthlyPriceCents, monitorTeacherPercentage: teacherPercentage,
   }));
