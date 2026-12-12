@@ -35,6 +35,8 @@ const coursePatchBody = z.object({
   monitorId: uuid.nullable().optional(),
   subjectId: uuid.nullable().optional(),
   priceCents: coursePrice.optional(),
+  /** Acréscimo anual próprio do combo; null remove o preço próprio (volta à fórmula padrão). */
+  comboExtraAnnualCents: z.number().int().min(0).max(MAX_CATALOG_PRICE_CENTS).nullable().optional(),
 }).strict();
 const uploadBody = z.object({ fileName: z.string().trim().min(1).max(180), sizeBytes: z.number().int().positive().max(2_147_483_647), contentType: z.enum(['video/mp4', 'video/webm', 'video/quicktime']) }).strict();
 const VIDEO_UPLOAD_SESSION_TTL_MS = 6 * 24 * 60 * 60_000;
@@ -105,6 +107,22 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
   const courseQuote = (priceCents: number) => quoteGrossPricing({ type: 'COURSE', priceCents }, pricingPolicy);
   function validateCoursePrice(priceCents: number) {
     const quote = courseQuote(priceCents);
+    if (!quote.isValid) {
+      const error = new PriceBelowPlatformFloorError(quote);
+      fail(error.code, 422, error.message);
+    }
+  }
+  /** O combo próprio é validado com o monitor vinculado: curso, monitor e piso do combo precisam passar. */
+  async function validateComboExtra(userId: string, courseId: string, priceCents: number, comboExtraCents: number) {
+    const full = await ownedCourse(userId, courseId, true);
+    if (!full.monitor || full.monitor.teacherId !== full.teacherId) fail('COMBO_MONITOR_REQUIRED', 409, 'Vincule um monitor próprio ao curso para definir o preço do combo.');
+    let quote;
+    try {
+      quote = quoteGrossPricing({ type: 'COMBO', priceCents, monitorPriceCents: full.monitor.priceCents, monitorTeacherPercentage: full.monitor.teacher.teacherPercentage.toString(), comboExtraCents }, pricingPolicy);
+    } catch (error) {
+      if (error instanceof CatalogPricingError) fail(error.code, 422, error.message);
+      throw error;
+    }
     if (!quote.isValid) {
       const error = new PriceBelowPlatformFloorError(quote);
       fail(error.code, 422, error.message);
@@ -209,7 +227,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       catch { coverUrl = null; }
     }
     return {
-      id: course.id, title: course.title, description: course.description ?? '', priceCents: course.priceCents, status: course.status,
+      id: course.id, title: course.title, description: course.description ?? '', priceCents: course.priceCents, comboExtraAnnualCents: course.comboExtraAnnualCents ?? null, status: course.status,
       coverUrl, monitorId: course.monitorId, monitorName: course.monitor?.name ?? null,
       moduleCount: modules.length, lessonCount: lessons.length, readyLessonCount,
       pendingCount: ready.pending.length, updatedAt: course.updatedAt.toISOString(),
@@ -259,7 +277,8 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     const { courseId } = request.params as { courseId: string };
     const body = parse(coursePatchBody, request.body);
     const course = await ownedCourse(userId, courseId);
-    if (course.status === 'PUBLISHED' && (body.priceCents === undefined || Object.keys(body).length !== 1)) {
+    const priceKeys = ['priceCents', 'comboExtraAnnualCents'];
+    if (course.status === 'PUBLISHED' && (Object.keys(body).length === 0 || Object.keys(body).some((key) => !priceKeys.includes(key)))) {
       fail('COURSE_ALREADY_PUBLISHED', 409, 'Apenas o preço pode ser alterado em um curso publicado.');
     }
     if (body.priceCents !== undefined) {
@@ -268,6 +287,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       if (course.status === 'PUBLISHED' && !courseQuote(body.priceCents).annual.policyConfigured) {
         fail('COURSE_PRICING_POLICY_REQUIRED', 409, 'A alteração de preço de um curso publicado depende da definição da política de preços de cursos.');
       }
+    }
+    // Combo próprio: revalida quando o acréscimo ou o preço do curso mudam.
+    const effectiveComboExtra = body.comboExtraAnnualCents === undefined ? course.comboExtraAnnualCents ?? null : body.comboExtraAnnualCents;
+    if (effectiveComboExtra !== null && (body.comboExtraAnnualCents !== undefined || body.priceCents !== undefined)) {
+      await validateComboExtra(userId, courseId, body.priceCents ?? course.priceCents, effectiveComboExtra);
     }
     if (body.monitorId) {
       const monitor = await db.monitor.findFirst({ where: { id: body.monitorId, teacher: { userId } }, select: { id: true } });
@@ -525,6 +549,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       coursePricing = courseQuote(course.priceCents);
       pricing = quoteGrossPricing({
         type: 'COMBO', priceCents: course.priceCents, monitorPriceCents: course.monitor.priceCents, monitorTeacherPercentage,
+        comboExtraCents: course.comboExtraAnnualCents ?? null,
       }, pricingPolicy);
     } catch (error) {
       if (error instanceof CatalogPricingError) fail(error.code, 409, error.message);
@@ -538,6 +563,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     return { data: {
       courseCents: course.priceCents, teacherCents: coursePricing.annual.teacherCents, commissionCents: coursePricing.annual.platformCents,
       monitorPlatformCents: pricing.annual.monitorPlatformCents, studentTotalCents: pricing.annual.saleCents, maxInstallments: 10, pricing,
+      comboExtraAnnualCents: course.comboExtraAnnualCents ?? null,
     } };
   });
 

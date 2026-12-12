@@ -201,3 +201,47 @@ test('rota de cotação sem variáveis devolve a política original: pisos, suge
   assert.equal(courseLow.annual.minimumSaleCents, 255679);
   assert.equal((await get('type=COURSE&priceCents=255679')).isValid, true);
 });
+
+test('combo com preço próprio: curso + acréscimo dividido 50/50 (valores aprovados da Alexia)', () => {
+  const noFloors = {};
+  const own = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 19200 }, noFloors);
+  assert.deepEqual([own.annual.saleCents, own.annual.teacherCents, own.annual.platformCents, own.annual.comboExtraCents], [105504, 70013, 35491, 19200]);
+  assert.deepEqual([own.monthly.saleCents, own.monthly.teacherCents, own.monthly.platformCents], [10990, 7293, 3697]);
+  assert.equal(own.annual.monitorPlatformCents, 28752); // informativo: não entra na venda do combo próprio
+  assert.equal(own.isValid, true);
+  // Sem acréscimo (null/ausente) = fórmula do #32, inalterada.
+  const legacy = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50 }, noFloors);
+  assert.equal(legacy.annual.saleCents, 86304 + 28752);
+  assert.deepEqual(quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: null }, noFloors), legacy);
+  // Acréscimo ímpar: professor arredonda meio centavo para cima, plataforma fica com o resto.
+  const odd = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 101 }, noFloors);
+  assert.deepEqual([odd.annual.teacherCents! - 60413, odd.annual.platformCents! - 25891], [51, 50]);
+  // Acréscimo zero = combo pelo preço do curso.
+  assert.equal(quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 0 }, noFloors).annual.saleCents, 86304);
+  for (const comboExtraCents of [-1, 1.5]) {
+    assert.throws(() => quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, comboExtraCents }, noFloors), /INVALID_COMBO_EXTRA/);
+  }
+  assert.throws(() => quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, comboExtraCents: MAX_CATALOG_PRICE_CENTS + 1 }, noFloors), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
+});
+
+test('combo próprio respeita o piso do combo e informa a venda mínima', () => {
+  // Pisos originais: curso 86304 já falha no piso do curso; combo também.
+  const original = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 19200 }, loadGrossPricingPolicy({}));
+  assert.equal(original.annual.platformFloorCents, 95904);
+  assert.equal(original.isValid, false);
+  // Pisos propostos (curso 25891, combo 35491 anuais): os preços aprovados passam no limite exato.
+  const proposed = { courseFloor: { monthly: 2697, annual: 25891 }, comboFloor: { monthly: 3697, annual: 35491 } };
+  const ok = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 19200 }, proposed);
+  assert.equal(ok.isValid, true);
+  assert.equal(ok.annual.minimumSaleCents, 105504);
+  const below = quoteGrossPricing({ type: 'COMBO', priceCents: 86304, monitorPriceCents: 5990, monitorTeacherPercentage: 50, comboExtraCents: 19198 }, proposed);
+  assert.equal(below.annual.platformCents, 35490);
+  assert.equal(below.isValid, false);
+  const course = quoteGrossPricing({ type: 'COURSE', priceCents: 86304 }, proposed);
+  assert.equal(course.isValid, true);
+  // Com o arredondamento do professor (70%), o mínimo anual do curso com o piso proposto fica em 86.302.
+  const courseMinimum = course.annual.minimumSaleCents!;
+  assert.ok(courseMinimum <= 86304);
+  assert.equal(quoteGrossPricing({ type: 'COURSE', priceCents: courseMinimum }, proposed).isValid, true);
+  assert.equal(quoteGrossPricing({ type: 'COURSE', priceCents: courseMinimum - 1 }, proposed).isValid, false);
+});
