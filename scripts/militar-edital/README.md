@@ -14,3 +14,6 @@ Vínculo (provisório, até o `vinculo-prova-edital.csv`): escola + ano exatos �
 Sem vínculo: CIAGA/CFN (edital 2027, sem prova do mesmo ano) e demais anos.
 
 Testes: `python3 -I test_escala.py` (guardas sintéticas, vínculo, caminho literal, catálogo).
+
+## Híbrido v5
+`hibrido_lib.py` + `montar_hibrido.py`: aceita só se a linha do modelo (estável nas duas ordens) coincide com o mapeamento determinístico do banco (b) ou do QConcursos (c); (c) nunca sozinha; "fora do programa" só sem linha do modelo E sem (b)/(c). Saídas (0600, em `$MILITAR_SPEC_DIR`): `reclassificacao-proposta.csv` (+ fonte_banco_linha, fonte_qc_linha, concordancia, decisao), `reclassificacao-fila-revisao.csv`, `escala/metricas-hibrido.json`. Testes: `python3 -m unittest test_hibrido test_escala`.
