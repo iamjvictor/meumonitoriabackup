@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { build, normalizationRows, parseEditions, parseTriage, type BankItem } from './build.js';
+import { build, normalizationRows, parseEditions, parseTriage, titleSchoolDivergence, type BankItem } from './build.js';
 import { conferProva, type ProgramRow, type StructureRow } from './counts.js';
 import { linkProva, parseProva, type Edition } from './link.js';
 import { canonicalBankSubject, mapToEdital } from './subjects.js';
@@ -83,11 +83,18 @@ test('vínculo exige uma única edição pelas duas leituras do ano ou caderno c
   ];
   const eagsProva = prova('DIRENS - EEAR - EAGS - Sargento - Especialidade: Obras - 2022', 2022, 'EEAR');
   assert.equal(linkProva(eagsProva, eags).state, 'ambíguo');
-  const byCaderno = linkProva(eagsProva, eags, ['EAGS 2023', 'EAGS 2023']);
+  const byCaderno = linkProva(eagsProva, eags, [['EAGS 2023'], ['EAGS 2023'], ['EAGS 2023'], []]);
   assert.equal(byCaderno.state, 'vinculado');
   assert.equal(byCaderno.edition?.edition, 'EAGS 2023');
-  assert.equal(linkProva(eagsProva, eags, ['EAGS 2022', 'EAGS 2023']).state, 'ambíguo');
-  assert.equal(linkProva(eagsProva, eags, ['EAGS 2030']).state, 'ambíguo', 'caderno de edição não obtida não vincula');
+  assert.equal(linkProva(eagsProva, eags, [['EAGS 2022'], ['EAGS 2023'], ['EAGS 2023']]).state, 'ambíguo', 'sem edição dominante');
+  assert.equal(linkProva(eagsProva, eags, [['EAGS 2023']]).state, 'ambíguo', 'um item só não basta');
+  const lowCoverage = linkProva(eagsProva, eags, [...Array.from({ length: 4 }, () => ['EAGS 2023']), ...Array.from({ length: 6 }, () => [])]);
+  assert.equal(lowCoverage.state, 'ambíguo', 'menos de 50% da prova casada pode ser prova misturada');
+  assert.match(lowCoverage.criterion, /4 de 10 itens da prova/);
+  const reused = linkProva(eagsProva, eags, [...Array.from({ length: 19 }, () => ['EAGS 2023']), ['EAGS 2022']]);
+  assert.equal(reused.edition?.edition, 'EAGS 2023', 'questão repetida de outra edição não impede o vínculo');
+  assert.match(reused.criterion, /19 de 20.*1 repetidos/);
+  assert.equal(linkProva(eagsProva, eags, [['EAGS 2030'], ['EAGS 2030'], ['EAGS 2030']]).state, 'ambíguo', 'caderno de edição não obtida não vincula');
 });
 
 test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edital e estados sem quantidade', () => {
@@ -131,10 +138,10 @@ test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edita
     { file: 'aeronautica.csv', concurso: 'EEAR - EAGS', edicao: 'EAGS 2023 (x)', especialidade: 'RADIOLOGIA - SRD', disciplina: 'Radiologia' },
   ];
   const obras = prova('DIRENS - EEAR - EAGS - Sargento - Especialidade: Obras - 2022', 2022, 'EEAR');
-  const eagsRows = conferProva(obras, linkProva(obras, [eagsEdition], ['EAGS 2023']),
+  const eagsRows = conferProva(obras, linkProva(obras, [eagsEdition], [['EAGS 2023'], ['EAGS 2023'], ['EAGS 2023']]),
     new Map([['Língua Portuguesa', 20], ['Engenharia Civil', 40]]), [], eagsProgram);
   assert.deepEqual(eagsRows.map((row) => [row.editalSubject, row.state]),
-    [['Específica da especialidade', 'edital não define quantidade'], ['Português', 'edital não define quantidade']]);
+    [['Específica da especialidade', 'específica de especialidade'], ['Português', 'edital não define quantidade']]);
 
   const eearStructure: StructureRow[] = [
     { escola: 'EEAR', edicao: 'EAGS 2024 (IE)', modalidade_especialidade: 'Estágio (EAGS)', dia_fase: 'Prova escrita', materia: 'Língua Portuguesa', n_objetivas: null, n_discursivas: 0 },
@@ -142,10 +149,10 @@ test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edita
   ];
   const eags2024 = edition({ family: 'EAGS', edition: 'EAGS 2024', titleYear: 2024, applicationYear: null, structureSchool: 'EEAR', structureEdition: 'EAGS 2024' });
   const obras2024 = { ...obras, year: 2024 };
-  const unquantified = conferProva(obras2024, linkProva(obras2024, [eags2024], ['EAGS 2024']),
+  const unquantified = conferProva(obras2024, linkProva(obras2024, [eags2024], [['EAGS 2024'], ['EAGS 2024'], ['EAGS 2024']]),
     new Map([['Língua Portuguesa', 2], ['Engenharia Civil', 3]]), eearStructure, []);
   assert.deepEqual(unquantified.map((row) => [row.editalSubject, row.expected, row.state, row.source]), [
-    ['Conhecimentos Especializados', null, 'edital não define quantidade', 'estrutura'],
+    ['Conhecimentos Especializados', null, 'específica de especialidade', 'estrutura'],
     ['Língua Portuguesa', null, 'edital não define quantidade', 'estrutura'],
   ]);
 });
@@ -164,7 +171,7 @@ test('triagem aceita observação com hipótese e o build reconcilia com o banco
     { id: 'c', exam_name: 'ComDN - Escola Naval - Prova 1 - 2016', exam_year: 2016, board: 'MD', institution: 'EN', subject: 'Física' },
   ];
   const rows = structure([['Comum (todas)', '1º dia', 'Matemática', 2]]);
-  const result = build(items, schools, [edition({})], rows, [], new Map());
+  const result = build(items, schools, [edition({})], rows, [], new Map<string, string[]>());
   assert.deepEqual(result.provas.map(({ link }) => link.state).sort(), ['sem edital do ano', 'vinculado']);
   assert.equal(result.counts.find((row) => row.editalSubject === 'Matemática')?.state, 'bate');
   const normalization = normalizationRows(result);
@@ -183,4 +190,129 @@ test('catálogo de edições rejeita duplicata, ano inválido e fonte desconheci
   const withConvention = parseEditions(`${header};ano_banco;evidencia_ano_banco\n${row};aplicacao;regra do edital`);
   assert.equal(withConvention[0]?.bankYear, 'aplicacao');
   assert.throws(() => parseEditions(`${header};ano_banco;evidencia_ano_banco\n${row};talvez;x`), /ano_banco inválido/);
+});
+
+test('partes do mesmo concurso e ano são conferidas juntas; prova sem dia vira parte sem dia', () => {
+  const name = (suffix: string) => `SSPM - CN - Aluno do Colégio Naval${suffix} - 2023`;
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...[' Dia 1', ' Dia 2', ''].map((suffix) => `CN;CN;;1;2023;x;Prova: ${name(suffix)} | banca: SSPM;-`)].join('\n');
+  const item = (id: string, suffix: string, subject: string): BankItem =>
+    ({ id, exam_name: name(suffix), exam_year: 2023, board: 'SSPM', institution: 'CN', subject });
+  const items = [
+    ...Array.from({ length: 15 }, (_, i) => item(`m${i}`, ' Dia 1', 'Matemática')),
+    ...Array.from({ length: 5 }, (_, i) => item(`x${i}`, '', 'Matemática')),
+    ...Array.from({ length: 12 }, (_, i) => item(`e${i}`, ' Dia 2', i % 2 ? 'História' : 'Geografia')),
+    item('s', '', 'Estatística'),
+  ];
+  const rows = structure([
+    ['Comum (todas)', '1º dia', 'Matemática', 21], ['Comum (todas)', '2º dia', 'Estudos Sociais', 12],
+  ]);
+  const result = build(items, parseTriage(triage), [edition({})], rows, [], new Map());
+  assert.deepEqual(result.provas.map(({ part }) => part).sort(), ['dia 1', 'dia 2', 'parte sem dia']);
+  assert.deepEqual(result.counts.map((row) => [row.editalSubject, row.bank, row.state]),
+    [['Estudos Sociais', 12, 'bate'], ['Matemática', 21, 'bate']], 'Estatística entra em Matemática e as 3 partes somam');
+  assert.equal(new Set(result.provas.map(({ unit }) => unit)).size, 1);
+});
+
+test('estados e normalizações pouco exercitados nos dados reais', () => {
+  const esa = edition({ family: 'CFGS', school: 'ESA', edition: 'CA 2026', titleYear: 2026, applicationYear: 2026,
+    structureSchool: 'ESA', structureEdition: 'CFGS 2027' });
+  const music = structure([
+    ['Área Músico', 'Exame intelectual', 'Teoria Musical', 12], ['Área Músico', 'Exame intelectual', 'Matemática', 10],
+    ['Área Geral', 'Exame intelectual', 'Matemática', 14],
+  ], 'CFGS 2027 (CA 2026)', 'ESA');
+  const musician = prova('ESA - ESA - Sargento - Especialidade: Músico - 2026', 2026, 'ESA');
+  const rows = conferProva(musician, linkProva(musician, [esa]), new Map([['Artes', 12], ['Raciocínio Lógico', 4], ['Matemática', 6], ['Direito Penal', 2]]), music, []);
+  assert.deepEqual(rows.map((row) => [row.bankSubject, row.editalSubject, row.bank, row.expected, row.state]), [
+    ['Direito Penal', null, 2, null, 'matéria fora do edital'],
+    ['Matemática + Raciocínio Lógico', 'Matemática', 10, 10, 'bate'],
+    ['Artes', 'Teoria Musical', 12, 12, 'bate'],
+  ], 'área Músico não soma a Matemática da área Geral');
+});
+
+test('caderno oficial com quantidade prevalece sobre a IE sem quantidade; Suprimento é CFS', () => {
+  const cfs = edition({ family: 'CFS', school: 'EEAR', edition: 'CFS 2/2021', titleYear: 2021, applicationYear: 2020,
+    structureSchool: 'EEAR', structureEdition: 'CFS 2/2021' });
+  const rows: StructureRow[] = [
+    { escola: 'EEAR', edicao: 'CFS 2/2021 (IE oficial)', modalidade_especialidade: 'Sargento (CFS)', dia_fase: 'Prova escrita', materia: 'Física', n_objetivas: null, n_discursivas: 0 },
+    { escola: 'EEAR', edicao: 'CFS 2/2021 (caderno oficial cód. 41)', modalidade_especialidade: 'Sargento (CFS)', dia_fase: 'Prova escrita', materia: 'Física', n_objetivas: 24, n_discursivas: 0 },
+  ];
+  const sargento = prova('EEAR - Aeronáutica - Sargento - Área: Aeronavegantes/Não-Aeronavegantes - 2020', 2020, 'EEAR');
+  const result = conferProva(sargento, linkProva(sargento, [cfs], [['CFS 2/2021'], ['CFS 2/2021'], ['CFS 2/2021']]), new Map([['Física', 23]]), rows, []);
+  assert.deepEqual(result.map((row) => [row.expected, row.state]), [[24, 'faltam 1']]);
+  assert.equal(prova('EEAR - Aeronáutica - Sargento - Especialidade: Suprimento - 2017', 2017, 'EEAR').family, 'CFS');
+  assert.equal(titleSchoolDivergence('EPCAR - Aeronáutica - Aspirante Oficial Intendente - 2021', 'AFA'), 'título começa com EPCAR; triagem indica AFA');
+  assert.equal(titleSchoolDivergence('DIRENS - Aeronáutica - AFA - Oficial Aviador - 2022', 'AFA'), null);
+});
+
+test('EAGS: usa só o caderno da especialidade da prova; sem caderno da área volta à IE', () => {
+  const eags = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2021', titleYear: 2021, applicationYear: 2020,
+    structureSchool: 'EEAR', structureEdition: 'EAGS 2021' });
+  const row = (edicao: string, modalidade: string, materia: string, n: number | null): StructureRow =>
+    ({ escola: 'EEAR', edicao, modalidade_especialidade: modalidade, dia_fase: 'Prova escrita', materia, n_objetivas: n, n_discursivas: 0 });
+  const rows = [
+    row('EAGS 2021 (IE oficial)', 'Estágio (EAGS)', 'Língua Portuguesa', null),
+    row('EAGS 2021 (IE oficial)', 'Estágio (EAGS)', 'Conhecimentos Especializados', null),
+    row('EAGS 2021 (caderno cód. 26)', 'Estágio (EAGS)', 'Língua Portuguesa', 40),
+    row('EAGS 2021 (caderno cód. 26)', 'Estágio (EAGS) – Pavimentação', 'Específica da especialidade', 60),
+    row('EAGS 2021 (caderno cód. 86)', 'Estágio (EAGS)', 'Língua Portuguesa', 40),
+    row('EAGS 2021 (caderno cód. 86)', 'Estágio (EAGS) – Administração', 'Específica da especialidade', 60),
+  ];
+  const adm = prova('EEAR - Aeronáutica - EAGS - Sargento da Aeronáutica - Especialidade: Administração - 2021', 2021, 'EEAR');
+  const admRows = conferProva(adm, linkProva(adm, [eags], [['EAGS 2021'], ['EAGS 2021'], ['EAGS 2021']]), new Map([['Língua Portuguesa', 40], ['Contabilidade Geral', 58]]), rows, []);
+  assert.deepEqual(admRows.map((r) => [r.editalSubject, r.bank, r.expected, r.state]),
+    [['Específica da especialidade', 58, 60, 'faltam 2'], ['Língua Portuguesa', 40, 40, 'bate']]);
+  const obras = prova('EEAR - Aeronáutica - EAGS - Sargento da Aeronáutica - Especialidade: Obras - 2021', 2021, 'EEAR');
+  const obrasRows = conferProva(obras, linkProva(obras, [eags], [['EAGS 2021'], ['EAGS 2021'], ['EAGS 2021']]), new Map([['Língua Portuguesa', 10], ['Engenharia Civil', 50]]), rows, []);
+  assert.deepEqual(obrasRows.map((r) => [r.editalSubject, r.expected, r.state]),
+    [['Conhecimentos Especializados', null, 'específica de especialidade'], ['Língua Portuguesa', null, 'edital não define quantidade']]);
+});
+
+test('confronto por item: sequências de 8 palavras, edição pelo cabeçalho e limiar de 60%', async () => {
+  const { bookletEdition, matchItem, shingles } = await import('./caderno-match.js');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO ... CFS 2/2021 *** AERONAVEGANTES'), 'CFS 2/2021');
+  assert.equal(bookletEdition('ESTÁGIO DE ADAPTAÇÃO EAGS 2022 CÓDIGO 29'), 'EAGS 2022');
+  assert.equal(bookletEdition('texto sem cabeçalho'), null);
+  const text = 'Uma frase sintética com muitas palavras para formar várias sequências distintas de oito termos cada uma no caderno de teste';
+  const booklet = { name: 'cad', edition: 'CFS 2/2021', shingles: shingles(`cabeçalho ${text} rodapé`) };
+  assert.deepEqual(matchItem(text, [booklet]), { status: 'casado', booklets: ['cad'] });
+  assert.equal(matchItem('Texto curto demais', [booklet]).status, 'curto');
+  assert.equal(matchItem('Outra frase sintética completamente diferente que não aparece em lugar nenhum do caderno de teste aqui', [booklet]).status, 'sem caderno');
+  assert.equal(matchItem(text.toUpperCase().normalize('NFD').replace(/\p{M}/gu, ''), [booklet]).status, 'casado', 'ignora acento e caixa');
+});
+
+test('CFS é prova comum: partes por especialidade da mesma edição são conferidas juntas', () => {
+  const names = ['EEAR - Sargento - Especialidade: Controle de Tráfego Aéreo - 2019', 'EEAR - Sargento - Área: Aeronavegantes/Não-Aeronavegantes - 2019'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2019;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const items: BankItem[] = names.flatMap((name, n) => Array.from({ length: 4 }, (_, i) =>
+    ({ id: `${n}-${i}`, exam_name: name, exam_year: 2019, board: 'DIRENS', institution: 'EEAR', subject: 'Física' })));
+  const cfs = edition({ family: 'CFS', school: 'EEAR', edition: 'CFS 2/2020', titleYear: 2020, applicationYear: 2019,
+    structureSchool: 'EEAR', structureEdition: 'CFS 2/2020' });
+  const rows: StructureRow[] = [{ escola: 'EEAR', edicao: 'CFS 2/2020 (caderno)', modalidade_especialidade: 'Sargento (CFS)', dia_fase: 'Prova escrita', materia: 'Física', n_objetivas: 8, n_discursivas: 0 }];
+  const caderno = new Map(items.map((item) => [item.id, ['CFS 2/2020']]));
+  const result = build(items, parseTriage(triage), [cfs], rows, [], caderno);
+  assert.deepEqual(result.counts.map((row) => [row.editalSubject, row.bank, row.state]), [['Física', 8, 'bate']]);
+});
+
+test('EAGS: Português comum é conferido somando as especialidades da mesma edição', () => {
+  const names = ['EEAR - EAGS - Especialidade: Administração - 2022', 'EEAR - EAGS - Especialidade: Obras - 2022'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2022;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const make = (name: string, prefix: string, subject: string, n: number): BankItem[] => Array.from({ length: n }, (_, i) =>
+    ({ id: `${prefix}${i}`, exam_name: name, exam_year: 2022, board: 'DIRENS', institution: 'EEAR', subject }));
+  const items = [...make(names[0]!, 'ap', 'Língua Portuguesa', 25), ...make(names[0]!, 'ae', 'Contabilidade Geral', 60),
+    ...make(names[1]!, 'op', 'Língua Portuguesa', 15), ...make(names[1]!, 'oe', 'Engenharia Civil', 59)];
+  const eags = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022,
+    structureSchool: 'EEAR', structureEdition: 'EAGS 2023' });
+  const row = (modalidade: string, materia: string, n: number): StructureRow =>
+    ({ escola: 'EEAR', edicao: 'EAGS 2023 (caderno)', modalidade_especialidade: modalidade, dia_fase: 'Prova escrita', materia, n_objetivas: n, n_discursivas: 0 });
+  const rows = [row('Estágio (EAGS)', 'Língua Portuguesa', 40), row('Estágio (EAGS) – Administração', 'Específica da especialidade', 60),
+    row('Estágio (EAGS) – Obras', 'Específica da especialidade', 60)];
+  const caderno = new Map(items.map((item) => [item.id, ['EAGS 2023']]));
+  const result = build(items, parseTriage(triage), [eags], rows, [], caderno);
+  assert.deepEqual(result.counts.map((r) => [r.editalSubject, r.bank, r.state]).sort(), [
+    ['Específica da especialidade', 59, 'faltam 1'], ['Específica da especialidade', 60, 'bate'], ['Língua Portuguesa', 40, 'bate'],
+  ]);
+  assert.equal(result.counts.reduce((sum, r) => sum + r.bank, 0), items.length);
 });

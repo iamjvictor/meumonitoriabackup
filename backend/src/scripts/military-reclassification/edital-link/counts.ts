@@ -1,6 +1,6 @@
 import type { Edition, Link, Prova } from './link.js';
 import { specialtyKey } from './link.js';
-import { fold, mapToEdital } from './subjects.js';
+import { editalSubjectKeys, fold, mapToEdital } from './subjects.js';
 
 export type StructureRow = {
   escola: string; edicao: string; modalidade_especialidade: string; dia_fase: string;
@@ -10,7 +10,7 @@ export type ProgramRow = { file: string; concurso: string; edicao: string; espec
 
 export type CountState =
   | 'bate' | `faltam ${number}` | `sobram ${number}` | 'matéria fora do edital' | 'sem edital'
-  | 'estrutura pendente' | 'edital não define quantidade' | 'lacuna de cadastro';
+  | 'estrutura pendente' | 'edital não define quantidade' | 'lacuna de cadastro' | 'específica de especialidade';
 
 /** Famílias cujo edital (IE) não fixa número de questões por disciplina. */
 export const NO_QUANTITY_FAMILIES = new Set(['EAGS', 'CFS']);
@@ -40,9 +40,22 @@ const startsWith = (value: string, prefix: string) => !!prefix && value.trim().s
 
 /** Matérias do edital aplicáveis à prova: estrutura (com quantidade) ou, sem ela, programa (sem quantidade). */
 export function editalSubjects(prova: Prova, edition: Edition, structure: StructureRow[], program: ProgramRow[]) {
-  const structured = structure.filter((row) => row.escola === edition.structureSchool
-    && startsWith(row.edicao, edition.structureEdition) && specialtyMatches(row.modalidade_especialidade, prova)
-    && dayMatches(row.dia_fase, prova));
+  const scoped = structure.filter((row) => row.escola === edition.structureSchool
+    && startsWith(row.edicao, edition.structureEdition) && dayMatches(row.dia_fase, prova));
+  const matching = scoped.filter((row) => specialtyMatches(row.modalidade_especialidade, prova));
+  // Quantidade de caderno oficial prevalece sobre a IE sem quantidade. Cada caderno (edicao) é uma prova:
+  // só vale o caderno cujas linhas de especialidade são da área da prova; cadernos iguais contam uma vez.
+  const booklets = new Map<string, StructureRow[]>();
+  for (const row of scoped.filter((item) => item.n_objetivas !== null)) booklets.set(row.edicao, [...(booklets.get(row.edicao) ?? []), row]);
+  const fitting = [...booklets.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, rows]) => {
+    const own = rows.filter((row) => specialtyMatches(row.modalidade_especialidade, prova));
+    const allCommon = rows.every((row) => common(row.modalidade_especialidade));
+    // Caderno de outra especialidade traz só a parte comum compatível: não serve para esta prova.
+    return own.length && (allCommon || own.some((row) => !common(row.modalidade_especialidade))) ? [own] : [];
+  });
+  const signature = (rows: StructureRow[]) => JSON.stringify(rows.map((row) => [row.materia, row.n_objetivas]).sort());
+  const chosen = fitting.length && fitting.every((rows) => signature(rows) === signature(fitting[0]!)) ? fitting[0]! : null;
+  const structured = chosen ?? matching.filter((row) => row.n_objetivas === null);
   const objective = new Map<string, { objective: number; discursive: number }>();
   const quantified = structured.length > 0 && structured.every((row) => row.n_objetivas !== null);
   for (const row of structured) {
@@ -61,14 +74,14 @@ export function editalSubjects(prova: Prova, edition: Edition, structure: Struct
 }
 
 export type CountRow = {
-  school: string; board: string | null; examName: string; year: number; linkState: Link['state'];
+  school: string; family: string; board: string | null; examName: string; year: number; linkState: Link['state'];
   edition: string | null; bankSubject: string | null; editalSubject: string | null; normalizationRule: string;
   bank: number; expected: number | null; discursive: number | null; state: CountState; source: string;
   parts: Array<{ subject: string; count: number; rule: string }>;
 };
 
 /** Matéria prevista sem nenhum item no banco é lacuna de cadastro, não divergência de contagem. */
-const quantityState = (bank: number, expected: number): CountState =>
+export const quantityState = (bank: number, expected: number): CountState =>
   bank === 0 && expected > 0 ? 'lacuna de cadastro'
     : bank === expected ? 'bate' : bank < expected ? `faltam ${expected - bank}` : `sobram ${bank - expected}`;
 
@@ -77,7 +90,7 @@ export function conferProva(
   prova: Prova, link: Link, bankSubjects: ReadonlyMap<string, number>,
   structure: StructureRow[], program: ProgramRow[],
 ): CountRow[] {
-  const base = { school: prova.school, board: prova.board, examName: prova.examName, year: prova.year,
+  const base = { school: prova.school, family: prova.family, board: prova.board, examName: prova.examName, year: prova.year,
     linkState: link.state, edition: link.edition?.edition ?? null };
   const sortedBank = [...bankSubjects].sort(([a], [b]) => a.localeCompare(b, 'pt-BR'));
   if (link.state !== 'vinculado' || !link.edition) {
@@ -112,8 +125,10 @@ export function conferProva(
     const quantity = edital.quantities?.get(target) ?? null;
     if (!entry && (!quantity || quantity.objective === 0)) continue; // matéria só discursiva ou sem quantidade, sem itens
     const bank = entry?.bank ?? 0;
-    const state: CountState = noQuantity ? 'edital não define quantidade'
-      : quantity ? quantityState(bank, quantity.objective) : 'estrutura pendente';
+    const specific = editalSubjectKeys(target).includes('*');
+    const state: CountState = quantity ? quantityState(bank, quantity.objective)
+      : specific ? 'específica de especialidade'
+        : noQuantity ? 'edital não define quantidade' : 'estrutura pendente';
     rows.push({ ...base, bankSubject: entry ? entry.subjects.join(' + ') : null, editalSubject: target,
       normalizationRule: entry ? entry.rules.join(' | ') : 'matéria do edital sem itens no banco', bank,
       expected: quantity?.objective ?? null, discursive: quantity?.discursive ?? null, state, source: edital.source,

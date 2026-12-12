@@ -1,6 +1,7 @@
 import { readSemicolon } from '../semicolon.js';
-import { conferProva, type CountRow, type ProgramRow, type StructureRow } from './counts.js';
-import { linkProva, parseProva, type Edition, type Link, type Prova } from './link.js';
+import { conferProva, quantityState, type CountRow, type ProgramRow, type StructureRow } from './counts.js';
+import { editalSubjectKeys } from './subjects.js';
+import { linkProva, parseProva, specialtyKey, type Edition, type Link, type Prova } from './link.js';
 import { canonicalBankSubject } from './subjects.js';
 
 export type BankItem = { id: string; exam_name: string; exam_year: number; board: string | null; institution: string | null; subject: string };
@@ -81,48 +82,102 @@ export function parseTriage(input: string) {
   return schools;
 }
 
+export type ProvaPart = 'prova inteira' | `dia ${number}` | 'parte sem dia';
 export type BuildResult = {
-  provas: Array<{ prova: Prova; link: Link; items: number; cadernoItems: number }>;
+  provas: Array<{ prova: Prova; link: Link; items: number; cadernoItems: number; part: ProvaPart; unit: string; divergence: string | null }>;
   counts: CountRow[];
 };
 
+/** Famílias com prova diferente por especialidade/área; nas demais (ex.: CFS) a prova é comum e as partes se somam. */
+const SPECIALTY_FAMILIES = new Set(['EAGS', 'CFGS']);
+/** Famílias em que a parte comum (ex.: Português do EAGS) é a mesma prova para todas as especialidades da edição. */
+const SHARED_COMMON_FAMILIES = new Set(['EAGS']);
+
+const KNOWN_SCHOOLS = new Set(['EEAR', 'EPCAR', 'AFA', 'ESA', 'ITA', 'IME', 'CIAGA', 'CFN', 'EAM', 'CN', 'EsPCEx', 'Escola Naval']);
+
+/** Divergência entre a escola citada no início do título e a escola da triagem (a triagem prevalece). */
+export function titleSchoolDivergence(examName: string, school: string) {
+  const head = examName.split(' - ')[0]?.trim() ?? '';
+  return KNOWN_SCHOOLS.has(head) && head !== school ? `título começa com ${head}; triagem indica ${school}` : null;
+}
+
 export function build(
   items: BankItem[], schools: ReadonlyMap<string, string>, editions: Edition[],
-  structure: StructureRow[], program: ProgramRow[], caderno: ReadonlyMap<string, string>,
+  structure: StructureRow[], program: ProgramRow[], caderno: ReadonlyMap<string, string[]>,
 ): BuildResult {
   const groups = new Map<string, BankItem[]>();
   for (const item of items) {
     const key = JSON.stringify([item.exam_name, item.exam_year, item.board, item.institution]);
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
-  const provas: BuildResult['provas'] = [];
-  const counts: CountRow[] = [];
-  for (const key of [...groups.keys()].sort()) {
+  const linked = [...groups.keys()].sort().map((key) => {
     const group = groups.get(key)!;
     const first = group[0]!;
     const school = schools.get(`${first.exam_name.trim()}\u0000${(first.board ?? '').trim()}`);
     if (!school) throw new Error(`Prova sem escola na triagem: ${first.exam_name} (${first.board})`);
     const prova = parseProva({ examName: first.exam_name, year: first.exam_year, board: first.board, institution: first.institution, school });
-    const cadernoEditions = group.flatMap((item) => caderno.get(item.id) ?? []);
-    const link = linkProva(prova, editions, cadernoEditions);
+    const link = linkProva(prova, editions, group.map((item) => caderno.get(item.id) ?? []));
     const subjects = new Map<string, number>();
     for (const item of group) subjects.set(item.subject, (subjects.get(item.subject) ?? 0) + 1);
-    provas.push({ prova, link, items: group.length, cadernoItems: group.filter((item) => caderno.has(item.id)).length });
-    counts.push(...conferProva(prova, link, subjects, structure, program));
+    return { prova, link, group, subjects };
+  });
+
+  // Partes do mesmo concurso e ano (dias, prova sem dia) são conferidas juntas por edição + área + matéria.
+  const units = new Map<string, typeof linked>();
+  for (const entry of linked) {
+    const unit = entry.link.state === 'vinculado' && entry.link.edition
+      ? JSON.stringify(['edição', entry.link.edition.family, entry.link.edition.edition,
+        SPECIALTY_FAMILIES.has(entry.prova.family) ? specialtyKey(entry.prova.specialty) : null])
+      : JSON.stringify(['prova', entry.prova.examName, entry.prova.year, entry.prova.board, entry.prova.institution]);
+    units.set(unit, [...(units.get(unit) ?? []), entry]);
+  }
+  const provas: BuildResult['provas'] = [];
+  const counts: CountRow[] = [];
+  const commonParts = new Map<string, { template: CountRow; bank: number; units: string[]; parts: CountRow['parts'] }>();
+  for (const [unit, entries] of [...units].sort(([a], [b]) => a.localeCompare(b))) {
+    const hasDays = entries.some(({ prova }) => prova.day !== null);
+    const label = entries.length > 1 ? entries.map(({ prova }) => prova.examName).join(' + ') : entries[0]!.prova.examName;
+    for (const { prova, link, group } of entries) {
+      const part: ProvaPart = prova.day !== null ? `dia ${prova.day}` : hasDays ? 'parte sem dia' : 'prova inteira';
+      provas.push({ prova, link, items: group.length, cadernoItems: group.filter((item) => caderno.has(item.id)).length,
+        part, unit: label, divergence: titleSchoolDivergence(prova.examName, prova.school) });
+    }
+    const merged = new Map<string, number>();
+    for (const { subjects } of entries) for (const [subject, n] of subjects) merged.set(subject, (merged.get(subject) ?? 0) + n);
+    const first = entries[0]!;
+    const representative = entries.length > 1 ? { ...first.prova, examName: label, day: null } : first.prova;
+    const rows = conferProva(representative, first.link, merged, structure, program);
+    if (first.link.state === 'vinculado' && SHARED_COMMON_FAMILIES.has(first.prova.family)) {
+      for (const row of rows) {
+        if (row.editalSubject && !editalSubjectKeys(row.editalSubject).includes('*')) {
+          const key = JSON.stringify([row.edition, row.editalSubject]);
+          const shared = commonParts.get(key) ?? { template: row, bank: 0, units: [] as string[], parts: [] as CountRow['parts'] };
+          shared.bank += row.bank; shared.units.push(label); shared.parts.push(...row.parts);
+          commonParts.set(key, shared);
+        } else counts.push(row);
+      }
+    } else counts.push(...rows);
+  }
+  for (const [, shared] of [...commonParts].sort(([a], [b]) => a.localeCompare(b))) {
+    const { template, bank, units: names, parts } = shared;
+    const state = template.expected === null ? template.state : quantityState(bank, template.expected);
+    counts.push({ ...template, examName: `parte comum a ${names.length} especialidade(s): ${names.join(' + ')}`, bank,
+      bankSubject: [...new Set(parts.map((part) => part.subject))].join(' + ') || null,
+      normalizationRule: `parte comum da edição somada entre especialidades | ${template.normalizationRule}`, state, parts });
   }
   const total = counts.reduce((sum, row) => sum + row.bank, 0);
   if (total !== items.length) throw new Error(`Conferência não reconcilia: ${total} ≠ ${items.length}`);
+  provas.sort((a, b) => JSON.stringify([a.prova.examName, a.prova.year, a.prova.board]).localeCompare(JSON.stringify([b.prova.examName, b.prova.year, b.prova.board])));
   return { provas, counts };
 }
 
 export function normalizationRows(result: BuildResult) {
-  const family = new Map(result.provas.map(({ prova }) => [JSON.stringify([prova.examName, prova.year, prova.board]), prova.family]));
   const rows = new Map<string, { school: string; family: string; edition: string; bankSubject: string; key: string;
     editalSubject: string; rule: string; count: number }>();
   for (const row of result.counts) {
     for (const part of row.parts) {
       const record = {
-        school: row.school, family: family.get(JSON.stringify([row.examName, row.year, row.board]))!,
+        school: row.school, family: row.family,
         edition: row.edition ?? '—', bankSubject: part.subject, key: canonicalBankSubject(part.subject).key,
         editalSubject: row.editalSubject ?? (row.state === 'sem edital' ? '— (sem edital vinculado)' : '— (fora do edital)'),
         rule: part.rule,

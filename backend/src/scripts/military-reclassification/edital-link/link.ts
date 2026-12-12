@@ -41,8 +41,8 @@ export type Link = {
 
 const EAGS_SPECIALTIES = [
   'ADMINISTRACAO', 'ELETRICIDADE', 'ELETRONICA', 'ENFERMAGEM', 'INFORMATICA', 'LABORATORIO',
-  'OBRAS', 'PAVIMENTACAO', 'RADIOLOGIA', 'TOPOGRAFIA', 'MUSICA', 'SUPRIMENTO', 'SERVICOS',
-];
+  'OBRAS', 'PAVIMENTACAO', 'RADIOLOGIA', 'TOPOGRAFIA', 'MUSICA',
+]; // Suprimento (BSP) é do CFS: IE CFS 2/2019
 
 const specialtyOf = (name: string) =>
   name.match(/(?:Especialidade|Área|Area)\s*:?\s*(.+?)\s+-\s+\d{4}\s*$/u)?.[1]?.trim() ?? null;
@@ -111,19 +111,40 @@ export type CadernoEvidence = ReadonlyMap<string, string[]>;
  * só há vínculo quando as duas leituras levam à mesma edição, ou quando cadernos conferidos por texto
  * apontam uma única edição para os itens da prova.
  */
-export function linkProva(prova: Prova, editions: Edition[], cadernoEditions: string[] = []): Link {
+export const CADERNO_MIN_ITEMS = 3;
+export const CADERNO_MIN_SHARE = 0.9;
+/** Fração mínima dos itens da prova casados com caderno; abaixo disso a prova pode misturar edições. */
+export const CADERNO_MIN_COVERAGE = 0.5;
+
+/** Edição dominante entre os itens conferidos por caderno (cada item pode casar com mais de uma edição). */
+export function dominantEdition(itemEditions: string[][]) {
+  const matched = itemEditions.filter((editions) => editions.length);
+  const counts = new Map<string, number>();
+  for (const editions of matched) for (const edition of new Set(editions)) counts.set(edition, (counts.get(edition) ?? 0) + 1);
+  const ranked = [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  const [top, count] = ranked[0] ?? [null, 0];
+  const coverage = itemEditions.length ? matched.length / itemEditions.length : 0;
+  return { matched: matched.length, total: itemEditions.length, coverage, editions: ranked.map(([name]) => name).sort(), top, count,
+    dominant: !!top && count >= CADERNO_MIN_ITEMS && count / matched.length >= CADERNO_MIN_SHARE && coverage >= CADERNO_MIN_COVERAGE };
+}
+
+export function linkProva(prova: Prova, editions: Edition[], itemEditions: string[][] = []): Link {
   const family = editions.filter((edition) => edition.family === prova.family);
   const byName = new Map(family.map((edition) => [edition.edition, edition]));
-  const confirmed = [...new Set(cadernoEditions)].sort();
-  if (confirmed.length === 1) {
-    const edition = byName.get(confirmed[0]!);
-    if (edition) {
-      return { state: 'vinculado', edition, candidates: confirmed, criterion: `caderno conferido por texto aponta só ${edition.edition}` };
+  const booklet = dominantEdition(itemEditions);
+  if (booklet.matched) {
+    const confirmed = booklet.editions;
+    const edition = booklet.top ? byName.get(booklet.top) : undefined;
+    if (booklet.dominant && edition) {
+      const others = booklet.matched - booklet.count;
+      return { state: 'vinculado', edition, candidates: confirmed,
+        criterion: `caderno conferido por texto: ${booklet.count} de ${booklet.matched} itens casados em ${edition.edition} (${booklet.matched} de ${booklet.total} itens da prova)`
+          + (others ? `; ${others} repetidos de outras edições` : '') };
     }
-    return { state: 'ambíguo', edition: null, candidates: confirmed, criterion: `caderno aponta ${confirmed[0]}, fora das edições ${prova.family} obtidas` };
-  }
-  if (confirmed.length > 1) {
-    return { state: 'ambíguo', edition: null, candidates: confirmed, criterion: `cadernos conferidos apontam edições diferentes: ${confirmed.join(', ')}` };
+    return { state: 'ambíguo', edition: null, candidates: confirmed,
+      criterion: booklet.dominant
+        ? `caderno aponta ${booklet.top}, fora das edições ${prova.family} obtidas`
+        : `cadernos sem edição dominante (${booklet.count} de ${booklet.matched} itens casados em ${booklet.top}; ${booklet.matched} de ${booklet.total} itens da prova com caderno; mínimos: ${CADERNO_MIN_ITEMS} itens, ${CADERNO_MIN_SHARE * 100}% na edição e ${CADERNO_MIN_COVERAGE * 100}% da prova)` };
   }
 
   const conventions = [...new Set(family.map((edition) => edition.bankYear).filter(Boolean))];

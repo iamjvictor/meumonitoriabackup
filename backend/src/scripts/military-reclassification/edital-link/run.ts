@@ -19,7 +19,7 @@ const count = <T>(values: T[], key: (value: T) => string, weight: (value: T) => 
 async function main() {
   const { values } = parseArgs({ options: {
     entrada: { type: 'string' }, saida: { type: 'string' }, edicoes: { type: 'string' }, estrutura: { type: 'string' },
-    programa: { type: 'string', multiple: true }, cadernos: { type: 'string' }, 'cadernos-edicao': { type: 'string' },
+    programa: { type: 'string', multiple: true }, cadernos: { type: 'string', multiple: true }, 'cadernos-edicao': { type: 'string', multiple: true },
   } });
   if (!values.entrada || !values.saida || !values.edicoes) {
     throw new Error('Uso: --entrada DIR --saida DIR_NOVO --edicoes edicoes-edital.csv [--estrutura CSV] [--programa CSV...] [--cadernos JSONL --cadernos-edicao CSV]');
@@ -43,23 +43,24 @@ async function main() {
   const structure = values.estrutura ? parseStructure(await read(values.estrutura)) : [];
   const program = (await Promise.all((values.programa ?? []).map(async (path) => parseProgram(basename(path), await read(path))))).flat();
 
-  const caderno = new Map<string, string>();
-  if (values.cadernos && values['cadernos-edicao']) {
+  const caderno = new Map<string, string[]>();
+  const confrontos = values.cadernos ?? [];
+  const confrontoEditions = values['cadernos-edicao'] ?? [];
+  if (confrontos.length !== confrontoEditions.length) throw new Error('Cada --cadernos precisa de um --cadernos-edicao');
+  for (const [index, path] of confrontos.entries()) {
     const docEdition = new Map<string, string>();
-    for (const row of table(await read(values['cadernos-edicao']))) {
-      const docs = row['documento(s) Qconcursos']!.split('+').map((doc) => doc.trim());
-      for (const doc of docs) {
+    for (const row of table(await read(confrontoEditions[index]!))) {
+      for (const doc of row['documento(s) Qconcursos']!.split('+').map((value) => value.trim())) {
         const edition = row['edição pelo cabeçalho']!;
         if (docEdition.has(doc) && docEdition.get(doc) !== edition) throw new Error(`Caderno ${doc} com duas edições`);
         docEdition.set(doc, edition);
       }
     }
-    for (const line of (await read(values.cadernos)).split('\n').filter(Boolean)) {
+    for (const line of (await read(path)).split('\n').filter(Boolean)) {
       const { id, docs } = JSON.parse(line) as { id: string; docs: string[] };
-      const found = [...new Set(docs.map((doc) => docEdition.get(doc)))];
+      const found = docs.map((doc) => docEdition.get(doc));
       if (found.some((edition) => !edition)) throw new Error(`Caderno sem edição conhecida para ${id}`);
-      if (found.length !== 1) throw new Error(`Item ${id} casa com cadernos de edições diferentes`);
-      caderno.set(id, found[0]!);
+      caderno.set(id, [...new Set([...(caderno.get(id) ?? []), ...(found as string[])])].sort());
     }
   }
 
@@ -70,11 +71,12 @@ async function main() {
 
   const vinculo = csv(
     ['escola', 'banca', 'instituicao', 'prova', 'ano', 'n_questoes', 'familia', 'regra_familia', 'modalidade', 'especialidade', 'dia',
-      'estado', 'edicao_edital', 'ano_titulo', 'ano_aplicacao', 'fonte_edital', 'candidatos', 'criterio', 'itens_conferidos_por_caderno'],
-    result.provas.map(({ prova, link, items: total, cadernoItems }) => [
+      'estado', 'edicao_edital', 'ano_titulo', 'ano_aplicacao', 'fonte_edital', 'candidatos', 'criterio', 'itens_conferidos_por_caderno',
+      'parte', 'unidade_conferencia', 'divergencia_titulo_triagem'],
+    result.provas.map(({ prova, link, items: total, cadernoItems, part, unit, divergence }) => [
       prova.school, prova.board, prova.institution, prova.examName, prova.year, total, prova.family, prova.familyRule, prova.modality,
       prova.specialty, prova.day, link.state, link.edition?.edition, link.edition?.titleYear, link.edition?.applicationYear,
-      link.edition?.source, link.candidates.join(' | '), link.criterion, cadernoItems,
+      link.edition?.source, link.candidates.join(' | '), link.criterion, cadernoItems, part, unit, divergence,
     ]),
   );
   const conferencia = csv(
@@ -129,6 +131,12 @@ async function main() {
     table2('Por matéria do banco', summary.byBankSubject),
     table2('Por matéria do edital (ou estado, quando não há)', summary.byEditalSubject),
     table2('Por prova', summary.byProva),
+    '## Divergências entre título e triagem (a triagem prevalece)', '',
+    ...result.provas.filter(({ divergence }) => divergence).map(({ prova, items: n, divergence }) => `- ${prova.examName} (${prova.year}, ${n} questões): ${divergence}`),
+    '',
+    '## Provas conferidas em conjunto (partes do mesmo concurso e ano)', '',
+    ...[...new Set(result.provas.filter(({ unit, prova }) => unit !== prova.examName).map(({ unit }) => unit))].map((unit) => `- ${unit}`),
+    '',
   ].join('\n');
   await Promise.all([
     write('relatorio-vinculo-contagens.md', report),
