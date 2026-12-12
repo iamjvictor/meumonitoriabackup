@@ -76,7 +76,10 @@ export function editalSubjects(prova: Prova, edition: Edition, structure: Struct
 export type CountRow = {
   school: string; family: string; board: string | null; examName: string; year: number; linkState: Link['state'];
   edition: string | null; bankSubject: string | null; editalSubject: string | null; normalizationRule: string;
-  bank: number; expected: number | null; discursive: number | null; state: CountState; source: string;
+  bank: number;
+  /** Questões distintas (só na parte comum somada entre especialidades); o estado usa este número quando existe. */
+  distinct?: number;
+  expected: number | null; discursive: number | null; state: CountState; source: string;
   parts: Array<{ subject: string; count: number; rule: string }>;
 };
 

@@ -44,6 +44,10 @@ test('família, especialidade e dia vêm do título e da escola da triagem', () 
   assert.equal(prova('EEAR - Aeronáutica - Sargento - Especialidade: Controle de Tráfego Aéreo - 2020', 2020, 'EEAR').family, 'CFS');
   assert.equal(prova('EPCAR - EPCAR - Cadetes do Ar - 2018', 2018, 'EPCAR').family, 'CPCAR');
   assert.equal(prova('EPCAR - EPCAR - Oficial Aviador - 2018', 2018, 'EPCAR').family, 'CFOAV');
+  const sergeant = prova('EPCAR - Aeronáutica - Sargento - 2020', 2020, 'EPCAR');
+  assert.equal(sergeant.family, 'CFS', 'prova de sargento sob escola EPCAR: título prevalece');
+  assert.match(sergeant.familyRule, /título cita sargento \(escola EPCAR\)/);
+  assert.equal(prova('AFA - Aeronáutica - EAGS - Sargento - Especialidade: Obras - 2021', 2021, 'AFA').family, 'EAGS');
   assert.equal(prova('MAR - CFN - Sargentos Músicos do Corpo de Fuzileiros Navais - Curso de Formação - 2016', 2016, 'CFN').family, 'CFN-MUSICO');
   assert.equal(prova('SSPM - CN - Aluno do Colégio Naval 2º Dia - 2025', 2025, 'CN').day, 2);
   assert.equal(prova('SSPM - Escola Naval - Aspirante da Escola Naval - Prova 1 - 2024', 2024, 'Escola Naval').day, 1);
@@ -86,11 +90,15 @@ test('vínculo exige uma única edição pelas duas leituras do ano ou caderno c
   const byCaderno = linkProva(eagsProva, eags, [['EAGS 2023'], ['EAGS 2023'], ['EAGS 2023'], []]);
   assert.equal(byCaderno.state, 'vinculado');
   assert.equal(byCaderno.edition?.edition, 'EAGS 2023');
-  assert.equal(linkProva(eagsProva, eags, [['EAGS 2022'], ['EAGS 2023'], ['EAGS 2023']]).state, 'ambíguo', 'sem edição dominante');
+  const mixed = linkProva(eagsProva, eags, [['EAGS 2022'], ['EAGS 2023'], ['EAGS 2023']]);
+  assert.equal(mixed.state, 'ambíguo', 'sem edição dominante');
+  assert.match(mixed.criterion, /^mistura de edições/);
+  assert.match(linkProva(eagsProva, eags, [['EAGS 2023'], ['EAGS 2023']]).criterion, /^poucos itens casados/);
   assert.equal(linkProva(eagsProva, eags, [['EAGS 2023']]).state, 'ambíguo', 'um item só não basta');
   const lowCoverage = linkProva(eagsProva, eags, [...Array.from({ length: 4 }, () => ['EAGS 2023']), ...Array.from({ length: 6 }, () => [])]);
   assert.equal(lowCoverage.state, 'ambíguo', 'menos de 50% da prova casada pode ser prova misturada');
   assert.match(lowCoverage.criterion, /4 de 10 itens da prova/);
+  assert.match(lowCoverage.criterion, /^cobertura baixa: casados concentrados em EAGS 2023/, 'motivo é cobertura, não mistura');
   const reused = linkProva(eagsProva, eags, [...Array.from({ length: 19 }, () => ['EAGS 2023']), ['EAGS 2022']]);
   assert.equal(reused.edition?.edition, 'EAGS 2023', 'questão repetida de outra edição não impede o vínculo');
   assert.match(reused.criterion, /19 de 20.*1 repetidos/);
@@ -273,6 +281,16 @@ test('confronto por item: sequências de 8 palavras, edição pelo cabeçalho e 
   assert.equal(bookletEdition('EXAME DE ADMISSÃO ... CFS 2/2021 *** AERONAVEGANTES'), 'CFS 2/2021');
   assert.equal(bookletEdition('ESTÁGIO DE ADAPTAÇÃO EAGS 2022 CÓDIGO 29'), 'EAGS 2022');
   assert.equal(bookletEdition('texto sem cabeçalho'), null);
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO CFS-B 1/2016 ***'), 'CFS-B 1/2016');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO CFS-B / 2017 ***'), 'CFS-B 2017');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO EAGS B - 1-2/2016 *** ADMINISTRAÇÃO'), 'EAGS-B 1-2/2016');
+  assert.equal(bookletEdition('(EA EAGS-B 1-2/2016) PROVAS DE LÍNGUA PORTUGUESA'), 'EAGS-B 1-2/2016');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO EAGS-ME-B 2016 *** ELETRÔNICA'), 'EAGS-ME-B 2016');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO EAGS-B 2017 GABARITO OFICIAL'), 'EAGS-B 2017');
+  assert.equal(bookletEdition('EXAME DE ADMISSÃO AO CFS *** BCT', 'CFS_1_2022__prova_cod_05.txt'), 'CFS 1/2022', 'sem edição no cabeçalho: pasta da lista oficial');
+  assert.equal(bookletEdition('sem cabeçalho', 'CFS_B_2017__gab_cod_13.txt'), 'CFS-B 2017');
+  assert.equal(bookletEdition('sem cabeçalho', 'EAGS_2018__gab_cod_1.txt'), 'EAGS 2018');
+  assert.throws(() => bookletEdition('AO CFS 2/2018 ***', 'CFS_1_2018__x.txt'), /cabeçalho CFS 2\/2018 ≠ pasta CFS 1\/2018/);
   const text = 'Uma frase sintética com muitas palavras para formar várias sequências distintas de oito termos cada uma no caderno de teste';
   const booklet = { name: 'cad', edition: 'CFS 2/2021', shingles: shingles(`cabeçalho ${text} rodapé`) };
   assert.deepEqual(matchItem(text, [booklet]), { status: 'casado', booklets: ['cad'] });
@@ -314,5 +332,34 @@ test('EAGS: Português comum é conferido somando as especialidades da mesma edi
   assert.deepEqual(result.counts.map((r) => [r.editalSubject, r.bank, r.state]).sort(), [
     ['Específica da especialidade', 59, 'faltam 1'], ['Específica da especialidade', 60, 'bate'], ['Língua Portuguesa', 40, 'bate'],
   ]);
+  assert.equal(result.counts.reduce((sum, r) => sum + r.bank, 0), items.length);
+});
+
+test('parte comum do EAGS: questão repetida entre especialidades conta uma vez', async () => {
+  const { distinctQuestions, words } = await import('./caderno-match.js');
+  assert.deepEqual(words('Eﬁciência, ﬂuxo: AÇÃO!'), ['eficiencia', 'fluxo', 'acao'], 'ligaduras de PDF e pontuação');
+  const passage = 'Texto base sintético sobre concordância verbal usado apenas para testar a deduplicação da parte comum entre especialidades';
+  const statement = (n: number, tweak = '') => `${passage}${tweak} Questão ${n}.`;
+  const alternatives = (n: number) => ['A', 'B', 'C', 'D'].map((letter) => `alternativa ${letter} da questão ${n}`);
+  const q = (n: number, tweak = '') => ({ statement: statement(n, tweak), alternatives: alternatives(n) });
+  assert.equal(distinctQuestions([q(1), q(1, ' (adaptada)'), q(2), { statement: null }, { statement: 'Curta' }, { statement: 'Curta' }]), 4,
+    'variação leve conta uma vez; mesmo texto-base com alternativas diferentes são duas; curta só por texto igual; ausente conta');
+  const names = ['EEAR - EAGS - Especialidade: Administração - 2022', 'EEAR - EAGS - Especialidade: Obras - 2022'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2022;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const make = (name: string, prefix: string, subject: string, n: number, text: (i: number) => { statement: string; alternatives: string[] }): BankItem[] =>
+    Array.from({ length: n }, (_, i) => ({ id: `${prefix}${String(i).padStart(2, '0')}`, exam_name: name, exam_year: 2022, board: 'DIRENS',
+      institution: 'EEAR', subject, statement_text: text(i).statement, alternatives: text(i).alternatives }));
+  // 30 + 20 cadastradas, das quais 12 da segunda repetem a primeira com texto levemente diferente → 38 distintas.
+  const items = [...make(names[0]!, 'a', 'Língua Portuguesa', 30, (i) => q(i)),
+    ...make(names[1]!, 'b', 'Língua Portuguesa', 20, (i) => (i < 12 ? q(i, ' Assinale.') : q(100 + i)))];
+  const eags = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022,
+    structureSchool: 'EEAR', structureEdition: 'EAGS 2023' });
+  const rows: StructureRow[] = [{ escola: 'EEAR', edicao: 'EAGS 2023 (caderno)', modalidade_especialidade: 'Estágio (EAGS)',
+    dia_fase: 'Prova escrita', materia: 'Língua Portuguesa', n_objetivas: 40, n_discursivas: 0 }];
+  const result = build(items, parseTriage(triage), [eags], rows, [], new Map(items.map((item) => [item.id, ['EAGS 2023']])));
+  const common = result.counts.find((row) => row.examName.startsWith('parte comum'))!;
+  assert.deepEqual([common.bank, common.distinct, common.state], [50, 38, 'faltam 2'], 'estado pelas distintas; n_banco segue reconciliando');
+  assert.match(common.normalizationRule, /38 questões distintas \(12 repetidas/);
   assert.equal(result.counts.reduce((sum, r) => sum + r.bank, 0), items.length);
 });

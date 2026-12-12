@@ -19,7 +19,7 @@ async function main() {
   const booklets: Booklet[] = [];
   for (const file of (await readdir(dir)).filter((name) => name.endsWith('.txt')).sort()) {
     const text = await readFile(join(dir, file), 'utf8');
-    const edition = bookletEdition(text);
+    const edition = bookletEdition(text, file);
     if (!edition) throw new Error(`Caderno sem edição no cabeçalho: ${file}`);
     booklets.push({ name: basename(file, '.txt'), edition, shingles: shingles(text) });
   }

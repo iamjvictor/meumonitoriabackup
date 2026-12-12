@@ -74,15 +74,18 @@ export function parseProva(input: {
   const { examName, school } = input;
   const folded = fold(examName);
   const base = { ...input, day: dayOf(examName), specialty: specialtyOf(examName) };
-  switch (school) {
-    case 'EEAR': {
-      const key = specialtyKey(base.specialty);
-      if (/\bEAGS\b/.test(folded)) return { ...base, family: 'EAGS', modality: 'EAGS', familyRule: 'título cita EAGS' };
-      if (key && EAGS_SPECIALTIES.includes(key)) {
-        return { ...base, family: 'EAGS', modality: 'EAGS', familyRule: 'especialidade só existe no EAGS' };
-      }
-      return { ...base, family: 'CFS', modality: 'CFS', familyRule: 'sargento sem EAGS no título nem especialidade do EAGS' };
+  const sergeant = (prefix: string): Prova => {
+    const key = specialtyKey(base.specialty);
+    if (/\bEAGS\b/.test(folded)) return { ...base, family: 'EAGS', modality: 'EAGS', familyRule: `${prefix}título cita EAGS` };
+    if (key && EAGS_SPECIALTIES.includes(key)) {
+      return { ...base, family: 'EAGS', modality: 'EAGS', familyRule: `${prefix}especialidade só existe no EAGS` };
     }
+    return { ...base, family: 'CFS', modality: 'CFS', familyRule: `${prefix}sargento sem EAGS no título nem especialidade do EAGS` };
+  };
+  // Prova de sargento da Aeronáutica cadastrada sob EPCAR/AFA: o título prevalece sobre a escola na família.
+  if ((school === 'EPCAR' || school === 'AFA') && /\bSARGENTO/.test(folded)) return sergeant(`título cita sargento (escola ${school}); `);
+  switch (school) {
+    case 'EEAR': return sergeant('');
     case 'EPCAR':
       return /CADETES/.test(folded)
         ? { ...base, family: 'CPCAR', modality: 'Cadetes do Ar', specialty: null, familyRule: 'título cita Cadetes do Ar' }
@@ -124,8 +127,12 @@ export function dominantEdition(itemEditions: string[][]) {
   const ranked = [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
   const [top, count] = ranked[0] ?? [null, 0];
   const coverage = itemEditions.length ? matched.length / itemEditions.length : 0;
+  const concentrated = !!top && count / matched.length >= CADERNO_MIN_SHARE;
+  const reason = !concentrated ? 'mistura de edições' as const
+    : count < CADERNO_MIN_ITEMS ? 'poucos itens casados' as const
+      : coverage < CADERNO_MIN_COVERAGE ? 'cobertura baixa' as const : null;
   return { matched: matched.length, total: itemEditions.length, coverage, editions: ranked.map(([name]) => name).sort(), top, count,
-    dominant: !!top && count >= CADERNO_MIN_ITEMS && count / matched.length >= CADERNO_MIN_SHARE && coverage >= CADERNO_MIN_COVERAGE };
+    reason, dominant: reason === null };
 }
 
 export function linkProva(prova: Prova, editions: Edition[], itemEditions: string[][] = []): Link {
@@ -141,10 +148,11 @@ export function linkProva(prova: Prova, editions: Edition[], itemEditions: strin
         criterion: `caderno conferido por texto: ${booklet.count} de ${booklet.matched} itens casados em ${edition.edition} (${booklet.matched} de ${booklet.total} itens da prova)`
           + (others ? `; ${others} repetidos de outras edições` : '') };
     }
+    const detail = `${booklet.count} de ${booklet.matched} itens casados em ${booklet.top}; ${booklet.matched} de ${booklet.total} itens da prova com caderno; mínimos: ${CADERNO_MIN_ITEMS} itens, ${CADERNO_MIN_SHARE * 100}% na edição e ${CADERNO_MIN_COVERAGE * 100}% da prova`;
     return { state: 'ambíguo', edition: null, candidates: confirmed,
-      criterion: booklet.dominant
-        ? `caderno aponta ${booklet.top}, fora das edições ${prova.family} obtidas`
-        : `cadernos sem edição dominante (${booklet.count} de ${booklet.matched} itens casados em ${booklet.top}; ${booklet.matched} de ${booklet.total} itens da prova com caderno; mínimos: ${CADERNO_MIN_ITEMS} itens, ${CADERNO_MIN_SHARE * 100}% na edição e ${CADERNO_MIN_COVERAGE * 100}% da prova)` };
+      criterion: booklet.dominant ? `caderno aponta ${booklet.top}, fora das edições ${prova.family} obtidas`
+        : booklet.reason === 'cobertura baixa' ? `cobertura baixa: casados concentrados em ${booklet.top}, mas a maior parte da prova não tem caderno (${detail})`
+          : `${booklet.reason} (${detail})` };
   }
 
   const conventions = [...new Set(family.map((edition) => edition.bankYear).filter(Boolean))];

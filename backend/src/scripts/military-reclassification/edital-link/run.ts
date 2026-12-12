@@ -36,7 +36,9 @@ async function main() {
   const items = (await read(join(entrada, 'itens.jsonl'))).split('\n').filter(Boolean).map((line) => {
     const row = JSON.parse(line) as BankItem;
     if (!row.id || !row.exam_name || !Number.isInteger(row.exam_year) || !row.subject) throw new Error(`Item incompleto: ${row.id}`);
-    return { id: row.id, exam_name: row.exam_name, exam_year: row.exam_year, board: row.board, institution: row.institution, subject: row.subject };
+    return { id: row.id, exam_name: row.exam_name, exam_year: row.exam_year, board: row.board, institution: row.institution, subject: row.subject,
+      statement_text: row.statement_text ?? null,
+      alternatives: ((row as { alternatives?: Array<{ text?: string | null }> }).alternatives ?? []).map((alt) => alt.text ?? null) };
   });
   const schools = parseTriage(await read(join(entrada, 'triagem.csv')));
   const editions = parseEditions(await read(values.edicoes));
@@ -81,9 +83,9 @@ async function main() {
   );
   const conferencia = csv(
     ['escola', 'banca', 'prova', 'ano', 'estado_vinculo', 'edicao_edital', 'materia_banco', 'materia_edital', 'regra_normalizacao',
-      'n_banco', 'n_previsto_objetivas', 'n_previsto_discursivas', 'estado', 'fonte_materias'],
+      'n_banco', 'n_banco_distintas', 'n_previsto_objetivas', 'n_previsto_discursivas', 'estado', 'fonte_materias'],
     result.counts.map((row) => [row.school, row.board, row.examName, row.year, row.linkState, row.edition, row.bankSubject,
-      row.editalSubject, row.normalizationRule, row.bank, row.expected, row.discursive, row.state, row.source]),
+      row.editalSubject, row.normalizationRule, row.bank, row.distinct, row.expected, row.discursive, row.state, row.source]),
   );
   const normalizacao = csv(
     ['escola', 'familia', 'edicao_edital', 'materia_banco', 'chave_canonica', 'materia_edital', 'regra', 'n_questoes'],

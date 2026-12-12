@@ -3,8 +3,14 @@ import { conferProva, quantityState, type CountRow, type ProgramRow, type Struct
 import { editalSubjectKeys } from './subjects.js';
 import { linkProva, parseProva, specialtyKey, type Edition, type Link, type Prova } from './link.js';
 import { canonicalBankSubject } from './subjects.js';
+import { distinctQuestions } from './caderno-match.js';
 
-export type BankItem = { id: string; exam_name: string; exam_year: number; board: string | null; institution: string | null; subject: string };
+export type BankItem = {
+  id: string; exam_name: string; exam_year: number; board: string | null; institution: string | null; subject: string;
+  /** Enunciado e alternativas, só em memória: usados para deduplicar a parte comum repetida entre especialidades. */
+  statement_text?: string | null;
+  alternatives?: Array<string | null>;
+};
 
 export function table(input: string) {
   const [header, ...rows] = readSemicolon(input);
@@ -133,7 +139,7 @@ export function build(
   }
   const provas: BuildResult['provas'] = [];
   const counts: CountRow[] = [];
-  const commonParts = new Map<string, { template: CountRow; bank: number; units: string[]; parts: CountRow['parts'] }>();
+  const commonParts = new Map<string, { template: CountRow; bank: number; units: string[]; parts: CountRow['parts']; items: BankItem[] }>();
   for (const [unit, entries] of [...units].sort(([a], [b]) => a.localeCompare(b))) {
     const hasDays = entries.some(({ prova }) => prova.day !== null);
     const label = entries.length > 1 ? entries.map(({ prova }) => prova.examName).join(' + ') : entries[0]!.prova.examName;
@@ -151,19 +157,25 @@ export function build(
       for (const row of rows) {
         if (row.editalSubject && !editalSubjectKeys(row.editalSubject).includes('*')) {
           const key = JSON.stringify([row.edition, row.editalSubject]);
-          const shared = commonParts.get(key) ?? { template: row, bank: 0, units: [] as string[], parts: [] as CountRow['parts'] };
+          const shared = commonParts.get(key) ?? { template: row, bank: 0, units: [] as string[], parts: [] as CountRow['parts'], items: [] as BankItem[] };
+          const subjects = new Set(row.parts.map((part) => part.subject));
           shared.bank += row.bank; shared.units.push(label); shared.parts.push(...row.parts);
+          shared.items.push(...entries.flatMap(({ group }) => group.filter((item) => subjects.has(item.subject))));
           commonParts.set(key, shared);
         } else counts.push(row);
       }
     } else counts.push(...rows);
   }
   for (const [, shared] of [...commonParts].sort(([a], [b]) => a.localeCompare(b))) {
-    const { template, bank, units: names, parts } = shared;
-    const state = template.expected === null ? template.state : quantityState(bank, template.expected);
-    counts.push({ ...template, examName: `parte comum a ${names.length} especialidade(s): ${names.join(' + ')}`, bank,
+    const { template, bank, units: names, parts, items: commonItems } = shared;
+    // A mesma questão comum costuma estar cadastrada em várias especialidades: confere-se o número de questões distintas.
+    const distinct = distinctQuestions([...commonItems].sort((a, b) => a.id.localeCompare(b.id))
+      .map((item) => ({ statement: item.statement_text, alternatives: item.alternatives })));
+    const state = template.expected === null ? template.state : quantityState(distinct, template.expected);
+    counts.push({ ...template, examName: `parte comum a ${names.length} especialidade(s): ${names.join(' + ')}`, bank, distinct,
       bankSubject: [...new Set(parts.map((part) => part.subject))].join(' + ') || null,
-      normalizationRule: `parte comum da edição somada entre especialidades | ${template.normalizationRule}`, state, parts });
+      normalizationRule: `parte comum da edição somada entre especialidades; estado pelas ${distinct} questões distintas (${bank - distinct} repetidas entre especialidades) | ${template.normalizationRule}`,
+      state, parts });
   }
   const total = counts.reduce((sum, row) => sum + row.bank, 0);
   if (total !== items.length) throw new Error(`Conferência não reconcilia: ${total} ≠ ${items.length}`);

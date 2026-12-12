@@ -47,3 +47,6 @@ node --import tsx src/scripts/military-reclassification/edital-link/run.ts \
 - `edicoes-edital.csv` é o catálogo curado das edições, com ano do título, ano de aplicação e a evidência de cada ano.
 - A conferência compara as questões objetivas previstas na estrutura do edital com o banco: `bate`, `faltam N`, `sobram N`, `matéria fora do edital`, `sem edital`, `estrutura pendente` e, na EEAR (CFS/EAGS), `edital não define quantidade`.
 - A normalização de matérias (`subjects.ts`) é determinística e testada; a soma das três saídas reconcilia com o total do banco ou o script falha.
+- `run-caderno-match.ts` confronta cada enunciado com os cadernos oficiais (sequências de 8 palavras NFKD, ≥60%, mínimo 3) e lê a edição do cabeçalho do caderno ou, sem ela, da pasta da lista oficial no nome do arquivo. Vínculo por caderno exige ≥3 itens, ≥90% numa edição e ≥50% da prova casada; o critério do `ambíguo` diz o motivo (`mistura de edições`, `cobertura baixa`, `poucos itens casados`).
+- Prova de sargento cadastrada sob EPCAR/AFA segue a regra de família da EEAR (o título prevalece sobre a escola).
+- Na parte comum do EAGS, somada entre especialidades, o estado usa `n_banco_distintas`: a mesma questão cadastrada em várias especialidades conta uma vez (enunciado parecido **e** alternativas coincidentes, para não fundir questões diferentes do mesmo texto-base).
