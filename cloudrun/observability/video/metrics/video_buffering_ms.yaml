@@ -1,0 +1,16 @@
+description: Tempo de buffering relatado pelo player por heartbeat (qualidade de experiência).
+filter: resource.type="cloud_run_revision" AND jsonPayload.event="video.watch_heartbeat" AND jsonPayload.bufferingMs>=0
+valueExtractor: EXTRACT(jsonPayload.bufferingMs)
+labelExtractors:
+  delivery: EXTRACT(jsonPayload.delivery)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: ms
+  labels:
+    - key: delivery
+bucketOptions:
+  exponentialBuckets:
+    numFiniteBuckets: 16
+    growthFactor: 2
+    scale: 50

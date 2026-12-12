@@ -1,0 +1,135 @@
+{
+  "displayName": "MeuMonitorIA — Videoaulas (consumo e custo)",
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "width": 48, "height": 6, "xPos": 0, "yPos": 0,
+        "widget": {
+          "title": "Como ler",
+          "text": {
+            "format": "MARKDOWN",
+            "content": "**Entrega**: `r2` = segmentos direto do Cloudflare R2 (egress grátis); `gcs-proxy` = passam pela API (egress pago do GCP). Meta: *Bytes via proxy* perto de zero. Custo do R2: `node --import tsx src/scripts/video-r2/r2-usage-report.ts`. Uso por aluno: consulta em `cloudrun/observability/video/README.md`."
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 0, "yPos": 6,
+        "widget": {
+          "title": "Horas assistidas por hora (por entrega)",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "STACKED_BAR",
+              "timeSeriesQuery": { "prometheusQuery": "sum by (delivery) (increase(logging_googleapis_com:user_video_watch_seconds_sum{monitored_resource=\"cloud_run_revision\"}[1h])) / 3600" }
+            }],
+            "yAxis": { "label": "horas", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 24, "yPos": 6,
+        "widget": {
+          "title": "Qualidade escolhida pelo player (horas, 720p x 360p)",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "STACKED_AREA",
+              "timeSeriesQuery": { "prometheusQuery": "sum by (level) (increase(logging_googleapis_com:user_video_watch_seconds_sum{monitored_resource=\"cloud_run_revision\"}[1h])) / 3600" }
+            }],
+            "yAxis": { "label": "horas", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 16, "height": 16, "xPos": 0, "yPos": 22,
+        "widget": {
+          "title": "GB servidos pela API (proxy) — egress pago",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "LINE",
+              "timeSeriesQuery": { "prometheusQuery": "sum(increase(logging_googleapis_com:user_video_proxy_bytes_sum{monitored_resource=\"cloud_run_revision\"}[1h])) / 1e9" }
+            }],
+            "yAxis": { "label": "GB/h", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 16, "height": 16, "xPos": 16, "yPos": 22,
+        "widget": {
+          "title": "Playlists servidas (por entrega)",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "STACKED_BAR",
+              "timeSeriesQuery": { "prometheusQuery": "sum by (delivery) (increase(logging_googleapis_com:user_video_playback_manifests{monitored_resource=\"cloud_run_revision\"}[1h]))" }
+            }],
+            "yAxis": { "label": "playlists/h", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 16, "height": 16, "xPos": 32, "yPos": 22,
+        "widget": {
+          "title": "Buffering p95 por heartbeat (ms)",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "LINE",
+              "timeSeriesQuery": { "prometheusQuery": "histogram_quantile(0.95, sum by (le, delivery) (rate(logging_googleapis_com:user_video_buffering_ms_bucket{monitored_resource=\"cloud_run_revision\"}[1h])))" }
+            }],
+            "yAxis": { "label": "ms", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 0, "yPos": 38,
+        "widget": {
+          "title": "Minutos de vídeo codificados por dia",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "STACKED_BAR",
+              "timeSeriesQuery": { "prometheusQuery": "sum(increase(logging_googleapis_com:user_video_encoded_seconds_sum{monitored_resource=\"cloud_run_job\"}[1d])) / 60" }
+            }],
+            "yAxis": { "label": "min", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 24, "yPos": 38,
+        "widget": {
+          "title": "Tempo de codificação p50/p95 (min)",
+          "xyChart": {
+            "dataSets": [
+              { "plotType": "LINE", "legendTemplate": "p50", "timeSeriesQuery": { "prometheusQuery": "histogram_quantile(0.5, sum by (le) (rate(logging_googleapis_com:user_video_encode_ms_bucket{monitored_resource=\"cloud_run_job\"}[1d]))) / 60000" } },
+              { "plotType": "LINE", "legendTemplate": "p95", "timeSeriesQuery": { "prometheusQuery": "histogram_quantile(0.95, sum by (le) (rate(logging_googleapis_com:user_video_encode_ms_bucket{monitored_resource=\"cloud_run_job\"}[1d]))) / 60000" } }
+            ],
+            "yAxis": { "label": "min", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 0, "yPos": 54,
+        "widget": {
+          "title": "Saída de rede da API meumonitor-api (GB/h) — inclui proxy de vídeo",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "LINE",
+              "timeSeriesQuery": { "prometheusQuery": "sum(increase(run_googleapis_com:container_network_sent_bytes_count{monitored_resource=\"cloud_run_revision\",service_name=\"meumonitor-api\"}[1h])) / 1e9" }
+            }],
+            "yAxis": { "label": "GB/h", "scale": "LINEAR" }
+          }
+        }
+      },
+      {
+        "width": 24, "height": 16, "xPos": 24, "yPos": 54,
+        "widget": {
+          "title": "Leitura do bucket de vídeos no GCS (GB/h)",
+          "xyChart": {
+            "dataSets": [{
+              "plotType": "LINE",
+              "timeSeriesQuery": { "prometheusQuery": "sum(increase(storage_googleapis_com:network_sent_bytes_count{monitored_resource=\"gcs_bucket\",bucket_name=\"meumonitoria-prod-videoaulas\"}[1h])) / 1e9" }
+            }],
+            "yAxis": { "label": "GB/h", "scale": "LINEAR" }
+          }
+        }
+      }
+    ]
+  }
+}
