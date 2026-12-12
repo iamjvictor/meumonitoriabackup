@@ -110,9 +110,10 @@ test('EAGS com pontuação também exige especialidade', async () => {
     url: 'https://example.org/edital.pdf', locator: 'Anexo E', primarySourceVerified: true,
     exactEditionAndModality: true, completeScopeVerified: true, amendmentsChecked: true,
   };
-  for (const modality of ['E.A.G.S.', 'e-a-g-s', 'EAGS']) {
+  for (const modality of ['E.A.G.S.', 'e-a-g-s', 'EAGS', 'EAGS/CFS', 'Pré-EAGS']) {
     const program = programSchema.parse({ ...base, scope: { ...base.scope, modality } });
     assert.equal(isVerifiedProgram(program), false, modality);
     assert.equal(isVerifiedProgram({ ...program, scope: { ...program.scope, specialty: 'Controle de Tráfego Aéreo' } }), true, modality);
   }
+  assert.equal(isVerifiedProgram(programSchema.parse({ ...base, scope: { ...base.scope, modality: 'CFS' } })), true);
 });
