@@ -27,8 +27,12 @@ export function contentTypeFor(key: string) {
 export async function syncHlsToR2(input: { source: HlsSource; delivery: VideoDelivery; prefix: string; apply: boolean; log?: (line: object) => void }) {
   const log = input.log ?? ((line) => console.log(JSON.stringify(line)));
   if (!input.prefix.startsWith('video-courses/')) throw new Error('SYNC_PREFIX_INVALID');
-  const objects = (await input.source.list(input.prefix)).filter((object) => HLS_KEY.test(object.key));
-  const summary = { scanned: objects.length, alreadyInR2: 0, copied: 0, wouldCopy: 0, bytes: 0, apply: input.apply };
+  const listed = await input.source.list(input.prefix);
+  const objects = listed.filter((object) => HLS_KEY.test(object.key));
+  // Fora do padrão HLS (ex.: original enviado, .m4s legado): não copia, mas conta e lista o que é de /hls/ para revisão.
+  const skipped = listed.filter((object) => !HLS_KEY.test(object.key));
+  const skippedHls = skipped.filter((object) => object.key.includes('/hls/')).map((object) => object.key).sort();
+  const summary = { scanned: objects.length, skipped: skipped.length, skippedHls: skippedHls.length, alreadyInR2: 0, copied: 0, wouldCopy: 0, bytes: 0, apply: input.apply };
   const dir = await mkdtemp(join(tmpdir(), 'hls-r2-sync-'));
   try {
     for (const object of objects) {
@@ -44,7 +48,7 @@ export async function syncHlsToR2(input: { source: HlsSource; delivery: VideoDel
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  log({ event: 'video.r2_sync', ...summary });
+  log({ event: 'video.r2_sync', ...summary, skippedHlsKeys: skippedHls.slice(0, 50) });
   return summary;
 }
 

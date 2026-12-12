@@ -32,6 +32,8 @@ test('dry-run não escreve nada e conta só arquivos HLS válidos', async () => 
   const { r2, source, delivery } = fakes([]);
   const summary = await syncHlsToR2({ source, delivery, prefix: 'video-courses/', apply: false, log: () => undefined });
   assert.equal(summary.scanned, 5, 'ignora o original e chaves com ..');
+  assert.equal(summary.skipped, 2);
+  assert.equal(summary.skippedHls, 1, 'chave de /hls/ fora do padrão é contada para revisão');
   assert.equal(summary.wouldCopy, 5);
   assert.equal(r2.size, 0);
 });

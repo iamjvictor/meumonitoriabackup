@@ -55,3 +55,24 @@ test('countingStream repassa os bytes e informa o total ao terminar', async () =
   assert.equal(Buffer.concat(chunks).toString(), 'abcde');
   assert.equal(total, 5);
 });
+
+test('countingStream informa bytes parciais quando o cliente aborta, uma única vez', async () => {
+  const { Readable } = await import('node:stream');
+  const { countingStream } = await import('../services/hls-playback.js');
+  const calls: Array<[number, boolean]> = [];
+  const stream = countingStream(Readable.from([Buffer.from('abc'), Buffer.from('defgh')]), (bytes, aborted) => calls.push([bytes, aborted]));
+  await new Promise<void>((resolve) => stream.once('data', () => { stream.destroy(); resolve(); }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]![1], true);
+  assert.ok(calls[0]![0] >= 3 && calls[0]![0] < 8);
+});
+
+test('flag r2 sem credenciais avisa e cai no proxy', async () => {
+  const { playbackDeliveryFromEnv } = await import('../services/hls-playback.js');
+  const warnings: string[] = [];
+  assert.equal(playbackDeliveryFromEnv({ VIDEO_PLAYBACK_DELIVERY: 'r2' }, (line) => warnings.push(line)), null);
+  assert.match(warnings[0]!, /video\.delivery_fallback/);
+  assert.equal(playbackDeliveryFromEnv({}, (line) => warnings.push(line)), null);
+  assert.equal(warnings.length, 1);
+});

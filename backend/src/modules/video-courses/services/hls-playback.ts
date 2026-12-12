@@ -6,8 +6,11 @@ import { createR2VideoDeliveryFromEnv, type VideoDelivery } from '../storage/r2-
  * Entrega dos segmentos: VIDEO_PLAYBACK_DELIVERY=r2 manda os segmentos direto do R2 por URL assinada;
  * qualquer outro valor (padrão) mantém o proxy da API sobre o GCS. Trocar o valor é o rollback.
  */
-export function playbackDeliveryFromEnv(env: Record<string, string | undefined> = process.env): VideoDelivery | null {
-  return env.VIDEO_PLAYBACK_DELIVERY?.trim().toLowerCase() === 'r2' ? createR2VideoDeliveryFromEnv(env) : null;
+export function playbackDeliveryFromEnv(env: Record<string, string | undefined> = process.env, warn: (line: string) => void = console.warn): VideoDelivery | null {
+  if (env.VIDEO_PLAYBACK_DELIVERY?.trim().toLowerCase() !== 'r2') return null;
+  const delivery = createR2VideoDeliveryFromEnv(env);
+  if (!delivery) warn(JSON.stringify({ level: 'warn', event: 'video.delivery_fallback', reason: 'VIDEO_PLAYBACK_DELIVERY=r2 sem R2_*; usando proxy da API' }));
+  return delivery;
 }
 
 export function playbackAssetPath(value: string) {
@@ -55,12 +58,16 @@ export function countHlsSegments(manifest: string) {
   return manifest.split(/\r?\n/).filter((line) => line && !line.startsWith('#') && !line.trim().toLowerCase().endsWith('.m3u8')).length;
 }
 
-export function countingStream(source: Readable, onDone: (bytes: number) => void): Readable {
+/** Conta os bytes entregues e informa uma única vez: no fim normal ou quando o cliente aborta (bytes parciais). */
+export function countingStream(source: Readable, onDone: (bytes: number, aborted: boolean) => void): Readable {
   let bytes = 0;
+  let reported = false;
+  const report = (aborted: boolean) => { if (!reported) { reported = true; onDone(bytes, aborted); } };
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) { bytes += chunk.length; callback(null, chunk); },
-    flush(callback) { onDone(bytes); callback(); },
+    flush(callback) { report(false); callback(); },
   });
+  counter.once('close', () => report(true));
   pipeline(source, counter, () => undefined);
   return counter;
 }

@@ -539,7 +539,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
         segments: countHlsSegments(text), delivery: videoDelivery?.provider ?? 'gcs-proxy' });
       return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(text);
     }
-    const counted = countingStream(objectStream!, (bytes) => telemetry('video.proxy_segment', { audience: 'teacher', videoId: video.id, bytes }));
+    const counted = countingStream(objectStream!, (bytes, aborted) => telemetry('video.proxy_segment', { audience: 'teacher', videoId: video.id, bytes, aborted }));
     const contentType = assetPath.endsWith('.m4s') ? 'video/iso.segment' : assetPath.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream';
     return reply.header('Content-Type', contentType).header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(counted);
   });
