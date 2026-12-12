@@ -74,12 +74,17 @@ async function main() {
   const vinculo = csv(
     ['escola', 'banca', 'instituicao', 'prova', 'ano', 'n_questoes', 'familia', 'regra_familia', 'modalidade', 'especialidade', 'dia',
       'estado', 'edicao_edital', 'ano_titulo', 'ano_aplicacao', 'fonte_edital', 'candidatos', 'criterio', 'itens_conferidos_por_caderno',
-      'parte', 'unidade_conferencia', 'divergencia_titulo_triagem'],
-    result.provas.map(({ prova, link, items: total, cadernoItems, part, unit, divergence }) => [
+      'parte', 'unidade_conferencia', 'divergencia_titulo_triagem', 'origem_vinculo'],
+    result.provas.map(({ prova, link, origin, items: total, cadernoItems, part, unit, divergence }) => [
       prova.school, prova.board, prova.institution, prova.examName, prova.year, total, prova.family, prova.familyRule, prova.modality,
       prova.specialty, prova.day, link.state, link.edition?.edition, link.edition?.titleYear, link.edition?.applicationYear,
-      link.edition?.source, link.candidates.join(' | '), link.criterion, cadernoItems, part, unit, divergence,
+      link.edition?.source, link.candidates.join(' | '), link.criterion, cadernoItems, part, unit, divergence, origin,
     ]),
+  );
+  const porQuestao = csv(
+    ['id', 'escola', 'prova', 'ano', 'banca', 'familia', 'especialidade', 'estado', 'edicao_edital', 'origem_vinculo', 'edicoes_do_caderno', 'criterio'],
+    result.questions.map(({ id, prova, link, origin, cadernoEditions }) => [id, prova.school, prova.examName, prova.year, prova.board,
+      prova.family, prova.specialty, link.state, link.edition?.edition, origin, cadernoEditions.join(' | '), link.criterion]),
   );
   const conferencia = csv(
     ['escola', 'banca', 'prova', 'ano', 'estado_vinculo', 'edicao_edital', 'materia_banco', 'materia_edital', 'regra_normalizacao',
@@ -96,13 +101,16 @@ async function main() {
   const summary = {
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))),
     items: items.length,
-    provas: result.provas.length,
+    provas: new Set(result.provas.map(({ prova }) => JSON.stringify([prova.examName, prova.year, prova.board, prova.institution]))).size,
+    linhasProvaEdicao: result.provas.length,
     reconciliation: {
       itemsInLinks: result.provas.reduce((sum, row) => sum + row.items, 0),
+      itemsInQuestionLinks: result.questions.length,
       itemsInCounts: result.counts.reduce((sum, row) => sum + row.bank, 0),
       itemsInNormalization: normalization.reduce((sum, row) => sum + row.count, 0),
     },
-    linkStates: { provas: count(result.provas, ({ link }) => link.state), questoes: count(result.provas, ({ link }) => link.state, ({ items: n }) => n) },
+    linkStates: { linhas: count(result.provas, ({ link }) => link.state), questoes: count(result.provas, ({ link }) => link.state, ({ items: n }) => n) },
+    linkOrigins: count(result.provas, ({ origin, link }) => `${origin} / ${link.state}`, ({ items: n }) => n),
     countStates: { linhas: count(result.counts, (row) => stateOf(row.state)), questoes: count(result.counts, (row) => stateOf(row.state), (row) => row.bank) },
     bySchool: count(result.provas, ({ prova }) => prova.school, ({ items: n }) => n),
     bySchoolAndLink: count(result.provas, ({ prova, link }) => `${prova.school} / ${link.state}`, ({ items: n }) => n),
@@ -123,9 +131,16 @@ async function main() {
   ].join('\n');
   const report = [
     '# Vínculo prova→edital e conferência de contagens', '',
-    `Gerado de forma determinística por \`edital-link/run.ts\`. Banco: ${items.length} questões em ${result.provas.length} provas.`,
+    `Gerado de forma determinística por \`edital-link/run.ts\`. Banco: ${items.length} questões em ${summary.provas} provas (${result.provas.length} linhas prova×edição).`, '',
+    '## Formato (mudança na v5)', '',
+    '- `vinculo-prova-edital.csv` tem uma linha por prova×edição. `origem_vinculo` = `prova inteira` (vínculo da prova toda, pelo ano ou por caderno dominante) ou `por item` (prova sem edição dominante nos cadernos, dividida pelo caderno de cada questão).',
+    '- Nas partes `por item`: `vinculado` = questões casadas só com cadernos de uma edição do catálogo; `ambíguo por item` = casadas com mais de uma edição (ou com edição fora do catálogo da família); `pendente: sem caderno` = sem caderno oficial casado.',
+    '- `vinculo-questao-edital.csv` traz o mesmo vínculo por questão (id → edição), entrada da reclassificação de tópicos. Só IDs e metadados; nenhum enunciado.',
+    '- Partes vinculadas da mesma edição (e especialidade, no EAGS/CFGS) são conferidas juntas, inclusive partes `por item` de provas diferentes do banco.',
+    '',
     `Reconciliação: vínculo ${summary.reconciliation.itemsInLinks}, conferência ${summary.reconciliation.itemsInCounts}, normalização ${summary.reconciliation.itemsInNormalization}.`, '',
     table2('Questões por estado do vínculo', summary.linkStates.questoes),
+    table2('Questões por origem e estado do vínculo', summary.linkOrigins),
     table2('Questões por estado da conferência', summary.countStates.questoes),
     table2('Por escola e estado do vínculo', summary.bySchoolAndLink),
     table2('Por banca', summary.byBoard),
@@ -143,12 +158,13 @@ async function main() {
   await Promise.all([
     write('relatorio-vinculo-contagens.md', report),
     write('vinculo-prova-edital.csv', vinculo),
+    write('vinculo-questao-edital.csv', porQuestao),
     write('conferencia-contagens.csv', conferencia),
     write('normalizacao-materias.csv', normalizacao),
     write('resumo-vinculo-contagens.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
   console.log(JSON.stringify({ items: summary.items, provas: summary.provas, reconciliation: summary.reconciliation,
-    linkStates: summary.linkStates, countStates: summary.countStates }, null, 2));
+    linkStates: summary.linkStates, linkOrigins: summary.linkOrigins, countStates: summary.countStates }, null, 2));
 }
 
 main().catch((error: unknown) => {

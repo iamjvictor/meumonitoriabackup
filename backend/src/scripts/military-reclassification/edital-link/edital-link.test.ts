@@ -300,7 +300,8 @@ test('confronto por item: sequências de 8 palavras, edição pelo cabeçalho e 
 });
 
 test('CFS é prova comum: partes por especialidade da mesma edição são conferidas juntas', () => {
-  const names = ['EEAR - Sargento - Especialidade: Controle de Tráfego Aéreo - 2019', 'EEAR - Sargento - Área: Aeronavegantes/Não-Aeronavegantes - 2019'];
+  // BCT tem caderno próprio (inglês intermediário) e é conferido à parte; as demais especialidades somam.
+  const names = ['EEAR - Sargento - Especialidade: Guarda e Segurança - 2019', 'EEAR - Sargento - Área: Aeronavegantes/Não-Aeronavegantes - 2019'];
   const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
     ...names.map((name) => `EEAR;EEAR;;1;2019;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
   const items: BankItem[] = names.flatMap((name, n) => Array.from({ length: 4 }, (_, i) =>
@@ -311,6 +312,33 @@ test('CFS é prova comum: partes por especialidade da mesma edição são confer
   const caderno = new Map(items.map((item) => [item.id, ['CFS 2/2020']]));
   const result = build(items, parseTriage(triage), [cfs], rows, [], caderno);
   assert.deepEqual(result.counts.map((row) => [row.editalSubject, row.bank, row.state]), [['Física', 8, 'bate']]);
+  const bct: BankItem[] = Array.from({ length: 8 }, (_, i) => ({ id: `bct-${i}`, exam_name: 'EEAR - Sargento - Especialidade: Controle de Tráfego Aéreo - 2019',
+    exam_year: 2019, board: 'DIRENS', institution: 'EEAR', subject: 'Física' }));
+  const triage2 = `${triage}\nEEAR;EEAR;;1;2019;x;Prova: ${bct[0]!.exam_name} | banca: DIRENS;-`;
+  const both = build([...items, ...bct], parseTriage(triage2), [cfs], rows, [], new Map([...caderno, ...bct.map((item) => [item.id, ['CFS 2/2020']] as [string, string[]])]));
+  assert.deepEqual(both.counts.map((row) => [row.editalSubject, row.bank, row.state]).sort(), [['Física', 8, 'bate'], ['Física', 8, 'bate']], 'BCT é unidade própria');
+});
+
+test('unidade vinculada confere questões distintas: a mesma questão em duas provas do banco conta uma vez', () => {
+  const names = ['DIRENS - EEAR - Sargento - Especialidade: Topografia - 2021', 'EEAR - EAGS - Sargento - Especialidade: Topografia - 2021'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2021;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const text = (n: number) => `Enunciado sintético número ${n} de topografia usado apenas para testar a contagem de questões distintas na unidade`;
+  const alts = (n: number) => ['A', 'B', 'C', 'D'].map((letter) => `opção ${letter} ${n}`);
+  // 10 questões na primeira prova; a segunda repete 8 delas e traz 2 novas → 12 distintas.
+  const items: BankItem[] = [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `a${String(i).padStart(2, '0')}`, exam_name: names[0]!, exam_year: 2021, board: 'DIRENS',
+      institution: 'EEAR', subject: 'Topografia', statement_text: text(i), alternatives: alts(i) })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `b${String(i).padStart(2, '0')}`, exam_name: names[1]!, exam_year: 2021, board: 'DIRENS',
+      institution: 'EEAR', subject: 'Topografia', statement_text: text(i < 8 ? i : 100 + i), alternatives: alts(i < 8 ? i : 100 + i) })),
+  ];
+  const eags = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2022', titleYear: 2022, applicationYear: 2021,
+    structureSchool: 'EEAR', structureEdition: 'EAGS 2022' });
+  const rows: StructureRow[] = [{ escola: 'EEAR', edicao: 'EAGS 2022 (caderno)', modalidade_especialidade: 'Estágio (EAGS) – Topografia',
+    dia_fase: 'Prova escrita', materia: 'Específica da especialidade', n_objetivas: 12, n_discursivas: 0 }];
+  const result = build(items, parseTriage(triage), [eags], rows, [], new Map(items.map((item) => [item.id, ['EAGS 2022']])));
+  assert.deepEqual(result.counts.map((row) => [row.bank, row.distinct, row.state]), [[20, 12, 'bate']]);
+  assert.match(result.counts[0]!.normalizationRule, /12 questões distintas \(8 repetidas\)/);
 });
 
 test('EAGS: Português comum é conferido somando as especialidades da mesma edição', () => {
@@ -362,4 +390,73 @@ test('parte comum do EAGS: questão repetida entre especialidades conta uma vez'
   assert.deepEqual([common.bank, common.distinct, common.state], [50, 38, 'faltam 2'], 'estado pelas distintas; n_banco segue reconciliando');
   assert.match(common.normalizationRule, /38 questões distintas \(12 repetidas/);
   assert.equal(result.counts.reduce((sum, r) => sum + r.bank, 0), items.length);
+});
+
+test('vínculo por item: parte única, várias edições e item sem caderno', async () => {
+  const { splitByItem } = await import('./link.js');
+  const names = ['EEAR - EAGS - Especialidade: Obras - 2021', 'EEAR - EAGS - Especialidade: Obras - 2022'];
+  const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
+    ...names.map((name) => `EEAR;EEAR;;1;2021;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
+  const eags = [2021, 2022].map((year) => edition({ family: 'EAGS', school: 'EEAR', edition: `EAGS ${year}`, titleYear: year,
+    applicationYear: year - 1, structureSchool: 'EEAR', structureEdition: `EAGS ${year}` }));
+  const make = (name: string, year: number, prefix: string, n: number): BankItem[] => Array.from({ length: n }, (_, i) =>
+    ({ id: `${prefix}${String(i).padStart(2, '0')}`, exam_name: name, exam_year: year, board: 'DIRENS', institution: 'EEAR', subject: 'Engenharia Civil' }));
+  // Prova misturada: 5 itens só de EAGS 2021, 4 só de EAGS 2022, 1 casado com as duas, 2 sem caderno.
+  const mixed = make(names[0]!, 2021, 'm', 12);
+  // Prova inteira (parte única): 6 itens, todos no caderno de EAGS 2022.
+  const whole = make(names[1]!, 2022, 'w', 6);
+  const caderno = new Map<string, string[]>([
+    ...mixed.slice(0, 5).map((item) => [item.id, ['EAGS 2021']] as [string, string[]]),
+    ...mixed.slice(5, 9).map((item) => [item.id, ['EAGS 2022']] as [string, string[]]),
+    [mixed[9]!.id, ['EAGS 2021', 'EAGS 2022']],
+    ...whole.map((item) => [item.id, ['EAGS 2022']] as [string, string[]]),
+  ]);
+  const rows: StructureRow[] = [2021, 2022].map((year) => ({ escola: 'EEAR', edicao: `EAGS ${year} (caderno)`,
+    modalidade_especialidade: 'Estágio (EAGS) – Obras', dia_fase: 'Prova escrita', materia: 'Específica da especialidade', n_objetivas: 10, n_discursivas: 0 }));
+  const items = [...mixed, ...whole];
+  const result = build(items, parseTriage(triage), eags, rows, [], caderno);
+
+  const lines = result.provas.map((row) => [row.prova.year, row.origin, row.link.state, row.link.edition?.edition ?? null, row.items]);
+  assert.deepEqual(lines, [
+    [2021, 'por item', 'ambíguo por item', null, 1],
+    [2021, 'por item', 'pendente: sem caderno', null, 2],
+    [2021, 'por item', 'vinculado', 'EAGS 2021', 5],
+    [2021, 'por item', 'vinculado', 'EAGS 2022', 4],
+    [2022, 'prova inteira', 'vinculado', 'EAGS 2022', 6],
+  ]);
+  assert.equal(result.provas.reduce((sum, row) => sum + row.items, 0), items.length, 'soma das linhas prova×edição');
+
+  const byId = new Map(result.questions.map((question) => [question.id, question]));
+  assert.equal(result.questions.length, items.length);
+  assert.equal(byId.get('m00')!.link.edition?.edition, 'EAGS 2021');
+  assert.equal(byId.get('m05')!.link.edition?.edition, 'EAGS 2022');
+  assert.equal(byId.get('m09')!.link.state, 'ambíguo por item');
+  assert.deepEqual(byId.get('m09')!.cadernoEditions, ['EAGS 2021', 'EAGS 2022']);
+  assert.equal(byId.get('m11')!.link.state, 'pendente: sem caderno');
+  assert.equal(byId.get('w00')!.origin, 'prova inteira');
+
+  // A parte "por item" de EAGS 2022 é conferida junto com a prova inteira da mesma edição e especialidade: 4 + 6 = 10.
+  const conferred = result.counts.filter((row) => row.edition).map((row) => [row.edition, row.bank, row.state]).sort();
+  assert.deepEqual(conferred, [['EAGS 2021', 5, 'faltam 5'], ['EAGS 2022', 10, 'bate']]);
+  assert.equal(result.counts.reduce((sum, row) => sum + row.bank, 0), items.length);
+
+  const prova = parseProva({ examName: names[0]!, year: 2021, board: 'DIRENS', institution: 'EEAR', school: 'EEAR' });
+  assert.match(splitByItem(prova, eags, [['EAGS 2030']])[0]!.link.criterion, /fora das edições EAGS do catálogo/);
+});
+
+test('modalidades antigas (CFS-B, EAGS-B, EAGS-ME-B) são parte comum do caderno', async () => {
+  const { editalSubjects } = await import('./counts.js');
+  const cfsb = edition({ family: 'CFS', school: 'EEAR', edition: 'CFS-B 2017', titleYear: 2017, applicationYear: null, structureSchool: 'EEAR', structureEdition: 'CFS B 2017' });
+  const rows: StructureRow[] = [{ escola: 'EEAR', edicao: 'CFS B 2017 (caderno oficial cód. 11)', modalidade_especialidade: 'Sargento (CFS-B)',
+    dia_fase: 'Prova escrita', materia: 'Física', n_objetivas: 24, n_discursivas: 0 }];
+  const p = prova('EEAR - Aeronáutica - Sargento - Especialidade: Cartografia - 2017', 2017, 'EEAR');
+  assert.equal(editalSubjects(p, cfsb, rows, []).quantities?.get('Física')?.objective, 24);
+  const eagsb = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS-ME-B 2016', titleYear: 2016, applicationYear: null, structureSchool: 'EEAR', structureEdition: 'EAGS-ME-B-2016' });
+  const eRows: StructureRow[] = [
+    { escola: 'EEAR', edicao: 'EAGS-ME-B-2016 (gabarito oficial cód. 85)', modalidade_especialidade: 'Estágio (EAGS-ME-B)', dia_fase: 'Prova escrita', materia: 'Língua Portuguesa', n_objetivas: 40, n_discursivas: 0 },
+    { escola: 'EEAR', edicao: 'EAGS-ME-B-2016 (gabarito oficial cód. 85)', modalidade_especialidade: 'Estágio (EAGS-ME-B) – Eletrônica', dia_fase: 'Prova escrita', materia: 'Específica da especialidade', n_objetivas: 60, n_discursivas: 0 },
+  ];
+  const e = prova('DEPENS - EEAR - EAGS - Sargento - Especialidade: Eletrônica - 2016', 2016, 'EEAR');
+  assert.deepEqual([...editalSubjects(e, eagsb, eRows, []).quantities!.entries()].map(([k, v]) => [k, v.objective]).sort(),
+    [['Específica da especialidade', 60], ['Língua Portuguesa', 40]]);
 });

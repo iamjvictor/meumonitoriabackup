@@ -31,13 +31,16 @@ export type Prova = {
   familyRule: string;
 };
 
-export type LinkState = 'vinculado' | 'sem edital do ano' | 'ambíguo';
+export type LinkState = 'vinculado' | 'sem edital do ano' | 'ambíguo' | 'ambíguo por item' | 'pendente: sem caderno';
 export type Link = {
   state: LinkState;
   edition: Edition | null;
   candidates: string[];
   criterion: string;
+  /** Base do vínculo da prova: cadernos conferidos por texto ou leitura do ano. */
+  basis?: 'caderno' | 'ano';
 };
+export type LinkOrigin = 'prova inteira' | 'por item';
 
 const EAGS_SPECIALTIES = [
   'ADMINISTRACAO', 'ELETRICIDADE', 'ELETRONICA', 'ENFERMAGEM', 'INFORMATICA', 'LABORATORIO',
@@ -144,12 +147,12 @@ export function linkProva(prova: Prova, editions: Edition[], itemEditions: strin
     const edition = booklet.top ? byName.get(booklet.top) : undefined;
     if (booklet.dominant && edition) {
       const others = booklet.matched - booklet.count;
-      return { state: 'vinculado', edition, candidates: confirmed,
+      return { state: 'vinculado', edition, candidates: confirmed, basis: 'caderno',
         criterion: `caderno conferido por texto: ${booklet.count} de ${booklet.matched} itens casados em ${edition.edition} (${booklet.matched} de ${booklet.total} itens da prova)`
           + (others ? `; ${others} repetidos de outras edições` : '') };
     }
     const detail = `${booklet.count} de ${booklet.matched} itens casados em ${booklet.top}; ${booklet.matched} de ${booklet.total} itens da prova com caderno; mínimos: ${CADERNO_MIN_ITEMS} itens, ${CADERNO_MIN_SHARE * 100}% na edição e ${CADERNO_MIN_COVERAGE * 100}% da prova`;
-    return { state: 'ambíguo', edition: null, candidates: confirmed,
+    return { state: 'ambíguo', edition: null, candidates: confirmed, basis: 'caderno',
       criterion: booklet.dominant ? `caderno aponta ${booklet.top}, fora das edições ${prova.family} obtidas`
         : booklet.reason === 'cobertura baixa' ? `cobertura baixa: casados concentrados em ${booklet.top}, mas a maior parte da prova não tem caderno (${detail})`
           : `${booklet.reason} (${detail})` };
@@ -186,4 +189,31 @@ export function linkProva(prova: Prova, editions: Edition[], itemEditions: strin
     state: 'ambíguo', edition: null, candidates: names,
     criterion: 'ano do banco leva a edições diferentes conforme seja ano do título ou de aplicação',
   };
+}
+
+/**
+ * Vínculo por item numa prova sem edição dominante nos cadernos (ex.: o banco junta EAGS 2021 e EAGS 2022 sob
+ * um só título). Cada item vai para a edição do caderno em que casou, se for uma só e estiver no catálogo da
+ * família; casado com várias edições (ou edição fora do catálogo) fica "ambíguo por item"; sem caderno, "pendente".
+ * Devolve as partes em ordem determinística, com os índices dos itens de cada uma.
+ */
+export function splitByItem(prova: Prova, editions: Edition[], itemEditions: string[][]) {
+  const byName = new Map(editions.filter((edition) => edition.family === prova.family).map((edition) => [edition.edition, edition]));
+  const parts = new Map<string, { indexes: number[]; link: Link }>();
+  itemEditions.forEach((found, index) => {
+    const unique = [...new Set(found)].sort();
+    const edition = unique.length === 1 ? byName.get(unique[0]!) : undefined;
+    const link: Link = edition
+      ? { state: 'vinculado', edition, candidates: unique, basis: 'caderno', criterion: `por item: questões casadas só com caderno de ${edition.edition}` }
+      : !unique.length
+        ? { state: 'pendente: sem caderno', edition: null, candidates: [], basis: 'caderno', criterion: 'por item: questão sem caderno oficial casado' }
+        : { state: 'ambíguo por item', edition: null, candidates: unique, basis: 'caderno',
+          criterion: unique.length > 1 ? `por item: questão casada com mais de uma edição (${unique.join(' | ')})`
+            : `por item: caderno de ${unique[0]} fora das edições ${prova.family} do catálogo` };
+    const key = JSON.stringify([link.state, link.edition?.edition ?? null, link.criterion]);
+    const part = parts.get(key) ?? { indexes: [], link };
+    part.indexes.push(index);
+    parts.set(key, part);
+  });
+  return [...parts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, part]) => part);
 }

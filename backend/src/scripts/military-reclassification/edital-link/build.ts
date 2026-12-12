@@ -1,8 +1,8 @@
 import { readSemicolon } from '../semicolon.js';
 import { conferProva, quantityState, type CountRow, type ProgramRow, type StructureRow } from './counts.js';
 import { editalSubjectKeys } from './subjects.js';
-import { linkProva, parseProva, specialtyKey, type Edition, type Link, type Prova } from './link.js';
-import { canonicalBankSubject } from './subjects.js';
+import { linkProva, parseProva, specialtyKey, splitByItem, type Edition, type Link, type LinkOrigin, type Prova } from './link.js';
+import { canonicalBankSubject, fold } from './subjects.js';
 import { distinctQuestions } from './caderno-match.js';
 
 export type BankItem = {
@@ -90,7 +90,10 @@ export function parseTriage(input: string) {
 
 export type ProvaPart = 'prova inteira' | `dia ${number}` | 'parte sem dia';
 export type BuildResult = {
-  provas: Array<{ prova: Prova; link: Link; items: number; cadernoItems: number; part: ProvaPart; unit: string; divergence: string | null }>;
+  /** Uma linha por prova×edição: a prova inteira ou, nas provas misturadas, cada parte do vínculo por item. */
+  provas: Array<{ prova: Prova; link: Link; origin: LinkOrigin; items: number; cadernoItems: number; part: ProvaPart; unit: string; divergence: string | null }>;
+  /** Vínculo por questão (id → edição), com o mesmo critério da linha da prova. */
+  questions: Array<{ id: string; prova: Prova; link: Link; origin: LinkOrigin; cadernoEditions: string[] }>;
   counts: CountRow[];
 };
 
@@ -98,6 +101,14 @@ export type BuildResult = {
 const SPECIALTY_FAMILIES = new Set(['EAGS', 'CFGS']);
 /** Famílias em que a parte comum (ex.: Português do EAGS) é a mesma prova para todas as especialidades da edição. */
 const SHARED_COMMON_FAMILIES = new Set(['EAGS']);
+
+/** Área que muda o caderno dentro da família: especialidade (EAGS/CFGS) ou BCT no CFS (inglês intermediário). */
+const unitArea = (prova: Prova) => SPECIALTY_FAMILIES.has(prova.family) ? specialtyKey(prova.specialty)
+  : prova.family === 'CFS' ? (/TRAFEGO|\bBCT\b/.test(fold(prova.examName)) ? 'BCT' : 'demais') : null;
+
+/** Questões distintas de um conjunto de itens do banco (mesma questão cadastrada em mais de uma prova conta uma vez). */
+const distinctOf = (list: BankItem[]) => distinctQuestions([...list].sort((a, b) => a.id.localeCompare(b.id))
+  .map((item) => ({ statement: item.statement_text, alternatives: item.alternatives })));
 
 const KNOWN_SCHOOLS = new Set(['EEAR', 'EPCAR', 'AFA', 'ESA', 'ITA', 'IME', 'CIAGA', 'CFN', 'EAM', 'CN', 'EsPCEx', 'Escola Naval']);
 
@@ -116,25 +127,42 @@ export function build(
     const key = JSON.stringify([item.exam_name, item.exam_year, item.board, item.institution]);
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
-  const linked = [...groups.keys()].sort().map((key) => {
+  const subjectsOf = (group: BankItem[]) => {
+    const subjects = new Map<string, number>();
+    for (const item of group) subjects.set(item.subject, (subjects.get(item.subject) ?? 0) + 1);
+    return subjects;
+  };
+  type Piece = { prova: Prova; link: Link; origin: LinkOrigin; group: BankItem[]; subjects: Map<string, number> };
+  const linked = [...groups.keys()].sort().flatMap((key): Piece[] => {
     const group = groups.get(key)!;
     const first = group[0]!;
     const school = schools.get(`${first.exam_name.trim()}\u0000${(first.board ?? '').trim()}`);
     if (!school) throw new Error(`Prova sem escola na triagem: ${first.exam_name} (${first.board})`);
     const prova = parseProva({ examName: first.exam_name, year: first.exam_year, board: first.board, institution: first.institution, school });
-    const link = linkProva(prova, editions, group.map((item) => caderno.get(item.id) ?? []));
-    const subjects = new Map<string, number>();
-    for (const item of group) subjects.set(item.subject, (subjects.get(item.subject) ?? 0) + 1);
-    return { prova, link, group, subjects };
+    const itemEditions = group.map((item) => caderno.get(item.id) ?? []);
+    const link = linkProva(prova, editions, itemEditions);
+    // Prova sem edição dominante nos cadernos: vínculo por item (cada prova×edição vira uma parte).
+    if (link.state === 'ambíguo' && link.basis === 'caderno') {
+      return splitByItem(prova, editions, itemEditions).map(({ indexes, link: partLink }) => {
+        const part = indexes.map((index) => group[index]!);
+        return { prova, link: partLink, origin: 'por item', group: part, subjects: subjectsOf(part) };
+      });
+    }
+    return [{ prova, link, origin: 'prova inteira', group, subjects: subjectsOf(group) }];
   });
+  const questions: BuildResult['questions'] = linked.flatMap(({ prova, link, origin, group }) =>
+    group.map((item) => ({ id: item.id, prova, link, origin, cadernoEditions: [...(caderno.get(item.id) ?? [])].sort() })));
+  if (questions.length !== items.length || new Set(questions.map((question) => question.id)).size !== items.length) {
+    throw new Error(`Vínculo por questão não reconcilia: ${questions.length} ≠ ${items.length}`);
+  }
 
   // Partes do mesmo concurso e ano (dias, prova sem dia) são conferidas juntas por edição + área + matéria.
   const units = new Map<string, typeof linked>();
   for (const entry of linked) {
     const unit = entry.link.state === 'vinculado' && entry.link.edition
       ? JSON.stringify(['edição', entry.link.edition.family, entry.link.edition.edition,
-        SPECIALTY_FAMILIES.has(entry.prova.family) ? specialtyKey(entry.prova.specialty) : null])
-      : JSON.stringify(['prova', entry.prova.examName, entry.prova.year, entry.prova.board, entry.prova.institution]);
+        unitArea(entry.prova)])
+      : JSON.stringify(['prova', entry.prova.examName, entry.prova.year, entry.prova.board, entry.prova.institution, entry.link.state, entry.link.criterion]);
     units.set(unit, [...(units.get(unit) ?? []), entry]);
   }
   const provas: BuildResult['provas'] = [];
@@ -142,25 +170,36 @@ export function build(
   const commonParts = new Map<string, { template: CountRow; bank: number; units: string[]; parts: CountRow['parts']; items: BankItem[] }>();
   for (const [unit, entries] of [...units].sort(([a], [b]) => a.localeCompare(b))) {
     const hasDays = entries.some(({ prova }) => prova.day !== null);
-    const label = entries.length > 1 ? entries.map(({ prova }) => prova.examName).join(' + ') : entries[0]!.prova.examName;
-    for (const { prova, link, group } of entries) {
+    const names = [...new Set(entries.map(({ prova }) => prova.examName))];
+    const label = names.length > 1 ? names.join(' + ') : names[0]!;
+    for (const { prova, link, origin, group } of entries) {
       const part: ProvaPart = prova.day !== null ? `dia ${prova.day}` : hasDays ? 'parte sem dia' : 'prova inteira';
-      provas.push({ prova, link, items: group.length, cadernoItems: group.filter((item) => caderno.has(item.id)).length,
+      provas.push({ prova, link, origin, items: group.length, cadernoItems: group.filter((item) => caderno.has(item.id)).length,
         part, unit: label, divergence: titleSchoolDivergence(prova.examName, prova.school) });
     }
     const merged = new Map<string, number>();
     for (const { subjects } of entries) for (const [subject, n] of subjects) merged.set(subject, (merged.get(subject) ?? 0) + n);
     const first = entries[0]!;
-    const representative = entries.length > 1 ? { ...first.prova, examName: label, day: null } : first.prova;
-    const rows = conferProva(representative, first.link, merged, structure, program);
+    const representative = names.length > 1 ? { ...first.prova, examName: label, day: null } : first.prova;
+    const itemsOf = (row: CountRow) => {
+      const subjects = new Set(row.parts.map((part) => part.subject));
+      return entries.flatMap(({ group }) => group.filter((item) => subjects.has(item.subject)));
+    };
+    // Unidade vinculada: o estado usa as questões distintas (a mesma questão em duas provas do banco conta uma vez).
+    const rows = conferProva(representative, first.link, merged, structure, program).map((row) => {
+      if (row.linkState !== 'vinculado' || !row.parts.length) return row;
+      const distinct = distinctOf(itemsOf(row));
+      if (distinct === row.bank) return { ...row, distinct };
+      return { ...row, distinct, state: row.expected === null ? row.state : quantityState(distinct, row.expected),
+        normalizationRule: `estado pelas ${distinct} questões distintas (${row.bank - distinct} repetidas) | ${row.normalizationRule}` };
+    });
     if (first.link.state === 'vinculado' && SHARED_COMMON_FAMILIES.has(first.prova.family)) {
       for (const row of rows) {
         if (row.editalSubject && !editalSubjectKeys(row.editalSubject).includes('*')) {
           const key = JSON.stringify([row.edition, row.editalSubject]);
           const shared = commonParts.get(key) ?? { template: row, bank: 0, units: [] as string[], parts: [] as CountRow['parts'], items: [] as BankItem[] };
-          const subjects = new Set(row.parts.map((part) => part.subject));
           shared.bank += row.bank; shared.units.push(label); shared.parts.push(...row.parts);
-          shared.items.push(...entries.flatMap(({ group }) => group.filter((item) => subjects.has(item.subject))));
+          shared.items.push(...itemsOf(row));
           commonParts.set(key, shared);
         } else counts.push(row);
       }
@@ -169,8 +208,7 @@ export function build(
   for (const [, shared] of [...commonParts].sort(([a], [b]) => a.localeCompare(b))) {
     const { template, bank, units: names, parts, items: commonItems } = shared;
     // A mesma questão comum costuma estar cadastrada em várias especialidades: confere-se o número de questões distintas.
-    const distinct = distinctQuestions([...commonItems].sort((a, b) => a.id.localeCompare(b.id))
-      .map((item) => ({ statement: item.statement_text, alternatives: item.alternatives })));
+    const distinct = distinctOf(commonItems);
     const state = template.expected === null ? template.state : quantityState(distinct, template.expected);
     counts.push({ ...template, examName: `parte comum a ${names.length} especialidade(s): ${names.join(' + ')}`, bank, distinct,
       bankSubject: [...new Set(parts.map((part) => part.subject))].join(' + ') || null,
@@ -179,8 +217,12 @@ export function build(
   }
   const total = counts.reduce((sum, row) => sum + row.bank, 0);
   if (total !== items.length) throw new Error(`Conferência não reconcilia: ${total} ≠ ${items.length}`);
-  provas.sort((a, b) => JSON.stringify([a.prova.examName, a.prova.year, a.prova.board]).localeCompare(JSON.stringify([b.prova.examName, b.prova.year, b.prova.board])));
-  return { provas, counts };
+  const provaTotal = provas.reduce((sum, row) => sum + row.items, 0);
+  if (provaTotal !== items.length) throw new Error(`Vínculo prova×edição não reconcilia: ${provaTotal} ≠ ${items.length}`);
+  const order = (row: BuildResult['provas'][number]) => JSON.stringify([row.prova.examName, row.prova.year, row.prova.board, row.link.state, row.link.edition?.edition ?? '', row.link.criterion]);
+  provas.sort((a, b) => order(a).localeCompare(order(b)));
+  questions.sort((a, b) => a.id.localeCompare(b.id));
+  return { provas, questions, counts };
 }
 
 export function normalizationRows(result: BuildResult) {

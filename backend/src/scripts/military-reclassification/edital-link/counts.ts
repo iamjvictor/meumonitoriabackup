@@ -15,7 +15,8 @@ export type CountState =
 /** Famílias cujo edital (IE) não fixa número de questões por disciplina. */
 export const NO_QUANTITY_FAMILIES = new Set(['EAGS', 'CFS']);
 
-const common = (value: string) => /^(COMUM|GERAL)|TODAS|^$|^SARGENTO CFS$|^ESTAGIO EAGS$/.test(fold(value));
+// Inclui as modalidades antigas: Sargento (CFS-B), Estágio (EAGS-B) e Estágio (EAGS-ME-B).
+const common = (value: string) => /^(COMUM|GERAL)|TODAS|^$|^SARGENTO CFS( B)?$|^ESTAGIO EAGS( ME)?( B)?$/.test(fold(value));
 
 function specialtyMatches(edital: string, prova: Prova) {
   if (common(edital)) return true;
@@ -77,7 +78,7 @@ export type CountRow = {
   school: string; family: string; board: string | null; examName: string; year: number; linkState: Link['state'];
   edition: string | null; bankSubject: string | null; editalSubject: string | null; normalizationRule: string;
   bank: number;
-  /** Questões distintas (só na parte comum somada entre especialidades); o estado usa este número quando existe. */
+  /** Questões distintas na unidade vinculada (a mesma questão em mais de uma prova do banco conta uma vez); o estado usa este número. */
   distinct?: number;
   expected: number | null; discursive: number | null; state: CountState; source: string;
   parts: Array<{ subject: string; count: number; rule: string }>;
