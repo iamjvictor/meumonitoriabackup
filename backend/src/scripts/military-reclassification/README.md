@@ -1,0 +1,26 @@
+# Reclassificação militar por ID
+
+A partir de `backend/`, execute a simulação com um diretório de extração privado e um diretório de saída novo.
+
+```sh
+node --import tsx src/scripts/military-reclassification/run.ts \
+  --entrada /caminho/privado/insumos --saida /caminho/privado/saida \
+  --classificador ./src/scripts/military-reclassification/pedagogy.ts \
+  --edital /caminho/privado/insumos/edital.csv
+```
+
+O diretório de entrada contém `itens.jsonl`, `manifesto-extracao.json`, `manifesto-ids.jsonl` e `triagem.csv`. Use `--somente-origem` para auditar a origem enquanto o módulo pedagógico estiver em preparação. `--edital` aceita múltiplos CSVs e audita o cabeçalho, a confiança declarada e as lacunas. A vinculação de uma linha do edital a uma prova é curada à parte. `--programa-validado ARQUIVO.jsonl` usa o formato de `programSchema`, que exige escopo completo, disciplina do edital, caminho pedagógico, URL e localizador. Só marque as três garantias de fonte primária, edição/modalidade exatas e escopo completo após conferência documental. A edição é o rótulo do registro, com anos de aplicação e ingresso separados quando a fonte os identifica.
+
+- `simulacao.jsonl` registra uma decisão por ID. `candidate` mantém o caminho avaliado e `after` o resultado hipotético em que só propostas sem bloqueios mudam. `manualFields: null` indica histórico desconhecido e `[]` indica ausência atestada. O export atual não atesta essa ausência. As secundárias têm evidência e confiança próprias e ficam fora dos totais.
+- `cobertura.json` agrupa por prova, edição e caminho; conta prefixos sem duplicar IDs em cada célula. A chave de hash é apenas um indício: itens incompletos ou com figura não são deduplicados na cobertura. Ausência exige escopo verificado e sem pendências. Registro sem nível preenchido e prova com pendências aparecem explicitamente.
+- `resumo.json` registra reconciliação, decisões e riscos contados. Para repetir o ensaio, use outro diretório de saída e compare os três arquivos.
+
+`rehearsal.ts` executa apenas no esquema dedicado `military_rehearsal`, montado pela suíte com dados sintéticos. O roteiro trava vínculos, limita o universo a itens militares ativos, verifica estado e versão, registra antes/depois no diário na mesma transação e recusa reversão após alteração concorrente. A reversão restaura a taxonomia e o hash anteriores com nova versão operacional. O relatório local nunca abre conexão com o banco. A política de propagação para cópias em monitores exige revisão separada.
+
+```sh
+node --import tsx --test src/scripts/military-reclassification/core.test.ts
+npm install --prefix /tmp/mm-military-rehearsal --no-save @electric-sql/pglite@0.6.3
+MILITARY_PGLITE_MODULE=/tmp/mm-military-rehearsal/node_modules/@electric-sql/pglite/dist/index.js \
+  node --import tsx --test src/scripts/military-reclassification/rehearsal.integration.test.ts
+npm run typecheck
+```

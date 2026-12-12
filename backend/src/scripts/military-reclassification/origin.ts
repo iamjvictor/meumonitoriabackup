@@ -37,6 +37,12 @@ export function assessOrigin(raw: OriginFields): { origin: OriginFinding | null;
   if (!group || !raw.exam_year) return { origin: null, blockers: ['UNRESOLVED_ORIGIN'] };
 
   const normalized = fold(title);
+  if (group[0] === 'EEAR' && /\beags\b/.test(normalized) && /\bcfs\b/.test(normalized)) {
+    return { origin: null, blockers: ['CONFLICTING_EVIDENCE'] };
+  }
+  if (group[0] === 'EPCAR' && /\b(sargento|oficia(?:l|is))\b/.test(normalized)) {
+    return { origin: null, blockers: ['CONFLICTING_EVIDENCE'] };
+  }
   const specialty = title.match(/(?:especialidade|área)\s*:\s*([^|]+?)(?=\s+-\s+|$)/iu)?.[1]?.trim() ?? null;
   const phase = title.match(/\b(?:prova\s*\d+|dia\s*\d+|\d+\s*[°ºª]?\s*(?:dia|fase|etapa))\b/giu)
     ?.join(' / ') ?? null;
