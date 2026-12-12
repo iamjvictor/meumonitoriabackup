@@ -4,6 +4,9 @@ import csv, hashlib, json, os, re, unicodedata
 
 SPEC = os.environ.get('MILITAR_SPEC_DIR', '/Users/joaovictor/OpenBot/Shared/Specs/militar-20261212')
 MAX_STATEMENT = 8000
+# Idioma (NLLanguageRecognizer, prob. de inglês no texto da questão): >= LANG_FORCE_EN => disciplina Inglês (regra, se o edital tiver Inglês);
+# entre LANG_MIXED e LANG_FORCE_EN => idioma misto => abstém. Abaixo => decide o modelo.
+LANG_FORCE_EN, LANG_MIXED = 0.95, 0.3
 
 # ---- vínculo prova->edital: ÚNICA fonte = vinculo-questao-edital.csv (Sênior, PR #38). Só estado "vinculado" entra. ----
 VINCULO_CSV = os.environ.get('MILITAR_VINCULO_CSV', os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv'))
@@ -73,7 +76,9 @@ def decide(raw, entrada, catalog_lines):
     disc = raw.get('disciplina') or ''
     if disc in ('', 'ABSTER'): return 'abstencao', 'modelo: sem certeza na disciplina', 0
     en = float((raw.get('idioma') or {}).get('en', 0))
-    if en >= 0.8 and 'ingl' not in fold(disc): return 'abstencao', 'conflito de idioma', 0
+    if LANG_MIXED <= en < LANG_FORCE_EN: return 'abstencao', 'idioma misto', 0
+    if en >= LANG_FORCE_EN and 'ingl' not in fold(disc): return 'abstencao', 'conflito de idioma', 0
+    if raw.get('disciplina_origem') == 'regra_idioma' and en < LANG_FORCE_EN: return 'abstencao', 'conflito de idioma', 0
     reg = int(raw.get('registro') or 0)
     if reg == 0:
         if int(raw.get('registro_b') or 0) == 0: return 'abstencao', 'fora do programa: nenhuma linha cobre o conteúdo (duas ordens)', 0

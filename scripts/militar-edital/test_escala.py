@@ -37,11 +37,15 @@ class Guardas(unittest.TestCase):
         e = ent('Assinale o sinônimo da palavra "efêmero" no texto.', ('transitório', 'eterno'))
         self.assertEqual(decide(raw(registro_b=11), e, LINES)[1], 'verificação: seleção instável (ordem invertida)')
         self.assertEqual(decide(raw(registro_b=0), e, LINES)[0], 'abstencao')
-    def test_conflito_de_idioma(self):
+    def test_idioma_regra_e_misto(self):
         e = ent('Choose the synonym of "fast".')
-        self.assertEqual(decide(raw(idioma={'en': 0.95, 'pt': 0.0}), e, LINES)[1], 'conflito de idioma')
-        ok = raw(disciplina='Inglês', idioma={'en': 0.95, 'pt': 0.0}, verificacao={'cobra': 'SIM', 'conteudo_citado': 'synonym of fast', 'justificativa': 'sinonímia dos vocábulos'})
-        self.assertEqual(decide(ok, e, LINES)[0], 'analisado')
+        ing = dict(disciplina='Inglês', disciplina_origem='regra_idioma', idioma={'en': 0.98, 'pt': 0.0},
+                   verificacao={'cobra': 'SIM', 'conteudo_citado': 'synonym of fast', 'justificativa': 'sinonímia dos vocábulos'})
+        self.assertEqual(decide(raw(**ing), e, LINES)[0], 'analisado')               # regra: texto em inglês => Inglês
+        self.assertEqual(decide(raw(**dict(ing, disciplina='Matemática', disciplina_origem='modelo')), e, LINES)[1], 'conflito de idioma')
+        self.assertEqual(decide(raw(idioma={'en': 0.6, 'pt': 0.4}), e, LINES)[1], 'idioma misto')   # misto: sinaliza e abstém
+        self.assertEqual(decide(raw(**dict(ing, disciplina_origem='regra_idioma', idioma={'en': 0.5, 'pt': 0.5})), e, LINES)[1], 'idioma misto')
+        self.assertTrue(0 < LANG_MIXED < LANG_FORCE_EN <= 1)
     def test_imagem_erro_e_linha_fora_do_catalogo(self):
         e = ent('x')
         self.assertEqual(decide(raw(motivo_pre='imagem'), e, LINES)[1], 'imagem')
