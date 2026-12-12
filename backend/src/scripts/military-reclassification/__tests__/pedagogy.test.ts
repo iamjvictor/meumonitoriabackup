@@ -15,11 +15,19 @@ test('propõe caminho existente a partir de tarefa explícita e registra evidên
 test('mera menção não determina a classificação', () => {
   assert.deepEqual(classifyPedagogy(item('A velocidade média é mencionada no texto. Qual o título do texto?')).candidates, {});
 });
-test('não sobrescreve manual, lacuna, figura, outro assunto nem caminho divergente', () => {
+test('sugestões para itens inseguros continuam auditáveis mas são bloqueadas na simulação', () => {
   const base = item('Calcule a velocidade média do móvel.');
-  for (const changed of [{ manualFields: ['topic'] as MilitaryItem['manualFields'] }, { incomplete: true }, { figureDependent: true }, { current: { subject: 'Estatística', topic: null, subtopic: null } }, { current: { subject: 'Física', topic: 'Ondulatória', subtopic: null } }]) {
-    assert.deepEqual(classifyPedagogy({ ...base, ...changed }).candidates, {});
+  for (const changed of [{ manualFields: ['topic'] as MilitaryItem['manualFields'] }, { incomplete: true }, { figureDependent: true }]) {
+    const input = { ...base, ...changed };
+    const result = simulate(input, null, [], classifyPedagogy(input), null);
+    assert.equal(result.candidate.topic, 'Mecânica');
+    assert.equal(result.decision, 'revisar');
+    assert.deepEqual(result.after, input.current);
   }
+  for (const subject of ['Estatística', 'Raciocínio Lógico']) {
+    assert.deepEqual(classifyPedagogy({ ...base, current: { subject, topic: null, subtopic: null } }).candidates, {});
+  }
+  assert.deepEqual(classifyPedagogy({ ...base, current: { subject: 'Física', topic: 'Ondulatória', subtopic: null } }).candidates, {});
 });
 
 test('regras exigem uma tarefa explícita e mantêm Estatística e Raciocínio Lógico independentes', () => {
@@ -51,4 +59,14 @@ test('histórico manual desconhecido produz candidato separado sem alterar resul
   assert.deepEqual(result.after, original.current);
   assert.equal(result.decision, 'revisar');
   assert.ok(result.blockers.includes('UNKNOWN_MANUAL_HISTORY'));
+});
+
+test('aprofunda apenas com tarefa e caminho compatível, sem inferir pela palavra isolada', () => {
+  const english = { ...item('Choose the correct verb tense for the sentence.'), current: { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: null } };
+  assert.equal(classifyPedagogy(english).candidates.subtopic?.value, 'Verbos | Verbs');
+  assert.deepEqual(classifyPedagogy({ ...english, statement: 'The verb tense appears in the passage. What is its theme?' }).candidates, {});
+  assert.deepEqual(classifyPedagogy({ ...english, current: { subject: 'Língua Inglesa', topic: 'Verbos | Verbs', subtopic: null } }).candidates, {});
+  const portuguese = { ...item('Com base no texto pode-se inferir qual ideia?'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  assert.equal(classifyPedagogy(portuguese).candidates.subtopic?.value, 'Pressupostos e subentendidos');
+  assert.deepEqual(classifyPedagogy({ ...portuguese, statement: 'O texto menciona que é possível inferir. Qual o nome do autor?' }).candidates, {});
 });

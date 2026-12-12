@@ -4,7 +4,7 @@ import type { Blocker, MilitaryItem, PedagogicalAssessment } from './contracts.j
 // the task being asked, not proof that a passing mention defines the question.
 const rules = [
   { subject: 'Física', topic: 'Mecânica', subtopic: 'Cinemática', id: 'fisica-cinematica-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\b(?:velocidade media|aceleracao media)\b/ },
-  { subject: 'Matemática', topic: 'Probabilidade', id: 'matematica-probabilidade-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bprobabilidade\s+de\b/ },
+  { subject: 'Matemática', topic: 'Probabilidade', id: 'matematica-probabilidade-tarefa', pattern: /\b(?:(?:calcule|determine|encontre)\b[^.!?]{0,100}\bprobabilidade\s+de|qual (?:e )?a probabilidade (?:de|do|da))\b/ },
   { subject: 'Língua Portuguesa', topic: 'Figuras de linguagem', id: 'portugues-figuras-tarefa', pattern: /\b(?:identifique|assinale|indique)\b[^.!?]{0,100}\bfigura de linguagem\b/ },
   { subject: 'Língua Portuguesa', topic: 'Emprego do sinal indicativo de crase', id: 'portugues-crase-tarefa', pattern: /\b(?:identifique|assinale|indique)\b[^.!?]{0,100}\b(?:emprego|uso) (?:do sinal indicativo )?de crase\b/ },
   { subject: 'Matemática', topic: 'Progressão Aritmética - PA', id: 'matematica-pa-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\b(?:termo|razao) (?:de|da) (?:uma )?progressao aritmetica\b/ },
@@ -12,10 +12,15 @@ const rules = [
   { subject: 'Química', topic: 'Química Cinética', id: 'quimica-cinetica-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bvelocidade (?:media )?(?:da|de uma) reacao quimica\b/ },
   { subject: 'Biologia', topic: 'Genética', id: 'biologia-genetica-tarefa', pattern: /\b(?:determine|identifique|indique)\b[^.!?]{0,100}\bgenotipo (?:dos?|das?) (?:individuos?|descendentes?)\b/ },
   { subject: 'Geografia', topic: 'Cartografia', id: 'geografia-cartografia-tarefa', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bescala (?:cartografica|do mapa)\b/ },
+  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Verbos | Verbs', id: 'ingles-tempo-verbal-tarefa', pattern: /\b(?:choose|select|identify|complete)\b[^.!?]{0,120}\b(?:correct|appropriate|suitable)\b[^.!?]{0,80}\b(?:verb tense|tense of the verb|verbal tense)\b/ },
+  { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: 'Pronomes | Pronouns', id: 'ingles-pronome-tarefa', pattern: /\b(?:choose|select|identify)\b[^.!?]{0,120}\b(?:correct|appropriate|suitable)\b[^.!?]{0,80}\bpronoun\b/ },
+  { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: 'Pressupostos e subentendidos', id: 'portugues-inferencia-tarefa', pattern: /\b(?:(?:a partir do texto|com base no texto|segundo o texto)\b[^.!?]{0,100}\b(?:infere.se|pode.se inferir|depreende.se|subentende.se)|(?:infere.se|pode.se inferir|depreende.se|subentende.se) que)\b/ },
+  { subject: 'Língua Portuguesa', topic: 'Acentuação gráfica', subtopic: 'Regras de acentuação', id: 'portugues-regra-acentuacao', pattern: /\b(?:assinale|identifique|indique)\b[^.!?]{0,100}\bregra de acentuacao\b/ },
+  { subject: 'Matemática', topic: 'Geometria Espacial', subtopic: 'Volumes', id: 'matematica-volume-solido', pattern: /\b(?:calcule|determine|encontre)\b[^.!?]{0,100}\bvolume (?:do|da|de um|de uma) (?:cilindro|cone|esfera|cubo|prisma|piramide)\b/ },
 ] as const;
 
 function normalized(value: string): string {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return value.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLowerCase();
 }
 
 /** Conservative preview only; never assigns origin or mutates the item. */
@@ -24,22 +29,24 @@ export function classifyPedagogy(item: MilitaryItem): PedagogicalAssessment {
   if (item.incomplete) blockers.push('INCOMPLETE_TEXT');
   if (item.figureDependent) blockers.push('FIGURE_DEPENDENT');
   if (item.manualFields?.length) blockers.push('MANUAL_EDIT');
-  if (blockers.length || !item.statement.trim()) {
+  if (!item.statement.trim()) {
     return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
   }
 
-  const statement = normalized(item.statement);
+  const statement = normalized(item.statement).slice(-1200);
   const matched = rules.filter((rule) => rule.subject === item.current.subject && rule.pattern.test(statement));
   if (matched.length > 1) return { candidates: {}, blockers: ['CONFLICTING_EVIDENCE'] };
   const rule = matched[0];
-  if (!rule || (item.current.topic && item.current.topic !== rule.topic)) return { candidates: {} };
-  if ('subtopic' in rule && item.current.subtopic && item.current.subtopic !== rule.subtopic) return { candidates: {} };
+  if (!rule || (item.current.topic && item.current.topic !== rule.topic)) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
+  if ('subtopic' in rule && item.current.subtopic && item.current.subtopic !== rule.subtopic) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
 
   const candidates: PedagogicalAssessment['candidates'] = {};
-  const evidence = [statement.match(rule.pattern)![0]];
+  const alternatives = item.alternatives.filter((alternative) => alternative.trim());
+  if (rule.subject === 'Língua Inglesa' && alternatives.length < 2) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
+  const evidence = [statement.match(rule.pattern)![0], ...(alternatives.length >= 2 ? [`${alternatives.length} alternativas não vazias`] : [])];
   if (!item.current.topic) candidates.topic = { value: rule.topic, confidence: 'medium', rule: rule.id, evidence };
   if ('subtopic' in rule && !item.current.subtopic) {
     candidates.subtopic = { value: rule.subtopic, confidence: 'medium', rule: rule.id, evidence };
   }
-  return { candidates };
+  return { candidates, ...(blockers.length ? { blockers } : {}) };
 }
