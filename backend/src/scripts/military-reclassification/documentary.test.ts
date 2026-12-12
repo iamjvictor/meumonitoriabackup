@@ -99,3 +99,20 @@ test('separa sugestão pedagógica extra da cobertura documental', () => {
   const confirmed = simulate(item, null, [], assessment, null, [], resolve(id, officialPath));
   assert.equal(buildDocumentaryCoverage([confirmed], [program]).paths.find(({ path }) => path.topic === 'Mecânica')?.after.count, 1);
 });
+
+test('EAGS com pontuação também exige especialidade', async () => {
+  const { isVerifiedProgram } = await import('./documentary.js');
+  const { programSchema } = await import('./coverage.js');
+  const base = {
+    scope: { group: 'Aeronáutica', institution: 'EEAR', board: 'EEAR', contest: 'E.A.G.S.', modality: 'E.A.G.S.',
+      edition: '2023', applicationYear: 2022, admissionYear: 2023, specialty: null, phase: null, paper: 'Prova 1' },
+    path: { subject: 'Matemática', topic: 'Funções', subtopic: null }, discipline: 'Matemática',
+    url: 'https://example.org/edital.pdf', locator: 'Anexo E', primarySourceVerified: true,
+    exactEditionAndModality: true, completeScopeVerified: true, amendmentsChecked: true,
+  };
+  for (const modality of ['E.A.G.S.', 'e-a-g-s', 'EAGS']) {
+    const program = programSchema.parse({ ...base, scope: { ...base.scope, modality } });
+    assert.equal(isVerifiedProgram(program), false, modality);
+    assert.equal(isVerifiedProgram({ ...program, scope: { ...program.scope, specialty: 'Controle de Tráfego Aéreo' } }), true, modality);
+  }
+});

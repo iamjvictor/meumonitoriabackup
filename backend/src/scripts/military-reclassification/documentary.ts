@@ -37,7 +37,7 @@ export function isVerifiedProgram(program: Program) {
   const unspecified = /^(?:indeterminad[oa]|n[aã]o especificad[oa](?: no registro)?)$/iu;
   return program.primarySourceVerified && program.exactEditionAndModality && program.amendmentsChecked && !!path.subject && !!path.topic
     && !unspecified.test(scope.modality) && !unspecified.test(scope.edition)
-    && (scope.modality.toUpperCase() !== 'EAGS' || (!!scope.specialty && !unspecified.test(scope.specialty)));
+    && (scope.modality.replace(/[^\p{L}]/gu, '').toUpperCase() !== 'EAGS' || (!!scope.specialty && !unspecified.test(scope.specialty)));
 }
 
 export function indexDocumentaryEvidence(
