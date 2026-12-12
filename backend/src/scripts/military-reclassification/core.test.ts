@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { buildCoverage, programSchema } from './coverage.js';
+import { type DocumentaryDecision } from './documentary.js';
 import { loadExtraction } from './input.js';
 import { assessOrigin } from './origin.js';
 import { readSemicolon, reconcileTriage } from './semicolon.js';
@@ -20,6 +21,16 @@ const assessment: PedagogicalAssessment = {
   secondary: [{ value: { subject: 'Matemática', topic: 'Álgebra', subtopic: null }, confidence: 'medium', rule: 'secundária', evidence: ['Há uma equação'] }],
 };
 
+const confirmed: DocumentaryDecision = {
+  status: 'confirmed',
+  program: programSchema.parse({
+    scope: origin?.value, path: { subject: 'Matemática', topic: 'Funções', subtopic: 'Função afim' },
+    discipline: 'Matemática', url: 'https://example.org/edital.pdf', locator: 'Anexo A, item 1',
+    primarySourceVerified: true, exactEditionAndModality: true, completeScopeVerified: true, amendmentsChecked: true,
+  }),
+  questionEvidence: { url: 'https://example.org/prova.pdf', locator: 'Questão 1', verified: true },
+};
+
 test('separa instituição, banca, concurso e anos e não usa a banca como instituição', () => {
   assert.equal(origin?.value.institution, 'Escola Naval');
   assert.equal(origin?.value.contest, 'CPAEN');
@@ -35,13 +46,13 @@ test('separa instituição, banca, concurso e anos e não usa a banca como insti
 });
 
 test('só propõe alteração segura; origem e níveis têm confiança própria', () => {
-  const record = simulate(item, origin, [], assessment, null);
+  const record = simulate(item, origin, [], assessment, null, [], confirmed);
   assert.equal(record.decision, 'propor');
   assert.equal(record.after.subtopic, 'Função afim');
   assert.equal(record.confidence.origin, 'medium');
   assert.equal(record.confidence.subtopic, 'high');
   assert.equal(record.secondary[0]?.confidence, 'medium');
-  assert.equal(simulate({ ...item, current: record.after }, origin, [], assessment, null).decision, 'manter');
+  assert.equal(simulate({ ...item, current: record.after }, origin, [], assessment, null, [], confirmed).decision, 'manter');
   for (const variant of [
     { manualFields: null }, { manualFields: ['subtopic'] as const }, { linkedCopies: 1 },
     { linkedCopies: null }, { incomplete: true }, { figureDependent: true },
@@ -58,21 +69,21 @@ test('abstém em caso de conflito, evidência fraca ou hierarquia legada incompa
   const differentSubject: PedagogicalAssessment = {
     candidates: { subject: { value: 'Física', confidence: 'high', rule: 'teste', evidence: ['evidência'] } },
   };
-  assert.deepEqual(simulate(item, origin, [], differentSubject, null).blockers, ['INCOMPATIBLE_HIERARCHY']);
+  assert.deepEqual(simulate(item, origin, [], differentSubject, null).blockers, ['INCOMPATIBLE_HIERARCHY', 'UNVERIFIED_OFFICIAL_PROGRAM']);
   const weak: PedagogicalAssessment = {
     candidates: { subtopic: { value: 'Função afim', confidence: 'medium', rule: 'teste', evidence: ['evidência'] } },
   };
-  assert.deepEqual(simulate(item, origin, [], weak, null).blockers, ['INSUFFICIENT_EVIDENCE']);
+  assert.deepEqual(simulate(item, origin, [], weak, null, [], confirmed).blockers, ['INSUFFICIENT_EVIDENCE']);
   assert.deepEqual(simulate(item, origin, [], { ...assessment, blockers: ['CONFLICTING_EVIDENCE'] }, null).after, item.current);
 });
 
 test('cobertura deduplica só nos totais, separa secundárias e só admite zero documentado', () => {
   assert.ok(origin);
-  const record = simulate(item, origin, [], assessment, 'duplicata');
+  const record = simulate(item, origin, [], assessment, 'duplicata', [], confirmed);
   const program = programSchema.parse({
     scope: origin.value, path: { subject: 'Física', topic: 'Mecânica', subtopic: null },
     discipline: 'Ciências', url: 'https://example.org/edital.pdf', locator: 'Anexo X',
-    primarySourceVerified: true, exactEditionAndModality: true, completeScopeVerified: true,
+    primarySourceVerified: true, exactEditionAndModality: true, completeScopeVerified: true, amendmentsChecked: true,
   });
   const coverage = buildCoverage([{ ...record, before: record.after }, { ...record, before: record.after, id: 'cópia' }], [program]);
   const root = coverage.paths.find(({ path }) => path.subject === 'Matemática' && !path.topic);

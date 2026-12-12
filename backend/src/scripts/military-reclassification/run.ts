@@ -4,7 +4,8 @@ import { join, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { levels, type Blocker, type MilitaryItem, type PedagogicalAssessment } from './contracts.js';
-import { buildCoverage, pathKey, prefixes, programSchema } from './coverage.js';
+import { buildCoverage, programSchema } from './coverage.js';
+import { bindingSchema, buildBankCounts, buildDocumentaryCoverage, indexDocumentaryEvidence } from './documentary.js';
 import { loadExtraction, readJsonl } from './input.js';
 import { assessOrigin } from './origin.js';
 import { bookletMatchSchema, countBy as count, reconcileBooklets, reconcileOrigins, type OriginReportEntry } from './origin-report.js';
@@ -25,7 +26,7 @@ async function main() {
       classificador: { type: 'string' }, 'somente-origem': { type: 'boolean' },
       'programa-validado': { type: 'string' }, edital: { type: 'string', multiple: true },
       'evidencia-documental': { type: 'string', multiple: true }, 'linha-de-base': { type: 'string' },
-      'confronto-cadernos': { type: 'string' },
+      'confronto-cadernos': { type: 'string' }, 'vinculos-edital': { type: 'string' },
     },
   });
   const { entrada, saida, classificador } = values;
@@ -38,7 +39,7 @@ async function main() {
     if (typeof module.classifyPedagogy !== 'function') throw new Error('Classificador sem export classifyPedagogy');
     classify = module.classifyPedagogy;
   }
-  const [jsonl, ids, manifest, triagem, programs, editais, documents, baseline, booklets] = await Promise.all([
+  const [jsonl, ids, manifest, triagem, programs, editais, documents, baseline, booklets, bindings] = await Promise.all([
     readFile(join(entrada, 'itens.jsonl')),
     readFile(join(entrada, 'manifesto-ids.jsonl'), 'utf8'),
     readFile(join(entrada, 'manifesto-extracao.json'), 'utf8'),
@@ -57,11 +58,15 @@ async function main() {
     })),
     values['linha-de-base'] ? readFile(values['linha-de-base'], 'utf8') : undefined,
     values['confronto-cadernos'] ? readFile(values['confronto-cadernos'], 'utf8') : undefined,
+    values['vinculos-edital'] ? readFile(values['vinculos-edital'], 'utf8') : '',
   ]);
   const { entries, sha256 } = loadExtraction(jsonl, ids, manifest);
   const triage = reconcileTriage(triagem, entries.length);
   const verifiedPrograms = readJsonl(programs, programSchema, 'programa validado');
-  const knownPaths = new Set(entries.flatMap(({ item }) => prefixes(item.current).map(pathKey)));
+  const resolveDocument = indexDocumentaryEvidence(
+    verifiedPrograms, readJsonl(bindings, bindingSchema, 'vínculos de edital'),
+    new Map(entries.map(({ item, row }) => [item.id, row.content_hash])),
+  );
   const fingerprintCounts = new Map<string, number>();
   for (const { item } of entries) {
     if (item.duplicateFingerprint) {
@@ -85,18 +90,17 @@ async function main() {
       const proposed = assessment.candidates[level];
       if (proposed) candidatePath[level] = proposed.value;
     }
-    const candidateChanged = pathKey(candidatePath) !== pathKey(item.current);
-    if (candidateChanged && !knownPaths.has(pathKey(candidatePath))) extra.push('UNVERIFIED_TAXONOMY');
+    const documentary = resolveDocument(item.id, candidatePath);
     if (row.subsubtopic && Object.entries(assessment.candidates)
       .some(([level, finding]) => finding?.value !== item.current[level as keyof MilitaryItem['current']])) {
       extra.push('DEEPER_EXISTING_PATH');
     }
-    return simulate(item, origin, blockers, assessment, duplicateKey, extra);
+    return simulate(item, origin, blockers, assessment, duplicateKey, extra, documentary);
   });
-  const coverage = buildCoverage(
-    records.filter(({ blockers }) => !blockers.includes('INACTIVE_ITEM')),
-    triage.difference ? [] : verifiedPrograms,
-  );
+  const activeRecords = records.filter(({ blockers }) => !blockers.includes('INACTIVE_ITEM'));
+  const coverage = buildCoverage(activeRecords, [], false);
+  const documentaryCoverage = buildDocumentaryCoverage(activeRecords, triage.difference ? [] : verifiedPrograms);
+  const bankCounts = buildBankCounts(activeRecords, originEntries);
   const origins = reconcileOrigins(triagem, originEntries);
   const bookletAudit = booklets === undefined ? null : {
     ...reconcileBooklets(readJsonl(booklets, bookletMatchSchema, 'confronto de cadernos'), originEntries),
@@ -113,6 +117,11 @@ async function main() {
     mode: classificador ? 'pedagogia' : 'somente-origem',
     sha256, records: records.length, triage, decisions, editais, documents,
     originAudit: origins.summary, bookletAudit, suggestions: suggestions.summary, structural: structural.summary,
+    documentary: {
+      confirmed: records.filter(({ documentary }) => documentary.status === 'confirmed').length,
+      pendingReasons: count(records.flatMap(({ documentary }) => documentary.status === 'pending' ? [documentary.reason] : [])),
+      programSha256: programs ? checksum(programs) : null, bindingsSha256: bindings ? checksum(bindings) : null,
+    },
     baselineSha256: baseline === undefined ? null : checksum(baseline),
     blockers: count(records.flatMap((record) => record.blockers)),
     originGroups: count(records.map((record) => record.origin?.value.group ?? 'indeterminado')),
@@ -130,6 +139,8 @@ async function main() {
     writeFile(join(saida, 'hipoteses-estruturais.jsonl'), jsonlOutput(structural.rows), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'pendencias-origem.jsonl'), jsonlOutput(origins.pending), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'cobertura.json'), JSON.stringify(coverage, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'contagem-por-banca.json'), JSON.stringify(bankCounts, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'cobertura-documental.json'), JSON.stringify(documentaryCoverage, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'resumo.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
   ]);
   console.log(JSON.stringify(summary, null, 2));

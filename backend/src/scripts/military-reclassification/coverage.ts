@@ -11,14 +11,19 @@ export const programSchema = z.object({
   primarySourceVerified: z.boolean(),
   exactEditionAndModality: z.boolean(),
   completeScopeVerified: z.boolean(),
+  amendmentsChecked: z.boolean().default(false),
+  amendments: z.array(z.object({
+    url: z.url({ protocol: /^https?$/ }),
+    locator: z.string().trim().min(1),
+  })).default([]),
 });
 
-type Program = z.infer<typeof programSchema>;
+export type Program = z.infer<typeof programSchema>;
 type Band = '0' | '1-4' | '5+' | null;
 type Cell = { count: number; band: Band; status: 'observado' | 'ausente' | 'incompleto' | 'nao_classificado' };
 
 export const pathKey = (path: ClassificationPath) => JSON.stringify(levels.map((key) => path[key]));
-const scopeKey = (scope: Scope | null) => scope ? JSON.stringify(scopeSchema.parse(scope)) : '';
+export const scopeKey = (scope: Scope | null) => scope ? JSON.stringify(scopeSchema.parse(scope)) : '';
 const cellKey = (scope: Scope | null, path: ClassificationPath) => JSON.stringify([scopeKey(scope), pathKey(path)]);
 
 function cell(count: number, absenceVerified: boolean): Cell {
@@ -35,7 +40,7 @@ export function prefixes(path: ClassificationPath): ClassificationPath[] {
   ];
 }
 
-export function buildCoverage(records: SimulationRecord[], programs: Program[]) {
+export function buildCoverage(records: SimulationRecord[], programs: Program[], verifyAbsences = true) {
   type Row = { scope: Scope | null; path: ClassificationPath; before: Set<string>; after: Set<string>; program: Program[] };
   const cells = new Map<string, Row>();
   const uncertainty = new Map<string, Set<string>>();
@@ -81,7 +86,7 @@ export function buildCoverage(records: SimulationRecord[], programs: Program[]) 
     paths: [...cells.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) => {
       const qualified = (program?: Program) => program?.primarySourceVerified && program.exactEditionAndModality
         && program.completeScopeVerified && program.scope.modality !== 'Indeterminada';
-      const absenceVerified = row.program.some(qualified) && !uncertainty.has('') && !uncertainty.has(scopeKey(row.scope));
+      const absenceVerified = verifyAbsences && row.program.some(qualified) && !uncertainty.has('') && !uncertainty.has(scopeKey(row.scope));
       return {
         scope: row.scope, path: row.path, before: cell(row.before.size, absenceVerified),
         after: cell(row.after.size, absenceVerified), programs: row.program,

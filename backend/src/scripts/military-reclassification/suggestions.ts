@@ -52,6 +52,7 @@ export function buildSuggestionReport(records: SimulationRecord[], baseline?: Ba
         depth: depth(record),
         reviewRequired: record.decision === 'revisar',
         blockers: record.blockers,
+        documentary: record.documentary,
         finding: suggestion,
         baseline: baseline ? (old === suggestion.value ? 'igual' : old ? 'alterada' : 'nova') : null,
       }];

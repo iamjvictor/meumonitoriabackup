@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { DocumentaryDecision } from './documentary.js';
 import {
   assessmentSchema, levels, type Blocker, type ClassificationPath,
   type MilitaryItem, type OriginFinding, type PedagogicalAssessment,
@@ -19,6 +20,7 @@ export type SimulationRecord = {
   findings: PedagogicalAssessment['candidates'];
   sufficientTopic?: PedagogicalAssessment['sufficientTopic'];
   duplicateKey: string | null;
+  documentary: DocumentaryDecision;
 };
 
 export function simulate(
@@ -28,14 +30,16 @@ export function simulate(
   assessment: PedagogicalAssessment,
   duplicateKey: string | null,
   extraBlockers: Blocker[] = [],
+  documentary: DocumentaryDecision = { status: 'pending', reason: 'NO_ITEM_BINDING' },
 ): SimulationRecord {
   const { candidates, sufficientTopic, secondary = [], blockers: classBlockers = [] } = assessmentSchema.parse(assessment);
   const before = item.current;
   const candidate = { ...before };
   const blockers = new Set<Blocker>([...originBlockers, ...classBlockers, ...extraBlockers]);
+  if (documentary.status === 'confirmed') blockers.delete('UNRESOLVED_ORIGIN');
   if (item.incomplete) blockers.add('INCOMPLETE_TEXT');
   if (item.figureDependent) blockers.add('FIGURE_DEPENDENT');
-  if (!origin || origin.confidence === 'low') blockers.add('UNRESOLVED_ORIGIN');
+  if (documentary.status !== 'confirmed' && (!origin || origin.confidence === 'low')) blockers.add('UNRESOLVED_ORIGIN');
   let ancestorChanged = false;
 
   for (const level of levels) {
@@ -60,6 +64,10 @@ export function simulate(
     if (item.linkedCopies == null) blockers.add('UNKNOWN_LINKS');
     else if (item.linkedCopies > 0) blockers.add('LINKED_COPY');
   }
+  if (documentary.status === 'confirmed' && !isDeepStrictEqual(documentary.program.path, candidate)) {
+    documentary = { ...documentary, status: 'pending', reason: 'PATH_NOT_IN_BOUND_PROGRAM' };
+  }
+  if (documentary.status === 'pending') blockers.add('UNVERIFIED_OFFICIAL_PROGRAM');
   if (!before.subject && !candidate.subject) blockers.add('NO_CLASSIFICATION');
   const decision = blockers.size ? 'revisar' : changed.length ? 'propor' : 'manter';
   const findings = Object.values(candidates);
@@ -86,5 +94,6 @@ export function simulate(
       && !item.figureDependent && !item.incomplete && !classBlockers.includes('CONFLICTING_EVIDENCE')
       && (!candidates.topic || candidates.topic.value === before.topic) ? { sufficientTopic } : {}),
     duplicateKey,
+    documentary,
   };
 }
