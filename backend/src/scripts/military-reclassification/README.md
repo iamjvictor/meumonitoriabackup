@@ -32,3 +32,18 @@ MILITARY_PGLITE_MODULE=/tmp/mm-military-rehearsal/node_modules/@electric-sql/pgl
   node --import tsx --test src/scripts/military-reclassification/rehearsal.integration.test.ts
 npm run typecheck
 ```
+
+## Vínculo prova→edital e conferência de contagens (`edital-link/`)
+
+```bash
+node --import tsx src/scripts/military-reclassification/edital-link/run.ts \
+  --entrada /caminho/privado/insumos --saida /caminho/novo \
+  --edicoes edicoes-edital.csv --estrutura estrutura-provas-edital.csv \
+  --programa aeronautica.csv --programa marinha.csv --programa exercito.csv --programa ita.csv \
+  --cadernos confronto-eags-local.jsonl --cadernos-edicao aeronautica-confronto-cadernos.csv
+```
+
+- Prova = `exam_name` + ano + banca + instituição; a escola vem da triagem. Estados: `vinculado` (uma única edição pelo ano do título e pelo ano de aplicação, ou caderno conferido por texto apontando uma só edição), `ambíguo` (leituras do ano ou cadernos apontam edições diferentes) e `sem edital do ano`.
+- `edicoes-edital.csv` é o catálogo curado das edições, com ano do título, ano de aplicação e a evidência de cada ano.
+- A conferência compara as questões objetivas previstas na estrutura do edital com o banco: `bate`, `faltam N`, `sobram N`, `matéria fora do edital`, `sem edital`, `estrutura pendente` e, na EEAR (CFS/EAGS), `edital não define quantidade`.
+- A normalização de matérias (`subjects.ts`) é determinística e testada; a soma das três saídas reconcilia com o total do banco ou o script falha.
