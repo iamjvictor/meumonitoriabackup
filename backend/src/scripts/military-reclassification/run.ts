@@ -11,6 +11,7 @@ import { bookletMatchSchema, countBy as count, reconcileBooklets, reconcileOrigi
 import { auditOfficialPrograms, readSemicolon, reconcileTriage } from './semicolon.js';
 import { simulate } from './simulation.js';
 import { baselineRecordSchema, buildSuggestionReport } from './suggestions.js';
+import { buildStructuralReport } from './structural-report.js';
 
 const checksum = (input: string) => createHash('sha256').update(input).digest('hex');
 const jsonlOutput = (values: unknown[]) => values.map((value) => JSON.stringify(value) + '\n').join('');
@@ -103,11 +104,15 @@ async function main() {
   };
   const suggestions = buildSuggestionReport(records, baseline === undefined
     ? undefined : readJsonl(baseline, baselineRecordSchema, 'linha de base'));
+  const structural = buildStructuralReport(entries.map(({ item, row }) => ({
+    id: item.id, ...item.current, provider: row.provider, originalTaxonomy: row.assuntos_originais,
+    originalPath: row.taxonomy_path, deepest: row.subsubtopic,
+  })));
   const decisions = count(records.map((record) => record.decision));
   const summary = {
     mode: classificador ? 'pedagogia' : 'somente-origem',
     sha256, records: records.length, triage, decisions, editais, documents,
-    originAudit: origins.summary, bookletAudit, suggestions: suggestions.summary,
+    originAudit: origins.summary, bookletAudit, suggestions: suggestions.summary, structural: structural.summary,
     baselineSha256: baseline === undefined ? null : checksum(baseline),
     blockers: count(records.flatMap((record) => record.blockers)),
     originGroups: count(records.map((record) => record.origin?.value.group ?? 'indeterminado')),
@@ -122,6 +127,7 @@ async function main() {
     writeFile(join(saida, 'simulacao.jsonl'), jsonlOutput(records), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'sugestoes.jsonl'), jsonlOutput(suggestions.rows), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'topicos-suficientes.jsonl'), jsonlOutput(suggestions.evidence), { mode: 0o600, flag: 'wx' }),
+    writeFile(join(saida, 'hipoteses-estruturais.jsonl'), jsonlOutput(structural.rows), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'pendencias-origem.jsonl'), jsonlOutput(origins.pending), { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'cobertura.json'), JSON.stringify(coverage, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),
     writeFile(join(saida, 'resumo.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600, flag: 'wx' }),

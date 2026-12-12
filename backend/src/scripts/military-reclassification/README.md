@@ -16,6 +16,7 @@ O diretório de entrada contém `itens.jsonl`, `manifesto-extracao.json`, `manif
 - `resumo.json` registra reconciliação, decisões e riscos contados. Para repetir o ensaio, use outro diretório de saída e compare todos os arquivos.
 - `sugestoes.jsonl` separa cada ID e campo com evidência, confiança, valor original, candidato e valor efetivo. `--linha-de-base` aceita o `simulacao.jsonl` anterior para medir a variação dos candidatos sobre os mesmos IDs e valores de origem.
 - `topicos-suficientes.jsonl` registra casos em que o classificador justifica que o tópico existente já descreve a questão no nível sustentado pelo enunciado. A ausência de subtópico, por si só, fica como profundidade indeterminada.
+- `hipoteses-estruturais.jsonl` reconstrói caminhos originais do provedor quando há apoio de outros itens. Mantém todos os níveis em uma hipótese para revisão, fora da saída pedagógica e da cobertura efetiva.
 - `pendencias-origem.jsonl` traz ID, metadados brutos do recorte e motivo. A auditoria de oficiais reconta a triagem contra título, instituição, banca e ano exatos.
 - `--evidencia-documental` registra a versão de documentos auxiliares pelo SHA-256. `--confronto-cadernos` aceita evidências locais no formato `{id, ano, docs}` e confere IDs e ano cadastrado. Evidência de um título ou caderno não vincula automaticamente uma edição a outras questões.
 

@@ -34,7 +34,9 @@ export function classifyPedagogy(item: MilitaryItem): PedagogicalAssessment {
   }
 
   const statement = normalized(item.statement).slice(-1200);
-  const matched = rules.filter((rule) => rule.subject === item.current.subject && rule.pattern.test(statement));
+  const task = statement.trim().replace(/[.!?]+$/, '').split(/[.!?]/).at(-1)?.trim() ?? '';
+  const relevantText = (ruleId: string) => ruleId === 'portugues-inferencia-tarefa' ? task : statement;
+  const matched = rules.filter((rule) => rule.subject === item.current.subject && rule.pattern.test(relevantText(rule.id)));
   if (matched.length > 1) return { candidates: {}, blockers: ['CONFLICTING_EVIDENCE'] };
   const rule = matched[0];
   if (!rule || (item.current.topic && item.current.topic !== rule.topic)) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
@@ -43,7 +45,14 @@ export function classifyPedagogy(item: MilitaryItem): PedagogicalAssessment {
   const candidates: PedagogicalAssessment['candidates'] = {};
   const alternatives = item.alternatives.filter((alternative) => alternative.trim());
   if (rule.subject === 'Língua Inglesa' && alternatives.length < 2) return { candidates: {}, ...(blockers.length ? { blockers } : {}) };
-  const evidence = [statement.match(rule.pattern)![0], ...(alternatives.length >= 2 ? [`${alternatives.length} alternativas não vazias`] : [])];
+  const evidence = [relevantText(rule.id).match(rule.pattern)![0], ...(alternatives.length >= 2 ? [`${alternatives.length} alternativas não vazias`] : [])];
+  if (!blockers.length && !item.current.subtopic && item.current.topic === rule.topic
+    && rule.id === 'portugues-inferencia-tarefa' && /\b(?:autor|narrador|eu lirico)\b/.test(task)) {
+    return {
+      candidates,
+      sufficientTopic: { value: rule.topic, confidence: 'medium', rule: 'portugues-leitura-da-perspectiva', evidence },
+    };
+  }
   if (!item.current.topic) candidates.topic = { value: rule.topic, confidence: 'medium', rule: rule.id, evidence };
   if ('subtopic' in rule && !item.current.subtopic) {
     candidates.subtopic = { value: rule.subtopic, confidence: 'medium', rule: rule.id, evidence };

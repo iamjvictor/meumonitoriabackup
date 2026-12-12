@@ -70,3 +70,14 @@ test('aprofunda apenas com tarefa e caminho compatível, sem inferir pela palavr
   assert.equal(classifyPedagogy(portuguese).candidates.subtopic?.value, 'Pressupostos e subentendidos');
   assert.deepEqual(classifyPedagogy({ ...portuguese, statement: 'O texto menciona que é possível inferir. Qual o nome do autor?' }).candidates, {});
 });
+
+test('ignora inferência em afirmativa numerada e reconhece leitura da perspectiva do autor', () => {
+  const base = { ...item(''), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  const numbered = classifyPedagogy({
+    ...base, statement: 'I. Subentende-se que a personagem veio a pé. II. O título é curto. Assinale as afirmações corretas.',
+  });
+  assert.deepEqual(numbered.candidates, {});
+  const perspective = classifyPedagogy({ ...base, statement: 'A partir do texto depreende-se que o autor desaprova a decisão:' });
+  assert.deepEqual(perspective.candidates, {});
+  assert.equal(perspective.sufficientTopic?.value, 'Interpretação de Texto');
+});

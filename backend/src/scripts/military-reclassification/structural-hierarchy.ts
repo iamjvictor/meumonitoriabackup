@@ -41,7 +41,7 @@ export function structuralHypothesis(item: StructuralItem, catalog: Catalog): St
     const entry = nodes.get(id);
     if (!entry || entry.variants.size !== 1) return null;
     const { node, items } = [...entry.variants.values()][0]!;
-    const independent = [...items].filter((other) => other !== item.id).length;
+    const independent = items.size - Number(items.has(item.id));
     if (!independent || generic.test(normalized(node.nome))) return null;
     path.unshift(node); support.unshift(independent); id = node.pai;
   }
