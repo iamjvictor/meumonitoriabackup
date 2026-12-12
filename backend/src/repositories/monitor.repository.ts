@@ -797,6 +797,7 @@ export class MonitorRepository {
       description?: string | null;
       avatarUrl?: string | null;
       detailedDescription?: string | null;
+      priceCents?: number;
       status?: 'DRAFT' | 'READY_TO_PUBLISH' | 'PUBLISHED' | 'PAUSED' | 'ARCHIVED';
     }
   ) {
@@ -831,6 +832,7 @@ export class MonitorRepository {
         description: data.description !== undefined ? data.description : undefined,
         avatarUrl: data.avatarUrl !== undefined ? data.avatarUrl : undefined,
         detailedDescription: data.detailedDescription !== undefined ? data.detailedDescription : undefined,
+        ...(data.priceCents !== undefined ? { priceCents: data.priceCents } : {}),
         ...(data.status !== undefined ? { status: data.status, publishedAt: data.status === 'PUBLISHED' ? new Date() : undefined } : {}),
       },
     });

@@ -195,6 +195,7 @@ export class MonitorService {
       description?: string | null;
       avatarUrl?: string | null;
       detailedDescription?: string | null;
+      priceCents?: number;
       status?: 'DRAFT' | 'READY_TO_PUBLISH' | 'PUBLISHED' | 'PAUSED' | 'ARCHIVED';
     }
   ) {
