@@ -204,4 +204,26 @@ export class TeacherRepository {
       },
     });
   }
+
+  async findPublicCoursesByPageSlug(pageSlug: string) {
+    return prisma.videoCourse.findMany({
+      where: {
+        status: 'PUBLISHED',
+        hiddenAt: null,
+        teacher: { pageSlug },
+        monitor: { is: { status: 'PUBLISHED', teacher: { pageSlug } } },
+      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        coverKey: true,
+        priceCents: true,
+        monitorId: true,
+        monitor: { select: { name: true } },
+        modules: { select: { _count: { select: { lessons: true } } } },
+      },
+    });
+  }
 }

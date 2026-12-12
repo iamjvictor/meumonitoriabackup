@@ -1,5 +1,12 @@
 import { TeacherRepository } from '../repositories/teacher.repository.js';
 import type { PublicTeacherProfileCache } from '../cache/public-teacher-profile.cache.js';
+import {
+  buildPublicCourseItem,
+  isTeacherListedForPublicCourses,
+  publicCourseCoverUrl,
+  type PublicCourseItem,
+  type PublicCourseRow,
+} from '../modules/video-courses/public-course-catalog.js';
 import { calculateAnnualPriceCents } from '../modules/payments/domain/annual-plan-price.js';
 
 export class TeacherService {
@@ -54,6 +61,31 @@ export class TeacherService {
   }
 
   async findPublicProfile(pageSlug: string) {
+    const profile = await this.loadPublicProfile(pageSlug);
+    if (!profile || typeof profile !== 'object') return profile;
+    // Cursos entram só por professor da allowlist e nunca vão para o cache do perfil.
+    if (!isTeacherListedForPublicCourses((profile as { username?: string | null }).username)) return profile;
+    return { ...profile, courses: await this.loadPublicCourses(pageSlug) };
+  }
+
+  private async loadPublicCourses(pageSlug: string): Promise<PublicCourseItem[]> {
+    try {
+      const rows = await this.repository.findPublicCoursesByPageSlug(pageSlug);
+      const now = new Date();
+      return rows
+        .filter((row) => row.priceCents > 0)
+        .map((row) => buildPublicCourseItem(row as PublicCourseRow, publicCourseCoverUrl(row.coverKey, process.env, now)));
+    } catch (error) {
+      console.warn('Falha ao buscar cursos públicos do professor', {
+        event: 'teacher.public_courses_lookup_failed',
+        pageSlug,
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+      return [];
+    }
+  }
+
+  private async loadPublicProfile(pageSlug: string) {
     const startedAt = Date.now();
     console.log('Buscando pagina publica do professor', {
       event: 'teacher.public_profile_lookup_started',
