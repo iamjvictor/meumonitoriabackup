@@ -66,7 +66,8 @@ export type QuestionText = { statement: string | null | undefined; alternatives?
  *   texto normalizado idêntico); e
  * - as alternativas coincidem: ≥60% das alternativas não vazias do menor conjunto aparecem, normalizadas, no outro.
  *   Isso separa questões diferentes que repetem o mesmo texto-base. Sem alternativas com texto, vale só o enunciado.
- * Determinístico na ordem recebida; enunciado ausente conta como questão distinta.
+ * Comparação par a par contra os representantes já mantidos, na ordem recebida (o build ordena por id), sem
+ * encadeamento: A~B e B~C não juntam A e C se A e C não passam no critério. Enunciado ausente conta como distinta.
  */
 export function distinctQuestions(questions: QuestionText[]) {
   const kept: Array<{ text: string; shingles: Set<string>; alternatives: Set<string> }> = [];

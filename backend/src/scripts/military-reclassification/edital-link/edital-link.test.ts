@@ -372,6 +372,10 @@ test('parte comum do EAGS: questão repetida entre especialidades conta uma vez'
   const q = (n: number, tweak = '') => ({ statement: statement(n, tweak), alternatives: alternatives(n) });
   assert.equal(distinctQuestions([q(1), q(1, ' (adaptada)'), q(2), { statement: null }, { statement: 'Curta' }, { statement: 'Curta' }]), 4,
     'variação leve conta uma vez; mesmo texto-base com alternativas diferentes são duas; curta só por texto igual; ausente conta');
+  // Sem encadeamento: B divide 3 de 5 alternativas com A e com C, mas A e C só dividem 1 → A e C ficam distintas.
+  const chain = (alternatives: string[]) => ({ statement: statement(7), alternatives });
+  assert.equal(distinctQuestions([chain(['a1', 'a2', 'x', 'y', 'z']), chain(['a1', 'a2', 'c1', 'c2', 'z']), chain(['c1', 'c2', 'k', 'w', 'z'])]), 2,
+    'B (meio) casa com A e some; C não casa com A e fica');
   const names = ['EEAR - EAGS - Especialidade: Administração - 2022', 'EEAR - EAGS - Especialidade: Obras - 2022'];
   const triage = ['instituição;sigla atual;sigla proposta;nº de questões;anos;matérias;observação;triagem',
     ...names.map((name) => `EEAR;EEAR;;1;2022;x;Prova: ${name} | banca: DIRENS;-`)].join('\n');
