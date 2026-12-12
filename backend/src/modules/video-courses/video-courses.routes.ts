@@ -7,7 +7,9 @@ import { z } from 'zod';
 import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
 import { authMiddleware } from '../../middleware/auth.middleware.js';
-import { calculateAnnualPriceCents } from '../payments/domain/annual-plan-price.js';
+import { env } from '../../config/env.js';
+import { MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
+import { loadGrossPricingPolicy } from '../payments/gross-pricing-policy.js';
 import { createPresignedVideoReadUrl, createPresignedVideoUpload } from './storage/s3-upload.service.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
@@ -19,19 +21,20 @@ import { playbackAssetPath, readHlsManifest, rewriteHlsManifest } from './servic
 export { rewriteHlsManifest } from './services/hls-playback.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; enqueueVideo?: (input: { videoId: string; version: number; requestId: string }) => Promise<boolean> };
+type Dependencies = { db?: Db; pricingPolicy?: PricingPolicy; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; enqueueVideo?: (input: { videoId: string; version: number; requestId: string }) => Promise<boolean> };
 const uuid = z.string().uuid();
 const titleBody = z.object({ title: z.string().trim().min(1).max(180) });
 const moduleBody = z.object({ title: z.string().trim().min(1).max(180), subjectId: uuid.nullable().optional() }).strict();
 const orderBody = z.object({ moduleIds: z.array(uuid).min(1).max(100) });
 const moduleTreeBody = z.object({ modules: z.array(z.object({ id: uuid, parentId: uuid.nullable() }).strict()).min(1).max(100) }).strict();
 const lessonOrderBody = z.object({ lessonIds: z.array(uuid).min(1).max(300) });
+const coursePrice = z.number().int().min(1).max(MAX_CATALOG_PRICE_CENTS);
 const coursePatchBody = z.object({
   title: z.string().trim().min(1).max(180).optional(),
   description: z.string().trim().max(10_000).nullable().optional(),
   monitorId: uuid.nullable().optional(),
   subjectId: uuid.nullable().optional(),
-  priceCents: z.number().int().min(1).max(100_000_000).optional(),
+  priceCents: coursePrice.optional(),
 }).strict();
 const uploadBody = z.object({ fileName: z.string().trim().min(1).max(180), sizeBytes: z.number().int().positive().max(2_147_483_647), contentType: z.enum(['video/mp4', 'video/webm', 'video/quicktime']) }).strict();
 const VIDEO_UPLOAD_SESSION_TTL_MS = 6 * 24 * 60 * 60_000;
@@ -98,6 +101,15 @@ function getMaterialTitle(value: unknown, fileName: string): string {
 
 export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dependencies = {}) {
   const db = dependencies.db ?? prisma;
+  const pricingPolicy = dependencies.pricingPolicy ?? loadGrossPricingPolicy(env);
+  const courseQuote = (priceCents: number) => quoteGrossPricing({ type: 'COURSE', priceCents }, pricingPolicy);
+  function validateCoursePrice(priceCents: number) {
+    const quote = courseQuote(priceCents);
+    if (!quote.isValid) {
+      const error = new PriceBelowPlatformFloorError(quote);
+      fail(error.code, 422, error.message);
+    }
+  }
   const storageEnv = dependencies.storageEnv ?? process.env;
   const now = dependencies.now ?? (() => new Date());
   const courseMaterialStorage = dependencies.courseMaterialStorage ?? createGoogleCourseMaterialStorage(storageEnv);
@@ -149,7 +161,15 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       const uploadExpired = video?.uploadStatus === 'UPLOADING' && video.uploadExpiresAt < now();
       if (video?.processingStatus !== 'READY') pending.push({ code: video?.uploadStatus === 'FAILED' || video?.uploadStatus === 'EXPIRED' || uploadExpired ? 'VIDEO_UPLOAD_FAILED' : video?.processingStatus === 'FAILED' ? 'VIDEO_PROCESSING_FAILED' : 'VIDEO_NOT_READY', message: `O vídeo da aula “${lesson.title}” ainda não está pronto.`, lessonId: lesson.id, moduleId: lesson.moduleId });
     }
-    if (!Number.isInteger(course.priceCents) || course.priceCents < 1) pending.push({ code: 'PRICE_REQUIRED', message: 'Informe um preço válido para o curso.' });
+    if (!coursePrice.safeParse(course.priceCents).success) {
+      pending.push({ code: 'PRICE_REQUIRED', message: 'Informe um preço válido para o curso.' });
+    } else {
+      const quote = courseQuote(course.priceCents);
+      if (!quote.isValid) {
+        const error = new PriceBelowPlatformFloorError(quote);
+        pending.push({ code: error.code, message: error.message });
+      }
+    }
     return { canPublish: pending.length === 0, pending };
   }
 
@@ -215,10 +235,11 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
 
   app.post('/', async (request, reply) => {
     const userId = requireTeacher(request);
-    const body = parse(z.object({ title: z.string().trim().min(1).max(180), description: z.string().trim().max(10_000).optional() }).strict(), request.body);
+    const body = parse(z.object({ title: z.string().trim().min(1).max(180), description: z.string().trim().max(10_000).optional(), priceCents: coursePrice.optional() }).strict(), request.body);
     const teacher = await db.teacher.findUnique({ where: { userId }, select: { id: true } });
     if (!teacher) fail('TEACHER_NOT_FOUND', 404, 'Professor não encontrado.');
-    const course = await db.videoCourse.create({ data: { teacherId: teacher.id, title: body.title, description: body.description ?? null, status: 'DRAFT' } });
+    if (body.priceCents !== undefined) validateCoursePrice(body.priceCents);
+    const course = await db.videoCourse.create({ data: { teacherId: teacher.id, title: body.title, description: body.description ?? null, priceCents: body.priceCents, status: 'DRAFT' } });
     return reply.code(201).send({ data: await shapeCourse(userId, course.id) });
   });
 
@@ -233,7 +254,10 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     const { courseId } = request.params as { courseId: string };
     const body = parse(coursePatchBody, request.body);
     const course = await ownedCourse(userId, courseId);
-    if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
+    if (course.status === 'PUBLISHED' && (body.priceCents === undefined || Object.keys(body).length !== 1)) {
+      fail('COURSE_ALREADY_PUBLISHED', 409, 'Apenas o preço pode ser alterado em um curso publicado.');
+    }
+    if (body.priceCents !== undefined) validateCoursePrice(body.priceCents);
     if (body.monitorId) {
       const monitor = await db.monitor.findFirst({ where: { id: body.monitorId, teacher: { userId } }, select: { id: true } });
       if (!monitor) fail('MONITOR_NOT_FOUND', 404, 'Monitor não encontrado ou não pertence a este professor.');
@@ -483,11 +507,21 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (!course.monitor || course.monitor.teacherId !== course.teacherId || course.monitor.status !== 'PUBLISHED') fail('COURSE_OFFER_NOT_AVAILABLE', 409, 'Vincule um monitor publicado para pré-visualizar a oferta.');
     if (!Number.isInteger(course.priceCents) || course.priceCents <= 0) fail('COURSE_PRICE_REQUIRED', 409, 'Informe o preço do curso antes de pré-visualizar a oferta.');
     if (!Number.isInteger(course.monitor.priceCents) || course.monitor.priceCents <= 0) fail('MONITOR_PLAN_NOT_AVAILABLE', 409, 'O plano anual do monitor não está disponível.');
-    const annualMonitorCents = calculateAnnualPriceCents(course.monitor.priceCents);
-    const account = course.teacher?.currentPaymentAccount;
-    const payoutEligible = account?.walletId && (account.status?.toUpperCase() === 'APPROVED' || account.generalStatus?.toUpperCase() === 'APPROVED') && account.status?.toUpperCase() !== 'SUSPENDED';
-    const monitorPlatformCents = Math.round(annualMonitorCents * (payoutEligible ? 100 - Number(course.monitor.teacher.teacherPercentage) : 100) / 100);
-    return { data: { courseCents: course.priceCents, teacherCents: Math.round(course.priceCents * 0.7), commissionCents: course.priceCents - Math.round(course.priceCents * 0.7), monitorPlatformCents, studentTotalCents: course.priceCents + monitorPlatformCents, maxInstallments: 10 } };
+    const monitorTeacherPercentage = course.monitor.teacher.teacherPercentage.toString();
+    const monitorPricing = quoteGrossPricing({ type: 'MONITOR', priceCents: course.monitor.priceCents, monitorTeacherPercentage });
+    const coursePricing = courseQuote(course.priceCents);
+    const pricing = quoteGrossPricing({
+      type: 'COMBO', priceCents: course.priceCents, monitorPriceCents: course.monitor.priceCents, monitorTeacherPercentage,
+    }, pricingPolicy);
+    const failed = [monitorPricing, coursePricing, pricing].find((quote) => !quote.isValid);
+    if (failed) {
+      const error = new PriceBelowPlatformFloorError(failed);
+      fail(error.code, 409, error.message);
+    }
+    return { data: {
+      courseCents: course.priceCents, teacherCents: coursePricing.annual.teacherCents, commissionCents: coursePricing.annual.platformCents,
+      monitorPlatformCents: pricing.annual.monitorPlatformCents, studentTotalCents: pricing.annual.saleCents, maxInstallments: 10, pricing,
+    } };
   });
 
   app.get('/:courseId/materials', async (request) => {

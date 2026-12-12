@@ -196,3 +196,38 @@ test('mesma chave com outro método conflita, mesma combinação de método reut
   await assert.rejects(() => different.useCase.execute('teacher-user', { ...request, billingType: 'PIX' }), /IDEMPOTENCY_KEY_REUSED/);
   assert.equal(different.calls.provider.length, 0);
 });
+
+test('legado abaixo do piso impede nova cotação e checkout patrocinado, preservando o existente', async () => {
+  const finder = async () => ({
+    teacherId: 'teacher-1', teacherPercentage: 50,
+    monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 5979 },
+  });
+  const input = {
+    monitorId: 'monitor-1', interval: 'MONTHLY' as const, billingType: 'PIX' as const,
+    beneficiaryEmails: ['a@example.com'], idempotencyKey: 'existing-key', returnBaseUrl: 'https://app.example',
+  };
+  const fresh = setup({ findTeacherMonitor: finder });
+  await assert.rejects(fresh.useCase.quote('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  await assert.rejects(fresh.useCase.execute('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  assert.equal(fresh.calls.provider.length, 0);
+  assert.equal(fresh.calls.created.length, 0);
+  const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: input.monitorId, classId: null, interval: input.interval, billingType: input.billingType, emails: input.beneficiaryEmails })).digest('hex');
+  const old = setup({ findTeacherMonitor: finder, findBatchByIdempotency: async () => ({
+    fingerprint, batch: { id: 'batch-old', amountCents: 2989, status: 'PENDING', checkoutUrl: 'https://pay.test/old', expiresAt: null },
+  }) });
+  assert.equal((await old.useCase.execute('teacher-user', input)).amountCents, 2989);
+  assert.equal(old.calls.provider.length, 0);
+});
+
+test('turma de alto valor é recusada antes de exceder o limite de armazenamento em centavos', async () => {
+  const { calls, useCase } = setup({
+    findTeacherMonitor: async () => ({
+      teacherId: 'teacher-1', teacherPercentage: 50,
+      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_000 },
+    }),
+  });
+  await assert.rejects(useCase.quote('teacher-user', {
+    monitorId: 'monitor-1', interval: 'ANNUAL', beneficiaryEmails: Array.from({ length: 5 }, (_, i) => `a${i}@example.com`),
+  }), { code: 'BATCH_AMOUNT_TOO_HIGH' });
+  assert.equal(calls.created.length, 0);
+});

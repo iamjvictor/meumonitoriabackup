@@ -1,3 +1,4 @@
+import { quoteGrossPricing, requireGrossPrice } from '../../domain/gross-pricing.js';
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
 import type { CheckoutIntent, CreateCheckoutRepository } from '../../infrastructure/persistence/payment-checkout.repository.js';
@@ -117,6 +118,7 @@ export class CreateCheckoutUseCase {
     if (interval === 'ANNUAL' && (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0)) throw new CheckoutAnnualPlanUnavailableError();
     const amountCents = interval === 'ANNUAL' ? calculateAnnualPriceCents(monitor.priceCents) : monitor.priceCents;
     if (!amountCents || amountCents <= 0) throw new CheckoutAnnualPlanUnavailableError();
+    requireGrossPrice(quoteGrossPricing({ type: 'MONITOR', priceCents: monitor.priceCents, monitorTeacherPercentage: monitor.teacher.teacherPercentage.toString() }));
     console.log('Criando intenção local de checkout', {
       event: 'payments.checkout_intent_creation_started',
       studentId: student.id,

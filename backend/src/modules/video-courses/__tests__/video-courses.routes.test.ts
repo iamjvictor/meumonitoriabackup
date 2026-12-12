@@ -3,19 +3,21 @@ import Fastify from 'fastify';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
+import type { PricingPolicy } from '../../payments/domain/gross-pricing.js';
 import { videoCoursesRoutes } from '../video-courses.routes.js';
 
 const courseId = '11111111-1111-4111-8111-111111111111';
 const lessonId = '22222222-2222-4222-8222-222222222222';
 const monitorId = '33333333-3333-4333-8333-333333333333';
 
-function setup(db: Record<string, any>, role = 'teacher', storageEnv: Record<string, string> = {}, fetcher?: typeof fetch) {
+function setup(db: Record<string, any>, role = 'teacher', storageEnv: Record<string, string> = {}, fetcher?: typeof fetch, pricingPolicy: PricingPolicy = {}) {
   const app = Fastify();
   app.setErrorHandler(createErrorHandler(() => undefined));
   return { app, register: app.register(videoCoursesRoutes, {
     db: db as never,
     storageEnv,
     fetcher,
+    pricingPolicy,
     courseVideoStorage: {
       async createResumableUpload() { throw new Error('COURSE_VIDEO_STORAGE_NOT_CONFIGURED:COURSE_VIDEOS_GCS_BUCKET'); },
       readStream: (key: string) => Readable.from([key.endsWith('.m3u8') ? '#EXTM3U\n#EXT-X-VERSION:3\nsegment-0001.ts\n' : Buffer.from('segment')]),
@@ -213,7 +215,11 @@ test('offer preview uses monitor annual price and exposes the teacher split only
   try {
     const response = await app.inject({ method: 'GET', url: `/${courseId}/offer-preview` });
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json().data, {
+    const { pricing, ...existingFields } = response.json().data;
+    assert.equal(pricing.annual.policyConfigured, false);
+    assert.equal(pricing.annual.saleCents, 128_752);
+    assert.equal(pricing.annual.platformCents, 58_752);
+    assert.deepEqual(existingFields, {
       courseCents: 100_000,
       teacherCents: 70_000,
       commissionCents: 30_000,
@@ -265,5 +271,48 @@ test('ready preview returns an API URL and serves an authenticated rewritten HLS
     assert.equal(manifest.statusCode, 200, manifest.body);
     assert.equal(manifest.headers['cross-origin-resource-policy'], 'cross-origin');
     assert.match(manifest.body, new RegExp(`/api/v1/teachers/me/courses/${courseId}/lessons/${lessonId}/playback/segment-0001\\.ts`));
+  } finally { await app.close(); }
+});
+
+test('curso usa o piso anual configurado no cadastro, na alteração, na publicação e na oferta', async () => {
+  const course = {
+    id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
+    priceCents: 70000, status: 'DRAFT', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
+    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' } },
+    monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5981, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
+  };
+  let writes = 0;
+  const db = {
+    teacher: { async findUnique() { return { id: course.teacherId }; } },
+    videoCourse: {
+      async findFirst() { return course; },
+      async create(args: { data: { priceCents?: number } }) { writes += 1; course.priceCents = args.data.priceCents ?? 0; return course; },
+      async update(args: { data: { priceCents?: number } }) { writes += 1; Object.assign(course, args.data); },
+    },
+  };
+  const { app, register } = setup(db, 'teacher', {}, undefined, { courseFloor: { annual: 24000 }, comboFloor: { annual: 50000 } });
+  await register;
+  try {
+    const blocked = [
+      await app.inject({ method: 'POST', url: '/', payload: { title: 'Curso', priceCents: 70000 } }),
+      await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { priceCents: 70000 } }),
+      await app.inject(`/${courseId}/offer-preview`),
+    ];
+    assert.deepEqual(blocked.map((r) => r.statusCode), [422, 422, 409]);
+    assert.deepEqual(blocked.map((r) => r.json().error.code), Array(3).fill('PRICE_BELOW_PLATFORM_FLOOR'));
+    const publish = await app.inject({ method: 'POST', url: `/${courseId}/publish` });
+    assert.equal(publish.statusCode, 409);
+    assert.ok(publish.json().error.details.pending.some((entry: { code: string }) => entry.code === 'PRICE_BELOW_PLATFORM_FLOOR'));
+    assert.equal(writes, 0);
+    const created = await app.inject({ method: 'POST', url: '/', payload: { title: 'Curso', priceCents: 80000 } });
+    assert.equal(created.statusCode, 201, created.body);
+    assert.equal(course.priceCents, 80000);
+    assert.equal((await app.inject(`/${courseId}/offer-preview`)).statusCode, 200);
+
+    course.status = 'PUBLISHED';
+    const edited = await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { priceCents: 81000 } });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(course.priceCents, 81000);
+    assert.equal((await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { title: 'Outro título', priceCents: 82000 } })).statusCode, 409);
   } finally { await app.close(); }
 });

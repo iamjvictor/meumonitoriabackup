@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
-import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
+import { quoteGrossPricing, requireGrossPrice, type PricingQuote } from '../../domain/gross-pricing.js';
 
 export type SponsoredInterval = 'MONTHLY' | 'ANNUAL';
 export type SponsoredMonitor = {
@@ -71,6 +71,7 @@ export class CreateSponsoredSeatBatchUseCase {
 
   async quote(teacherUserId: string, input: SponsoredSeatBatchQuoteInput) {
     const prepared = await this.prepare(teacherUserId, input);
+    validateSponsoredPricing(prepared);
     return {
       monitorId: prepared.monitor.id,
       monitorName: prepared.monitor.name,
@@ -89,7 +90,6 @@ export class CreateSponsoredSeatBatchUseCase {
     if (!idempotencyKey) throw new SponsoredBatchValidationError('IDEMPOTENCY_KEY_REQUIRED');
     const prepared = await this.prepare(teacherUserId, input);
     const { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents } = prepared;
-    if (input.expectedTotalAmountCents !== undefined && input.expectedTotalAmountCents !== totalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
 
     const fingerprintInput = { monitorId: monitor.id, classId: input.classId, interval: input.interval, billingType: input.billingType, emails };
     const fingerprint = createSponsoredBatchFingerprint(fingerprintInput);
@@ -107,6 +107,8 @@ export class CreateSponsoredSeatBatchUseCase {
       return formatResult(previous.batch, totalAmountCents);
     }
 
+    validateSponsoredPricing(prepared);
+    if (input.expectedTotalAmountCents !== undefined && input.expectedTotalAmountCents !== totalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
     const batch = await this.repository.createPendingBatch({
       teacherId: teacherMonitor.teacherId,
       monitor,
@@ -155,6 +157,7 @@ export class CreateSponsoredSeatBatchUseCase {
     if (!batch || !['PENDING', 'CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED', 'CANCELED', 'CANCELLED', 'EXPIRED'].includes(batch.status) || batch.paidAt) throw new SponsoredBatchValidationError('BATCH_NOT_EDITABLE');
     const classId = input.classId ?? batch.classId ?? undefined;
     const prepared = await this.prepare(teacherUserId, { monitorId: batch.monitorId, interval: batch.interval, beneficiaryEmails: input.beneficiaryEmails, classId }, batch.id);
+    validateSponsoredPricing(prepared);
     if (prepared.totalAmountCents !== input.expectedTotalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
     if (batch.providerCheckoutId) {
       if (!this.provider.cancelHostedCheckout) throw new SponsoredBatchValidationError('CHECKOUT_CANNOT_BE_CANCELLED');
@@ -227,16 +230,21 @@ export class CreateSponsoredSeatBatchUseCase {
     if (input.classId && !await this.repository.findActiveClass(teacherUserId, input.monitorId, input.classId)) throw new SponsoredBatchValidationError('CLASS_NOT_AVAILABLE');
     const monitor = teacherMonitor.monitor;
     const serviceMonths = input.interval === 'ANNUAL' ? 12 : 1;
-    if (input.interval === 'ANNUAL' && (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0)) throw new SponsoredBatchValidationError('PLAN_NOT_AVAILABLE');
-    const grossPriceCents = input.interval === 'ANNUAL' ? calculateAnnualPriceCents(monitor.priceCents) : monitor.priceCents;
-    if (!grossPriceCents || grossPriceCents <= 0) throw new SponsoredBatchValidationError('PLAN_NOT_AVAILABLE');
-
+    if (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0) throw new SponsoredBatchValidationError('PLAN_NOT_AVAILABLE');
     const teacherPercentage = Number(teacherMonitor.teacherPercentage);
     if (!Number.isFinite(teacherPercentage) || teacherPercentage < 0 || teacherPercentage > 100) throw new SponsoredBatchValidationError('INVALID_TEACHER_PERCENTAGE');
-    const platformAmountCents = Math.round(grossPriceCents * (100 - teacherPercentage) / 100);
+    const pricing = quoteGrossPricing({ type: 'MONITOR', priceCents: monitor.priceCents, monitorTeacherPercentage: teacherPercentage });
+    const period = input.interval === 'ANNUAL' ? pricing.annual : pricing.monthly;
+    const grossPriceCents = period.saleCents!;
+    const platformAmountCents = period.platformCents!;
     const totalAmountCents = platformAmountCents * emails.length;
-    return { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents };
+    return { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents, pricing };
   }
+}
+
+function validateSponsoredPricing(prepared: { pricing: PricingQuote; totalAmountCents: number }) {
+  requireGrossPrice(prepared.pricing);
+  if (prepared.totalAmountCents > 2_147_483_647) throw new SponsoredBatchValidationError('BATCH_AMOUNT_TOO_HIGH');
 }
 
 function normalizeEmail(email: string) { return email.trim().toLowerCase(); }

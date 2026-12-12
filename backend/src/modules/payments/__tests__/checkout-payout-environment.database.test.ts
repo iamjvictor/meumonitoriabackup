@@ -83,6 +83,14 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
   assert.equal(await prisma.paymentSubscription.count({ where: { studentId: student.id } }), 0);
   assert.equal(await prisma.paymentIdempotencyKey.count({ where: { studentId: student.id } }), 0);
 
+  const underFloor = await checkout(sandbox, 'MONTHLY');
+  assert.equal(underFloor.statusCode, 409);
+  assert.equal(underFloor.json().error.code, 'PRICE_BELOW_PLATFORM_FLOOR');
+  assert.equal(await prisma.paymentOrder.count({ where: { studentId: student.id } }), 0);
+  assert.equal(await prisma.paymentIdempotencyKey.count({ where: { studentId: student.id } }), 0);
+  assert.equal(fakeProviderCalls.length, 0);
+  await prisma.monitor.update({ where: { id: monitor.id }, data: { priceCents: 6000 } });
+
   const sandboxCheckout = await checkout(sandbox, 'MONTHLY');
   assert.equal(sandboxCheckout.statusCode, 201, sandboxCheckout.body);
   assert.deepEqual((fakeProviderCalls[0]?.body as { splits: unknown }).splits, []);
@@ -91,7 +99,9 @@ test('checkout: exige carteira aprovada do ambiente em produção e preserva san
     where: { resourceId: sandboxCheckout.json().data.orderId },
     data: { operation: 'CREATE_CHECKOUT' },
   });
+  await prisma.monitor.update({ where: { id: monitor.id }, data: { priceCents: 1000 } });
   assert.equal((await checkout(sandbox, 'MONTHLY')).json().data.orderId, sandboxCheckout.json().data.orderId);
+  await prisma.monitor.update({ where: { id: monitor.id }, data: { priceCents: 6000 } });
 
   await prisma.paymentAccount.create({
     data: { teacherId: teacher.id, environment: 'SANDBOX', walletId: `sandbox-${id}`, status: 'APPROVED', generalStatus: 'APPROVED', webhookSyncNextAttemptAt: null },

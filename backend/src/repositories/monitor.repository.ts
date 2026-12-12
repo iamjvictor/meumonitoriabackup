@@ -1,3 +1,4 @@
+import { quoteGrossPricing, requireGrossPrice } from '../modules/payments/domain/gross-pricing.js';
 import { prisma } from '../lib/prisma.js';
 import { calculateAnnualPriceCents } from '../modules/payments/domain/annual-plan-price.js';
 import type { AddMonitorSubjectsInput, CreateMonitorInput } from '../models/monitor.model.js';
@@ -83,10 +84,15 @@ export class MonitorRepository {
       where: { userId },
       select: {
         id: true,
+        teacherPercentage: true,
       },
     });
 
     if (!teacher) return { kind: 'TEACHER_NOT_FOUND' as const };
+
+    if (input.priceCents !== undefined) requireGrossPrice(quoteGrossPricing({
+      type: 'MONITOR', priceCents: input.priceCents, monitorTeacherPercentage: teacher.teacherPercentage?.toString(),
+    }));
 
     const normalizedSelections = Array.from(
       new Map(
@@ -808,8 +814,13 @@ export class MonitorRepository {
   ) {
     const monitor = await prisma.monitor.findFirst({
       where: { id: monitorId, teacher: { userId } },
+      include: { teacher: { select: { teacherPercentage: true } } },
     });
     if (!monitor) return null;
+
+    if (data.priceCents !== undefined || data.status === 'PUBLISHED') requireGrossPrice(quoteGrossPricing({
+      type: 'MONITOR', priceCents: data.priceCents ?? monitor.priceCents, monitorTeacherPercentage: monitor.teacher?.teacherPercentage?.toString(),
+    }));
 
     if (data.status === 'PUBLISHED') {
       const teacher = await prisma.teacher.findUnique({

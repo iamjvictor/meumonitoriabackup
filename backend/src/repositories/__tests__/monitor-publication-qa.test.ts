@@ -15,7 +15,8 @@ test('publicação exige material pronto por matéria ou tópico e questão em c
   const repo = new MonitorRepository();
   const oldFind = prisma.monitor.findFirst, oldTeacher = prisma.teacher.findUnique, oldSubjects = prisma.monitorSubject.findMany, oldUpdate = prisma.monitor.update;
   t.after(() => { prisma.monitor.findFirst = oldFind; prisma.teacher.findUnique = oldTeacher; prisma.monitorSubject.findMany = oldSubjects; prisma.monitor.update = oldUpdate; });
-  prisma.monitor.findFirst = (async () => ({ id: 'm1', teacherId: 't1', allowPublishWithoutPaymentAccount: true })) as typeof prisma.monitor.findFirst;
+  let priceCents = 1000;
+  prisma.monitor.findFirst = (async () => ({ id: 'm1', teacherId: 't1', priceCents, allowPublishWithoutPaymentAccount: true })) as typeof prisma.monitor.findFirst;
   prisma.teacher.findUnique = (async () => ({ status: 'active', paymentAccounts: [] })) as unknown as typeof prisma.teacher.findUnique;
   let rows: unknown[] = [];
   let query: any;
@@ -25,6 +26,9 @@ test('publicação exige material pronto por matéria ou tópico e questão em c
   t.mock.method(repo, 'findOwnedByUserId', async () => null);
   const topic = (id: string, withQuestion = true) => ({ id, questions: withQuestion ? [{ id: 'q' }] : [] });
   const run = () => repo.update('user1', 'm1', { status: 'PUBLISHED' });
+  await assert.rejects(run(), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
+  assert.equal(writes, 0);
+  priceCents = 5980;
   for (const data of [[], [{ documents: [], topics: [topic('t1')] }], [{ documents: [{ topicId: null }], topics: [topic('t1', false)] }], [{ documents: [{ topicId: 't1' }], topics: [topic('t1'), topic('t2')] }], [{ documents: [{ topicId: null }], topics: [topic('t1')] }, { documents: [], topics: [topic('t2')] }]]) {
     rows = data; await assert.rejects(run(), MonitorContentPublicationBlockedError);
   }

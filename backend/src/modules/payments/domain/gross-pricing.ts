@@ -1,0 +1,171 @@
+import { calculateAnnualPriceCents } from './annual-plan-price.js';
+
+export const MAX_CATALOG_PRICE_CENTS = 100_000_000;
+export const DEFAULT_MONITOR_TEACHER_PERCENTAGE = 50;
+export const COURSE_TEACHER_PERCENTAGE = 70;
+const PERCENT_SCALE = 1_000_000;
+const HALF = PERCENT_SCALE / 2;
+const DEFAULT_MONITOR_FLOOR = { monthly: 2990, annual: 28704 };
+
+export type PricingProduct = 'MONITOR' | 'COURSE' | 'COMBO';
+type Period = 'monthly' | 'annual';
+type PeriodAmounts = Partial<Record<Period, number>>;
+export type PricingPolicy = {
+  courseFloor?: PeriodAmounts;
+  comboFloor?: PeriodAmounts;
+  courseSuggestion?: PeriodAmounts;
+  comboSuggestion?: PeriodAmounts;
+};
+
+export class PriceBelowPlatformFloorError extends Error {
+  readonly code = 'PRICE_BELOW_PLATFORM_FLOOR';
+  constructor(readonly quote: PricingQuote) {
+    super(`O preço está abaixo do mínimo para a parte da plataforma. ${formatMinimum(quote)}`.trim());
+  }
+}
+
+function formatMinimum(quote: PricingQuote) {
+  const period = quote.type === 'MONITOR' ? quote.monthly : quote.annual;
+  const minimum = period.minimumSaleCents;
+  if (minimum === null) return 'Confira o percentual da parceria e os preços dos itens.';
+  const price = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(minimum / 100);
+  return `Preço mínimo ${quote.type === 'MONITOR' ? 'mensal' : 'anual'} de ${price}.`;
+}
+
+function teacherUnits(value: number | string) {
+  const percent = Number(value);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new Error('INVALID_TEACHER_PERCENTAGE');
+  return Math.round(percent * 10_000);
+}
+
+export function splitGrossPrice(saleCents: number, teacherPercentage: number | string) {
+  const units = teacherUnits(teacherPercentage);
+  if (!Number.isSafeInteger(saleCents) || saleCents < 0 || saleCents > MAX_CATALOG_PRICE_CENTS * 10) {
+    throw new Error('INVALID_CATALOG_PRICE');
+  }
+  const teacherCents = Math.floor((saleCents * units + HALF) / PERCENT_SCALE);
+  return { teacherCents, platformCents: saleCents - teacherCents };
+}
+
+function minimumGross(platformFloorCents: number | null, units: number, suggested = false): number | null {
+  if (platformFloorCents === null || units === PERCENT_SCALE) return null;
+  const numerator = platformFloorCents * PERCENT_SCALE - (suggested ? 0 : HALF - 1);
+  return Math.max(1, Math.ceil(numerator / (PERCENT_SCALE - units)));
+}
+
+function underCap(amount: number | null, cap: number) {
+  return amount !== null && amount <= cap ? amount : null;
+}
+
+function catalogPrice(value: number | null) {
+  return value !== null && Number.isInteger(value) && value > 0 && value <= MAX_CATALOG_PRICE_CENTS ? value : null;
+}
+
+function toMonthlyEquivalent(annualCents: number) {
+  return Math.ceil(annualCents * 5 / 48);
+}
+
+export type PricePeriodQuote = {
+  saleCents: number | null;
+  teacherCents: number | null;
+  platformCents: number | null;
+  platformFloorCents: number | null;
+  minimumSaleCents: number | null;
+  suggestedSaleCents: number | null;
+  policyConfigured: boolean;
+  isValid: boolean;
+  monitorPlatformCents?: number | null;
+};
+
+export type PricingQuote = {
+  type: PricingProduct;
+  monitorTeacherPercentage: number;
+  courseTeacherPercentage: number;
+  monthly: PricePeriodQuote;
+  annual: PricePeriodQuote;
+  isValid: boolean;
+};
+
+function periodQuote(sale: number | null, percentage: number, floor: number | null, minimum: number | null, suggestion: number | null): PricePeriodQuote {
+  const split = sale === null ? { teacherCents: null, platformCents: null } : splitGrossPrice(sale, percentage);
+  return {
+    saleCents: sale, ...split, platformFloorCents: floor, minimumSaleCents: minimum, suggestedSaleCents: suggestion,
+    policyConfigured: floor !== null,
+    isValid: sale !== null && sale > 0 && (floor === null || (split.platformCents !== null && split.platformCents >= floor)),
+  };
+}
+
+export function quoteGrossPricing(input: {
+  type: PricingProduct;
+  monitorTeacherPercentage?: number | string;
+  priceCents?: number;
+  monitorPriceCents?: number;
+}, policy: PricingPolicy = {}): PricingQuote {
+  const monitorUnits = teacherUnits(input.monitorTeacherPercentage ?? DEFAULT_MONITOR_TEACHER_PERCENTAGE);
+  const monitorTeacherPercentage = monitorUnits / 10_000;
+  const courseTeacherPercentage = COURSE_TEACHER_PERCENTAGE;
+  const common = { type: input.type, monitorTeacherPercentage, courseTeacherPercentage };
+  const monthlyMonitorFloor = DEFAULT_MONITOR_FLOOR.monthly;
+  const annualMonitorFloor = DEFAULT_MONITOR_FLOOR.annual;
+  const minimumAnnualMonitor = underCap(minimumGross(annualMonitorFloor, monitorUnits), calculateAnnualPriceCents(MAX_CATALOG_PRICE_CENTS));
+  const monthlyMonitorMinimum = minimumGross(monthlyMonitorFloor, monitorUnits);
+  const minimumMonthlyMonitor = minimumAnnualMonitor === null || monthlyMonitorMinimum === null ? null : underCap(
+    Math.max(monthlyMonitorMinimum, Math.ceil((5 * minimumAnnualMonitor - 2) / 48)),
+    MAX_CATALOG_PRICE_CENTS,
+  );
+  const rawMonitorSuggestion = minimumGross(monthlyMonitorFloor, monitorUnits, true);
+  const monitorSuggestion = rawMonitorSuggestion === null || minimumMonthlyMonitor === null ? null
+    : underCap(Math.max(rawMonitorSuggestion, minimumMonthlyMonitor), MAX_CATALOG_PRICE_CENTS);
+  const monitorMonthlySale = catalogPrice((input.type === 'MONITOR' ? input.priceCents : input.monitorPriceCents) ?? monitorSuggestion);
+  const monitorMonthly = periodQuote(monitorMonthlySale, monitorTeacherPercentage, monthlyMonitorFloor, minimumMonthlyMonitor, monitorSuggestion);
+  const monitorAnnual = periodQuote(
+    monitorMonthlySale === null ? null : calculateAnnualPriceCents(monitorMonthlySale),
+    monitorTeacherPercentage, annualMonitorFloor, minimumAnnualMonitor,
+    monitorSuggestion === null ? null : calculateAnnualPriceCents(monitorSuggestion),
+  );
+  if (input.type === 'MONITOR') return { ...common, monthly: monitorMonthly, annual: monitorAnnual, isValid: monitorMonthly.isValid && monitorAnnual.isValid };
+
+  const courseAnnualFloor = policy.courseFloor?.annual ?? null;
+  const courseMonthlyFloor = policy.courseFloor?.monthly ?? null;
+  const courseUnits = teacherUnits(courseTeacherPercentage);
+  const courseMinimum = (floor: number | null) => underCap(minimumGross(floor, courseUnits), MAX_CATALOG_PRICE_CENTS);
+  const annualCourseSuggestion = policy.courseSuggestion?.annual ?? underCap(minimumGross(courseAnnualFloor, courseUnits, true), MAX_CATALOG_PRICE_CENTS);
+  const monthlyCourseSuggestion = policy.courseSuggestion?.monthly
+    ?? underCap(minimumGross(courseMonthlyFloor, courseUnits, true), MAX_CATALOG_PRICE_CENTS)
+    ?? (annualCourseSuggestion === null ? null : toMonthlyEquivalent(annualCourseSuggestion));
+  const annualCourseSale = catalogPrice(input.priceCents ?? annualCourseSuggestion);
+  const monthlyCourseSale = input.priceCents === undefined ? monthlyCourseSuggestion
+    : annualCourseSale === null ? null : toMonthlyEquivalent(annualCourseSale);
+  const courseMonthly = periodQuote(monthlyCourseSale, courseTeacherPercentage, courseMonthlyFloor, courseMinimum(courseMonthlyFloor), monthlyCourseSuggestion);
+  const courseAnnual = periodQuote(annualCourseSale, courseTeacherPercentage, courseAnnualFloor, courseMinimum(courseAnnualFloor), annualCourseSuggestion);
+  if (input.type === 'COURSE') return { ...common, monthly: courseMonthly, annual: courseAnnual, isValid: courseAnnual.isValid };
+
+  function combine(period: Period, course: PricePeriodQuote, monitor: PricePeriodQuote): PricePeriodQuote {
+    const floor = policy.comboFloor?.[period] ?? null;
+    const monitorPlatformCents = monitor.platformCents;
+    const sum = (a: number | null, b: number | null) => a === null || b === null ? null : a + b;
+    const platform = sum(course.platformCents, monitorPlatformCents);
+    const minimumCourse = monitorPlatformCents === null ? null
+      : underCap(minimumGross(floor === null && course.platformFloorCents === null ? null
+        : Math.max(course.platformFloorCents ?? 0, (floor ?? 0) - monitorPlatformCents), courseUnits), MAX_CATALOG_PRICE_CENTS);
+    const minimum = monitor.isValid ? sum(minimumCourse, monitorPlatformCents) : null;
+    const componentSuggestion = sum(course.suggestedSaleCents, monitorPlatformCents);
+    const configuredSuggestion = policy.comboSuggestion?.[period] ?? null;
+    const suggestion = configuredSuggestion === null && componentSuggestion === null ? null
+      : Math.max(configuredSuggestion ?? 0, componentSuggestion ?? 0, minimum ?? 0);
+    return {
+      saleCents: sum(course.saleCents, monitorPlatformCents), teacherCents: course.teacherCents, platformCents: platform,
+      platformFloorCents: floor, minimumSaleCents: minimum,
+      suggestedSaleCents: suggestion, monitorPlatformCents,
+      policyConfigured: floor !== null, isValid: monitor.isValid && course.isValid && (floor === null || (platform !== null && platform >= floor)),
+    };
+  }
+  const monthly = combine('monthly', courseMonthly, monitorMonthly);
+  const annual = combine('annual', courseAnnual, monitorAnnual);
+  return { ...common, monthly, annual, isValid: monitorMonthly.isValid && annual.isValid };
+}
+
+export function requireGrossPrice(quote: PricingQuote) {
+  if (!quote.isValid) throw new PriceBelowPlatformFloorError(quote);
+  return quote;
+}
