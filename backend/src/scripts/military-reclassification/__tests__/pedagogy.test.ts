@@ -108,3 +108,32 @@ test('distingue tema central de pressuposição explícita mesmo quando o autor 
   assert.equal(presupposition.candidates.subtopic?.value, 'Pressupostos e subentendidos');
   assert.equal(presupposition.sufficientTopic, undefined);
 });
+
+test('recupera tarefa explícita antes de instrução genérica e preserva distinção de pressuposição', () => {
+  const m = item('Calcule a probabilidade de sair cara. Assinale a opção correta.');
+  m.current.subject = 'Matemática';
+  assert.equal(classifyPedagogy(m).candidates.topic?.value, 'Probabilidade');
+  const english = { ...item('Complete the fragment using the grammatically correct verb tense.'), current: { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: null } };
+  assert.equal(classifyPedagogy(english).candidates.subtopic?.value, 'Verbos | Verbs');
+  const portuguese = { ...item('Com elementos de pressuposição, depreende-se que o autor omite um fato.'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  const assessment = classifyPedagogy(portuguese);
+  assert.equal(assessment.candidates.subtopic?.value, 'Pressupostos e subentendidos');
+  assert.equal(assessment.sufficientTopic, undefined);
+});
+
+test('exige que a tarefa peça pressuposição, inclusive se houver instrução para justificar', () => {
+  const base = { ...item(''), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  for (const statement of [
+    'Indique o autor que pressupõe a liberdade do narrador.',
+    'Indique se o termo subentendido é usado como adjetivo.',
+  ]) assert.deepEqual(classifyPedagogy({ ...base, statement }).candidates, {});
+  const requested = classifyPedagogy({ ...base, statement: 'Assinale o pressuposto do texto. Justifique sua resposta.' });
+  assert.equal(requested.candidates.subtopic?.value, 'Pressupostos e subentendidos');
+});
+
+test('abstém quando a tarefa referencia o tempo verbal da fonte ou uma premissa científica', () => {
+  const english = { ...item('Complete the table with the correct verb tense used by the author.'), current: { subject: 'Língua Inglesa', topic: 'Gramática - Língua Inglesa', subtopic: null } };
+  const portuguese = { ...item('Com base no pressuposto científico; depreende-se que o autor concorda.'), current: { subject: 'Língua Portuguesa', topic: 'Interpretação de Texto', subtopic: null } };
+  assert.deepEqual(classifyPedagogy(english).candidates, {});
+  assert.deepEqual(classifyPedagogy(portuguese).candidates, {});
+});
