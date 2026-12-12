@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { observedPaymentSplitWhere } from './observed-payment-split.js';
 import { prisma } from '../../../../lib/prisma.js';
 import { env } from '../../../../config/env.js';
 import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
@@ -125,7 +126,7 @@ export class PaymentSubscriptionRepository {
       where: { studentId, environment: this.databaseEnvironment },
       include: {
         items: { include: { monitor: { select: { id: true, name: true } } } },
-        charges: { where: { environment: this.databaseEnvironment }, orderBy: { createdAt: 'desc' }, take: 1, include: { splits: true } },
+        charges: { where: { environment: this.databaseEnvironment }, orderBy: { createdAt: 'desc' }, take: 1, include: { splits: { where: observedPaymentSplitWhere } } },
       },
       orderBy: { createdAt: 'desc' },
     });

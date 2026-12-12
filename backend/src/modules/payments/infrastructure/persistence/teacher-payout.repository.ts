@@ -1,3 +1,4 @@
+import { observedPaymentSplitWhere } from './observed-payment-split.js';
 import { prisma } from '../../../../lib/prisma.js';
 
 export class TeacherPayoutRepository {
@@ -22,7 +23,7 @@ export class TeacherPayoutRepository {
             status: true,
             currentPeriodEnd: true,
             cancelledAt: true,
-            charges: { orderBy: { createdAt: 'desc' }, take: 1, include: { splits: true } },
+            charges: { orderBy: { createdAt: 'desc' }, take: 1, include: { splits: { where: observedPaymentSplitWhere } } },
           },
         },
       },
@@ -30,7 +31,7 @@ export class TeacherPayoutRepository {
     });
     return items.map((item) => {
       const charge = item.subscription.charges[0];
-      const split = charge?.splits.find((candidate) => candidate.role === 'TEACHER' && candidate.walletId);
+      const split = charge?.splits.find((candidate) => candidate.role === 'TEACHER');
       return {
         id: item.id,
         subscriptionId: item.subscriptionId,
