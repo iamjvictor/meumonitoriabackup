@@ -99,6 +99,8 @@ export type PricePeriodQuote = {
   policyConfigured: boolean;
   isValid: boolean;
   monitorPlatformCents?: number | null;
+  /** Acréscimo próprio do combo sobre o curso (só no combo com preço próprio). */
+  comboExtraCents?: number | null;
 };
 
 export type PricingQuote = {
@@ -124,9 +126,14 @@ export function quoteGrossPricing(input: {
   monitorTeacherPercentage?: number | string;
   priceCents?: number;
   monitorPriceCents?: number;
+  /** Combo com preço próprio: venda = curso + acréscimo anual, acréscimo dividido 50/50. Ausente/null = fórmula curso + parcela da plataforma no monitor. */
+  comboExtraCents?: number | null;
 }, policy: PricingPolicy = {}): PricingQuote {
   assertCatalogInput(input.priceCents);
   assertCatalogInput(input.monitorPriceCents);
+  if (input.comboExtraCents !== undefined && input.comboExtraCents !== null
+    && (!Number.isSafeInteger(input.comboExtraCents) || input.comboExtraCents < 0)) throw new Error('INVALID_COMBO_EXTRA');
+  assertCatalogInput(input.comboExtraCents ?? undefined);
   const monitorUnits = teacherUnits(input.monitorTeacherPercentage ?? DEFAULT_MONITOR_TEACHER_PERCENTAGE);
   const monitorTeacherPercentage = monitorUnits / 10_000;
   const courseTeacherPercentage = COURSE_TEACHER_PERCENTAGE;
@@ -193,6 +200,32 @@ export function quoteGrossPricing(input: {
       suggestedSaleCents: suggestion, monitorPlatformCents,
       policyConfigured: floor !== null, isValid: monitor.isValid && course.isValid && (floor === null || (platform !== null && platform >= floor)),
     };
+  }
+  function combineOwnPrice(period: Period, course: PricePeriodQuote, monitor: PricePeriodQuote, extra: number): PricePeriodQuote {
+    const floor = policy.comboFloor?.[period] ?? null;
+    const extraTeacher = Math.round(extra / 2);
+    const extraPlatform = extra - extraTeacher;
+    const sale = course.saleCents === null ? null : course.saleCents + extra;
+    const teacher = course.teacherCents === null ? null : course.teacherCents + extraTeacher;
+    const platform = course.platformCents === null ? null : course.platformCents + extraPlatform;
+    // Menor venda (curso atual + acréscimo) cuja parte da plataforma atinge o piso: a plataforma fica com floor(extra/2).
+    const missing = floor === null || course.platformCents === null ? null : Math.max(0, floor - course.platformCents);
+    const minimum = missing === null || course.saleCents === null ? null : course.saleCents + 2 * missing;
+    const configuredSuggestion = policy.comboSuggestion?.[period] ?? null;
+    return {
+      saleCents: sale, teacherCents: teacher, platformCents: platform, platformFloorCents: floor, minimumSaleCents: minimum,
+      suggestedSaleCents: configuredSuggestion === null ? sale : Math.max(configuredSuggestion, minimum ?? 0),
+      monitorPlatformCents: monitor.platformCents, comboExtraCents: extra,
+      policyConfigured: floor !== null,
+      isValid: monitor.isValid && course.isValid && sale !== null && (floor === null || (platform !== null && platform >= floor)),
+    };
+  }
+  const ownExtra = input.comboExtraCents ?? null;
+  if (ownExtra !== null) {
+    const monthlyExtra = toMonthlyEquivalent(ownExtra);
+    const monthly = combineOwnPrice('monthly', courseMonthly, monitorMonthly, monthlyExtra);
+    const annual = combineOwnPrice('annual', courseAnnual, monitorAnnual, ownExtra);
+    return { ...common, monthly, annual, isValid: monitorMonthly.isValid && annual.isValid };
   }
   const monthly = combine('monthly', courseMonthly, monitorMonthly);
   const annual = combine('annual', courseAnnual, monitorAnnual);

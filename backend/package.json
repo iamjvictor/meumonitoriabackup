@@ -68,7 +68,8 @@
     "asaas:webhook:test-payment-created": "node --import tsx src/scripts/test-asaas-payment-created-webhook.ts",
     "asaas:webhook:test-account-approved": "node --import tsx src/scripts/test-asaas-account-status-webhook.ts",
     "payments:backfill": "node --import tsx src/scripts/backfill-payment-subscriptions.ts",
-    "test:tasks": "node --import tsx --import ./src/core/tasks/__tests__/test-env.ts --test src/core/tasks/__tests__/*.test.ts src/core/tasks/__tests__/helpers/*.test.ts src/core/tasks/*.test.ts src/core/tasks/handlers/*.test.ts"
+    "test:tasks": "node --import tsx --import ./src/core/tasks/__tests__/test-env.ts --test src/core/tasks/__tests__/*.test.ts src/core/tasks/__tests__/helpers/*.test.ts src/core/tasks/*.test.ts src/core/tasks/handlers/*.test.ts",
+    "test:public-courses": "node --import tsx --test src/modules/video-courses/__tests__/public-course-catalog.test.ts src/services/__tests__/teacher.service.public-courses.test.ts src/services/__tests__/teacher.service.cache.test.ts src/cache/__tests__/public-teacher-profile.cache.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

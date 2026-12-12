@@ -15,10 +15,10 @@ O PR em rascunho usa os pisos originais aprovados abaixo como padrão sem config
 | Produto | Piso mensal / anual da plataforma | Sugestão mensal / anual de venda |
 | --- | --- | --- |
 | Monitor com parceria padrão | 2990 / 28704 | 5980 / 57408 |
-| Curso | 7990 / 76704 | 26634 / 255680 |
-| Combo com monitor padrão | 9990 / 95904 | 29624 / 284384 |
+| Curso | 2697 / 25891 | 8990 / 86304 |
+| Combo com monitor padrão | 3697 / 35491 | 11980 / 115008 (fórmula padrão); combo próprio = curso + acréscimo 50/50 (ex.: 86304 + 19200 = 105504) |
 
-Valores em centavos. O percentual real do monitor determina a sugestão. Curso e combo têm referência mensal e preço anual de venda.
+Valores em centavos. Pisos de curso e combo aprovados pelo usuário em 12/12/2026 (antes 7990/76704 e 9990/95904). O percentual real do monitor determina a sugestão. Curso e combo têm referência mensal e preço anual de venda.
 
 | Variável opcional | Uso |
 | --- | --- |
