@@ -10,6 +10,7 @@ type PaymentSubscription = {
   studentId: string;
   providerSubscriptionId: string | null;
   isDetachedMonthlyPix?: boolean;
+  isDetachedAnnualPix?: boolean;
   environment: string;
   status: string;
   cancelAtPeriodEnd: boolean;
@@ -40,6 +41,8 @@ type Provider = {
   updateSubscription(input: { subscriptionId: string; amount: number; interval: 'MONTHLY' }): Promise<void>;
   cancelSubscription(input: { subscriptionId: string }): Promise<void>;
 };
+
+export class AnnualPixNotRecurringError extends Error {}
 
 export class PaymentSubscriptionProviderError extends Error {
   constructor() {
@@ -75,6 +78,7 @@ export class PaymentSubscriptionService {
 
     const item = subscription.items.find((candidate) => candidate.monitorId === monitorId && candidate.status === 'ACTIVE');
     if (!item) throw new Error('SUBSCRIPTION_ITEM_NOT_FOUND');
+    if (!subscription.providerSubscriptionId && subscription.isDetachedAnnualPix) throw new AnnualPixNotRecurringError();
     if (!subscription.providerSubscriptionId && !subscription.isDetachedMonthlyPix) throw new Error('PROVIDER_SUBSCRIPTION_NOT_FOUND');
 
     if (idempotencyKey && this.repository.findIdempotency) {

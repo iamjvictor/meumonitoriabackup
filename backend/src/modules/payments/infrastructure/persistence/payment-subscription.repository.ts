@@ -62,8 +62,16 @@ export class PaymentSubscriptionRepository {
     });
     if (!subscription) return null;
     const item = subscription.items.length === 1 ? subscription.items[0] : undefined;
-    const pixFingerprint = item && createHash('sha256').update(JSON.stringify({ monitorId: item.monitorId, interval: 'MONTHLY', billingType: 'PIX' })).digest('hex');
-    return { ...subscription, isDetachedMonthlyPix: subscription.order.billingInterval === 'MONTHLY' && Boolean(pixFingerprint) && subscription.order.requestFingerprint === pixFingerprint };
+    const { billingInterval, requestFingerprint } = subscription.order;
+    const pixFingerprint = item && createHash('sha256').update(JSON.stringify({
+      monitorId: item.monitorId, interval: billingInterval, billingType: 'PIX',
+    })).digest('hex');
+    const isPix = Boolean(pixFingerprint) && requestFingerprint === pixFingerprint;
+    return {
+      ...subscription,
+      isDetachedMonthlyPix: isPix && billingInterval === 'MONTHLY',
+      isDetachedAnnualPix: isPix && billingInterval === 'ANNUAL',
+    };
   }
 
   async detailForStudent(studentId: string, subscriptionId: string) {

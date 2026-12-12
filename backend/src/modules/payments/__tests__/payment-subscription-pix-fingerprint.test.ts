@@ -18,6 +18,11 @@ test('identifica Pix avulso mensal pelo fingerprint e não confunde cartão', as
   assert.equal((await repository.findForStudent('sub', 'student'))?.isDetachedMonthlyPix, false);
   fingerprint = hash({ monitorId, interval: 'MONTHLY', billingType: 'PIX' }); interval = 'ANNUAL';
   assert.equal((await repository.findForStudent('sub', 'student'))?.isDetachedMonthlyPix, false);
+  assert.equal((await repository.findForStudent('sub', 'student'))?.isDetachedAnnualPix, false);
+  fingerprint = hash({ monitorId, interval: 'ANNUAL', billingType: 'PIX' });
+  assert.equal((await repository.findForStudent('sub', 'student'))?.isDetachedAnnualPix, true);
+  fingerprint = hash({ monitorId, interval: 'ANNUAL' });
+  assert.equal((await repository.findForStudent('sub', 'student'))?.isDetachedAnnualPix, false);
 });
 
 test('persistência serializa cancelamento com webhook do mesmo pedido', async (t) => {
