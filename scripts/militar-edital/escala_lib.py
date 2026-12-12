@@ -5,27 +5,23 @@ import csv, hashlib, json, os, re, unicodedata
 SPEC = os.environ.get('MILITAR_SPEC_DIR', '/Users/joaovictor/OpenBot/Shared/Specs/militar-20261212')
 MAX_STATEMENT = 8000
 
-# ---- vínculo exato escola+ano -> (csv, prefixo da edição, especialidade, rótulo) ---------------------------------
-# Usado até existir vinculo-prova-edital.csv (Sênior). Só anos com edital aplicável (ano da edição = ano da prova).
-def school_of(exam_name, institution=''):
-    n = exam_name or ''
-    if 'Colégio Naval' in n or ' - CN - ' in n: return 'CN'
-    if 'Escola Naval' in n: return 'EN'
-    if 'EAMPE' in n or 'Aprendiz' in n: return 'EAM'
-    if 'EsPCEx' in n: return 'ESPCEX'
-    if n.startswith('ESA - ') or 'Sargentos das Armas' in n: return 'ESA'
-    return None
+# ---- vínculo prova->edital: ÚNICA fonte = vinculo-questao-edital.csv (Sênior, PR #38). Só estado "vinculado" entra. ----
+VINCULO_CSV = os.environ.get('MILITAR_VINCULO_CSV', os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv'))
 
-def vinculo(exam_name, exam_year, institution=''):
-    """-> dict(csv, edicao, especialidade, escola, criterio) ou None (sem edital aplicável / sem especialidade)."""
-    s, y = school_of(exam_name, institution), int(exam_year)
-    if s == 'CN' and 2022 <= y <= 2025: return dict(csv='marinha.csv', edicao=f'CPACN {y} ', especialidade='Comum (todas)', escola=s)
-    if s == 'EN' and 2022 <= y <= 2025: return dict(csv='marinha.csv', edicao=f'CPAEN {y} ', especialidade='Comum (todas)', escola=s)
-    if s == 'EAM' and 2023 <= y <= 2025: return dict(csv='marinha.csv', edicao=f'CPAEAM {y} ', especialidade='Comum (todas)', escola=s)
-    if s == 'ESPCEX' and y == 2026: return dict(csv='exercito.csv', edicao='EsPCEx 2026 ', especialidade='Comum (todas)', escola=s)
-    # ESA: só área Geral (as especialidades Música/Enfermagem têm programa próprio, sem vínculo por item)
-    if s == 'ESA' and y == 2026 and 'Área: Geral' in (exam_name or ''):
-        return dict(csv='exercito.csv', edicao='CFGS 2027 ', especialidade='Geral (todas as áreas)', escola=s)
+def load_vinculo(path=None):
+    with open(path or VINCULO_CSV, encoding='utf-8-sig', newline='') as f:
+        return {r['id']: r for r in csv.DictReader(f, delimiter=';')}
+
+_MARINHA = re.compile(r'^(CPACN|CPAEN|CPAEAM) (\d{4})$')
+def program_for(row):
+    """Linha do vínculo -> seletor do programa no CSV do edital, ou None (estado != vinculado, ou edição ainda sem catálogo nesta fase)."""
+    if row.get('estado') != 'vinculado': return None
+    ed, esc, esp = row['edicao_edital'], row['escola'], row.get('especialidade', '')
+    m = _MARINHA.match(ed)
+    if m: return dict(csv='marinha.csv', edicao=f'{ed} ', especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
+    if ed == 'CA EsPCEx 2026/27': return dict(csv='exercito.csv', edicao='EsPCEx 2026 ', especialidade='Comum (todas)', escola=esc, edicao_edital=ed)
+    if ed == 'CA 2026 (CFGS 2027)' and esp == 'Geral':  # especialidades Música/Enfermagem têm programa próprio
+        return dict(csv='exercito.csv', edicao='CFGS 2027 ', especialidade='Geral (todas as áreas)', escola=esc, edicao_edital=ed)
     return None
 
 def hkey(s): return hashlib.sha256(('escala-edital|' + s).encode()).hexdigest()
@@ -75,12 +71,13 @@ def decide(raw, entrada, catalog_lines):
     if raw.get('motivo_pre'): return 'abstencao', raw['motivo_pre'], 0
     if raw.get('erro'): return 'abstencao', 'erro do modelo', 0
     disc = raw.get('disciplina') or ''
-    if disc == 'FORA_DO_PROGRAMA': return 'abstencao', 'fora do programa', 0
     if disc in ('', 'ABSTER'): return 'abstencao', 'modelo: sem certeza na disciplina', 0
     en = float((raw.get('idioma') or {}).get('en', 0))
     if en >= 0.8 and 'ingl' not in fold(disc): return 'abstencao', 'conflito de idioma', 0
     reg = int(raw.get('registro') or 0)
-    if reg == 0: return 'abstencao', 'modelo: sem certeza na linha', 0
+    if reg == 0:
+        if int(raw.get('registro_b') or 0) == 0: return 'abstencao', 'fora do programa: nenhuma linha cobre o conteúdo (duas ordens)', 0
+        return 'abstencao', 'verificação: seleção instável (ordem invertida)', 0
     if reg not in catalog_lines: return 'abstencao', 'linha fora do catálogo', 0
     if int(raw.get('registro_b') or 0) != reg: return 'abstencao', 'verificação: seleção instável (ordem invertida)', 0
     v = raw.get('verificacao') or {}

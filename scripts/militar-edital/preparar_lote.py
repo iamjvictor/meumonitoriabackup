@@ -8,9 +8,10 @@ OUT = os.path.join(SPEC, 'escala'); os.makedirs(OUT, exist_ok=True)
 def w(name, text):
     p = os.path.join(OUT, name); fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f: f.write(text)
-csvs = {}; catalog = {}; sel = []
+csvs = {}; catalog = {}; sel = []; vinc = load_vinculo()
 for l in open(os.path.join(SPEC, 'itens.jsonl')):
-    d = json.loads(l); v = vinculo(d['exam_name'], d['exam_year'], d.get('institution', ''))
+    d = json.loads(l); row = vinc.get(d['id'])
+    v = program_for(row) if row else None
     if not v: continue
     csvs.setdefault(v['csv'], read_csv(v['csv']))
     key = program_key(v)

@@ -14,7 +14,10 @@ def raw(**k):
 class Guardas(unittest.TestCase):
     def test_fora_do_programa_constituicao(self):  # caso real: Constituição classificada em Gramática
         e = ent('Segundo a Constituição Federal, são direitos fundamentais do cidadão a liberdade e a igualdade. Assinale a correta.')
-        self.assertEqual(decide(raw(disciplina='FORA_DO_PROGRAMA', registro=0), e, LINES)[:2], ('abstencao', 'fora do programa'))
+        # nenhuma linha cobre o conteúdo, nas duas ordens das opções => fora do programa
+        self.assertEqual(decide(raw(registro=0, registro_b=0), e, LINES)[:2], ('abstencao', 'fora do programa: nenhuma linha cobre o conteúdo (duas ordens)'))
+        # só uma das ordens escolhe linha => instável, não "fora do programa"
+        self.assertEqual(decide(raw(registro=0, registro_b=10), e, LINES)[1], 'verificação: seleção instável (ordem invertida)')
     def test_modelo_insiste_em_gramatica_mas_verificacao_barra(self):
         e = ent('Segundo a Constituição Federal, são direitos fundamentais a liberdade e a igualdade.')
         r = raw(verificacao={'cobra': 'NAO', 'conteudo_citado': 'direitos fundamentais', 'justificativa': 'trata de direito constitucional'})
@@ -47,14 +50,22 @@ class Guardas(unittest.TestCase):
         self.assertEqual(decide(raw(disciplina='ABSTER'), e, LINES)[0], 'abstencao')
 
 class Vinculo(unittest.TestCase):
-    def test_vinculos(self):
-        self.assertEqual(vinculo('SSPM - CN - Aluno do Colégio Naval Dia 1 - 2023', 2023)['edicao'], 'CPACN 2023 ')
-        self.assertIsNone(vinculo('SSPM - CN - Aluno do Colégio Naval Dia 1 - 2021', 2021))
-        self.assertEqual(vinculo('SSPM - Escola Naval - Aspirante da Escola Naval - Prova 1 - 2023', 2023)['edicao'], 'CPAEN 2023 ')
-        self.assertEqual(vinculo('ESA - ESA - Sargento - Área: Geral - 2026', 2026)['especialidade'], 'Geral (todas as áreas)')
-        self.assertIsNone(vinculo('ESA - ESA - Sargento - Área: Música - 2026', 2026))
-        self.assertIsNone(vinculo('ESA - ESA - Sargento - Área: Geral - 2019', 2019))
-        self.assertIsNone(vinculo('ITA - ITA - Engenheiro - 2020', 2020))
+    def test_program_for(self):
+        r = lambda **k: dict(dict(estado='vinculado', escola='CN', especialidade='', edicao_edital='CPACN 2023'), **k)
+        self.assertEqual(program_for(r())['edicao'], 'CPACN 2023 ')
+        self.assertEqual(program_for(r(escola='ESA', edicao_edital='CA 2026 (CFGS 2027)', especialidade='Geral'))['especialidade'], 'Geral (todas as áreas)')
+        self.assertIsNone(program_for(r(escola='ESA', edicao_edital='CA 2026 (CFGS 2027)', especialidade='Músico')))
+        for estado in ('sem edital do ano', 'ambíguo', 'pendente: sem caderno', 'ambíguo por item'):
+            self.assertIsNone(program_for(r(estado=estado)))
+        self.assertIsNone(program_for(r(escola='ITA', edicao_edital='ITA 2026')))
+    def test_lotes_so_de_questoes_vinculadas(self):
+        d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-entrada.jsonl')))
+        if not lotes or not os.path.exists(VINCULO_CSV): self.skipTest('sem lotes/vínculo')
+        vin = load_vinculo()
+        for p in lotes:
+            for l in open(p):
+                e = json.loads(l); row = vin[e['id']]
+                self.assertEqual(row['estado'], 'vinculado'); self.assertIsNotNone(program_for(row))
 
 class Proposta(unittest.TestCase):
     """Integração sobre os lotes reais (se já gerados): caminho literal no CSV do edital, IDs únicos, métricas."""

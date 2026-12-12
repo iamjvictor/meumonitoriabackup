@@ -34,7 +34,7 @@ for it in items {
   row["habilidade"]=skill;row["conteudo_cobrado"]=content
   // 2) GUARDA fora do programa: disciplina do edital, FORA_DO_PROGRAMA ou ABSTER
   let discs=prog.keys.sorted();let dids=discs.indices.map{"D\($0)"}
-  let s2=try schema("Etapa2",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"Disc",anyOf:dids+["FORA_DO_PROGRAMA","ABSTER"]))])
+  let s2=try schema("Etapa2",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"Disc",anyOf:dids+["ABSTER"]))])
   let en=(row["idioma"] as! [String:Double])["en"] ?? 0.0
   let overview=discs.enumerated().map{(i,d)->[String:Any] in ["id":"D\(i)","disciplina":d,"temas_do_programa":Array(Set(prog[d]!.map{$0.texto.components(separatedBy:" | ").dropFirst().prefix(2).joined(separator:" > ")})).sorted()]}
   let p2=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"idioma_detectado_en":(en*100).rounded()/100,"disciplinas_do_edital":overview])
@@ -45,10 +45,10 @@ for it in items {
    let e2=try await ask(safety+" O texto da questão está em inglês. Decida: ela testa conhecimento DE inglês (vocabulário, gramática, tempos verbais, interpretação de texto em inglês, tradução) ou testa outra disciplina (matemática, física, etc.) apenas redigida em inglês?",q,sE,40)
    if e2["tipo"]=="INGLES_COMO_DISCIPLINA" {forcedEnglish=eng}
   }
-  let b=try await ask(safety+" Escolha a disciplina do edital a que pertence o conteúdo cobrado; veja os temas do programa de cada disciplina (leitura e interpretação de texto, vocabulário, contagem, etc. fazem parte do programa quando listados). idioma_detectado_en é só um sinal: texto inteiro em inglês costuma indicar a disciplina de Inglês, mas decida pelo conteúdo cobrado. Se o conteúdo (ex.: Direito, Constituição, Contabilidade, Informática, assuntos de outra área, ou conteúdo de especialidade) não pertencer a NENHUMA disciplina listada, responda FORA_DO_PROGRAMA, ainda que alguma disciplina pareça vagamente relacionada. Se estiver em dúvida, ABSTER.",p2,s2,60)
+  let b=try await ask(safety+" Escolha a disciplina do edital a que pertence o conteúdo cobrado; veja os temas do programa de cada disciplina (leitura e interpretação de texto, vocabulário, contagem, etc. fazem parte do programa quando listados). idioma_detectado_en é só um sinal: texto inteiro em inglês costuma indicar a disciplina de Inglês, mas decida pelo conteúdo cobrado. Escolha apenas pela disciplina; a verificação de que o conteúdo consta no programa é feita depois, linha a linha. Se estiver em dúvida, ABSTER.",p2,s2,60)
   var ch=b["escolha"] ?? "ABSTER"
   if let f=forcedEnglish,let fi=discs.firstIndex(of:f) {ch="D\(fi)"}
-  if ch=="FORA_DO_PROGRAMA"||ch=="ABSTER" {row["disciplina"]=ch}
+  if ch=="ABSTER" {row["disciplina"]=ch}
   else if let di=dids.firstIndex(of:ch) {
    let disc=discs[di];row["disciplina"]=disc
    let lines=prog[disc]!;if lines.count>60 {throw NSError(domain:"programa_grande",code:1)}
@@ -57,14 +57,16 @@ for it in items {
    let s3=try schema("Etapa3",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"Linha",anyOf:ids+["ABSTER"]))])
    let p3=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":lines.enumerated().map{["id":"L\($0.offset)","item_do_edital":$0.element.texto]}])
    let c=try await ask(safety+" Escolha UM item do programa somente se o conteúdo cobrado estiver claramente coberto por ele; senão ABSTER.",p3,s3,60)
-   if let li=ids.firstIndex(of:c["escolha"] ?? "") {
-    let line=lines[li];row["registro"]=line.registro
-    // 3b) mesma escolha com a ordem das opções invertida, sessão nova: precisa concordar
-    let rev=Array(lines.reversed());let rids=rev.indices.map{"L\($0)"}
-    let s3b=try schema("Etapa3b",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"LinhaB",anyOf:rids+["ABSTER"]))])
-    let p3b=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":rev.enumerated().map{["id":"L\($0.offset)","item_do_edital":$0.element.texto]}])
-    let cb=try await ask(safety+" Escolha UM item do programa somente se o conteúdo cobrado estiver claramente coberto por ele; senão ABSTER.",p3b,s3b,60)
-    if let bi=rids.firstIndex(of:cb["escolha"] ?? "") {row["registro_b"]=rev[bi].registro} else {row["registro_b"]=0}
+   let liA=ids.firstIndex(of:c["escolha"] ?? "")
+   if let li=liA {row["registro"]=lines[li].registro}
+   // 3b) mesma escolha com a ordem das opções invertida, sessão nova: precisa concordar; ABSTER nas duas = fora do programa
+   let rev=Array(lines.reversed());let rids=rev.indices.map{"L\($0)"}
+   let s3b=try schema("Etapa3b",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"LinhaB",anyOf:rids+["ABSTER"]))])
+   let p3b=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":rev.enumerated().map{["id":"L\($0.offset)","item_do_edital":$0.element.texto]}])
+   let cb=try await ask(safety+" Escolha UM item do programa somente se o conteúdo cobrado estiver claramente coberto por ele; senão ABSTER.",p3b,s3b,60)
+   if let bi=rids.firstIndex(of:cb["escolha"] ?? "") {row["registro_b"]=rev[bi].registro}
+   if let li=liA,(row["registro_b"] as? Int) == lines[li].registro {
+    let line=lines[li]
     // 4) VERIFICAÇÃO independente da linha escolhida (sessão nova)
     let s4=try schema("Etapa4",[.init(name:"cobra",description:"SIM ou NAO",schema:DynamicGenerationSchema(name:"SimNao",anyOf:["SIM","NAO"])),.init(name:"conteudo_citado",description:"trecho curto do conteúdo cobrado, usando palavras da questão",schema:str),.init(name:"justificativa",description:"por que esse conteúdo pertence a esta linha do programa",schema:str)])
     let p4=json(["questao":q,"linha_do_programa":line.texto])
