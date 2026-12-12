@@ -36,12 +36,12 @@ export class AsaasCheckoutProvider implements PaymentProvider {
       throw new Error('maxInstallmentCount must be an integer between 1 and 21');
     }
     const items = command.items?.map((item) => ({
-      name: item.name,
+      name: checkoutItemName(item.name),
       description: item.description,
       quantity: item.quantity,
       value: item.unitAmountCents / 100,
     })) ?? [{
-      name: command.monitorName,
+      name: checkoutItemName(command.monitorName),
       description: command.description,
       quantity: 1,
       value: command.amountCents / 100,
@@ -101,4 +101,17 @@ export class AsaasCheckoutProvider implements PaymentProvider {
 function buildCheckoutUrl(environment: 'sandbox' | 'production', checkoutId: string) {
   const origin = environment === 'sandbox' ? 'https://sandbox.asaas.com' : 'https://asaas.com';
   return `${origin}/checkoutSession/show/${encodeURIComponent(checkoutId)}`;
+}
+
+// O limite de 30 do item foi observado no sandbox (30 aceito, 31 recusado).
+// Conte unidades UTF-16 de forma conservadora e nunca corte um grafema ao meio.
+function checkoutItemName(name: string): string {
+  if (name.length <= 30) return name;
+  const segmenter = new Intl.Segmenter('pt-BR', { granularity: 'grapheme' });
+  let prefix = '';
+  for (const { segment } of segmenter.segment(name)) {
+    if (prefix.length + segment.length > 29) break;
+    prefix += segment;
+  }
+  return `${prefix.trimEnd()}…`;
 }
