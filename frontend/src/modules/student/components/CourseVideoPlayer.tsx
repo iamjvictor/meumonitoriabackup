@@ -2,6 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, PlayCircle } from 'lucide-react';
+import { HLS_ABR_CONFIG, hlsXhrSetup, levelLabel } from '../lib/hlsAuth';
+import { StudentCourseService } from '../services/student-course.service';
+
+const HEARTBEAT_INTERVAL_MS = 60_000;
 
 interface CourseVideoPlayerProps {
   playbackUrl: string | null;
@@ -9,9 +13,11 @@ interface CourseVideoPlayerProps {
   posterUrl?: string | null;
   loading?: boolean;
   error?: string;
+  courseId?: string;
+  lessonId?: string;
 }
 
-export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = false, error }: CourseVideoPlayerProps) {
+export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = false, error, courseId, lessonId }: CourseVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playerError, setPlayerError] = useState('');
 
@@ -20,20 +26,58 @@ export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = fal
     if (!video || !playbackUrl) return;
     let disposed = false;
     let hls: { destroy: () => void } | null = null;
+    let levelHeight: () => number | undefined = () => undefined;
     setPlayerError('');
+
+    // Heartbeat de observabilidade: a cada 60 s tocando, ao pausar e ao sair. Acumulados desde a abertura da aula.
+    let watchedMs = 0;
+    let bufferingMs = 0;
+    let playingSince: number | null = null;
+    let waitingSince: number | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const closePlaying = () => { if (playingSince !== null) { watchedMs += Date.now() - playingSince; playingSince = null; } };
+    const closeWaiting = () => { if (waitingSince !== null) { bufferingMs += Date.now() - waitingSince; waitingSince = null; } };
+    const beat = () => {
+      if (!courseId || !lessonId) return;
+      const liveWatched = watchedMs + (playingSince !== null ? Date.now() - playingSince : 0);
+      const liveBuffering = bufferingMs + (waitingSince !== null ? Date.now() - waitingSince : 0);
+      StudentCourseService.heartbeat(courseId, lessonId, {
+        positionSeconds: Math.round(video.currentTime || 0),
+        watchedSeconds: Math.round(liveWatched / 1000),
+        level: levelLabel(levelHeight() ?? video.videoHeight),
+        bufferingMs: Math.round(liveBuffering),
+      });
+    };
+    const onPlaying = () => {
+      closeWaiting();
+      if (playingSince === null) playingSince = Date.now();
+      if (!timer) timer = setInterval(beat, HEARTBEAT_INTERVAL_MS);
+    };
+    const onWaiting = () => { if (waitingSince === null) waitingSince = Date.now(); };
+    const onStop = () => {
+      closeWaiting();
+      beat();
+      closePlaying();
+      if (timer) { clearInterval(timer); timer = null; }
+    };
+    const onHidden = () => { if (document.visibilityState === 'hidden' && playingSince !== null) beat(); };
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('waiting', onWaiting);
+    video.addEventListener('pause', onStop);
+    video.addEventListener('ended', onStop);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onStop);
 
     const attach = async () => {
       const { default: Hls } = await import('hls.js');
       if (disposed) return;
       if (Hls.isSupported()) {
         const instance = new Hls({
-          xhrSetup: (xhr) => {
-            xhr.withCredentials = true;
-            const accessToken = window.localStorage.getItem('mm_access_token');
-            if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-          },
+          ...HLS_ABR_CONFIG,
+          xhrSetup: (xhr: XMLHttpRequest, url: string) => hlsXhrSetup(xhr, url),
         });
         hls = instance;
+        levelHeight = () => instance.levels?.[instance.currentLevel]?.height;
         instance.on(Hls.Events.ERROR, (_event, data) => {
           if (data.fatal) setPlayerError('Não foi possível reproduzir este vídeo agora. Tente novamente.');
         });
@@ -51,11 +95,19 @@ export function CourseVideoPlayer({ playbackUrl, title, posterUrl, loading = fal
 
     return () => {
       disposed = true;
+      if (playingSince !== null) onStop();
+      else if (timer) clearInterval(timer);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('waiting', onWaiting);
+      video.removeEventListener('pause', onStop);
+      video.removeEventListener('ended', onStop);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onStop);
       hls?.destroy();
       video.removeAttribute('src');
       video.load();
     };
-  }, [playbackUrl]);
+  }, [playbackUrl, courseId, lessonId]);
 
   const message = error || playerError;
 
