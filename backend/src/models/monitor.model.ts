@@ -51,6 +51,7 @@ export const updateMonitorSchema = z.object({
   description: z.string().trim().max(500).optional().nullable(),
   avatarUrl: z.string().trim().optional().nullable(),
   detailedDescription: z.string().trim().max(2000).optional().nullable(),
+  priceCents: z.number().int().min(500, 'O preço mensal deve ser de pelo menos R$ 5,00.').max(100_000_000).optional(),
   status: z.enum(['DRAFT', 'READY_TO_PUBLISH', 'PUBLISHED', 'PAUSED', 'ARCHIVED']).optional(),
 });
 
