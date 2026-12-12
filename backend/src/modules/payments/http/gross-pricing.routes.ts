@@ -8,11 +8,14 @@ import { MAX_CATALOG_PRICE_CENTS, quoteGrossPricing } from '../domain/gross-pric
 import { loadGrossPricingPolicy } from '../gross-pricing-policy.js';
 
 const cents = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().positive().max(MAX_CATALOG_PRICE_CENTS));
+// Acréscimo anual do combo próprio (curso.comboExtraAnnualCents); 0 = combo pelo preço do curso.
+const extraCents = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(MAX_CATALOG_PRICE_CENTS));
 const quoteQuery = z.object({
   type: z.enum(['MONITOR', 'COURSE', 'COMBO']),
   priceCents: cents.optional(),
   monitorPriceCents: cents.optional(),
-}).strict().refine((input) => input.type === 'COMBO' || input.monitorPriceCents === undefined);
+  comboExtraCents: extraCents.optional(),
+}).strict().refine((input) => input.type === 'COMBO' || (input.monitorPriceCents === undefined && input.comboExtraCents === undefined));
 
 export async function grossPricingRoutes(app: FastifyInstance, dependencies: {
   auth?: typeof authMiddleware;

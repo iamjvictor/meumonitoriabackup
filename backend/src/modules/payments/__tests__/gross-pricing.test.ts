@@ -248,3 +248,52 @@ test('combo próprio respeita o piso do combo e informa a venda mínima', () => 
   assert.equal(quoteGrossPricing({ type: 'COURSE', priceCents: courseMinimum }, proposed).isValid, true);
   assert.equal(quoteGrossPricing({ type: 'COURSE', priceCents: courseMinimum - 1 }, proposed).isValid, false);
 });
+
+test('cotação HTTP do combo aceita comboExtraCents e devolve o combo próprio (curso + acréscimo), igual ao offer-preview', async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  app.setErrorHandler(createErrorHandler(() => undefined));
+  await app.register(grossPricingRoutes, {
+    prefix: '/pricing',
+    auth: async (request: FastifyRequest) => { request.user = { id: 'teacher-test', role: 'teacher', emailVerified: true }; },
+    findTeacher: async () => ({ teacherPercentage: '50.0000' }),
+  });
+  const get = async (query: string) => app.inject('/pricing/quote?' + query);
+  const base = 'type=COMBO&priceCents=86304&monitorPriceCents=5990';
+
+  const own = await get(base + '&comboExtraCents=19200');
+  assert.equal(own.statusCode, 200, own.body);
+  const annual = own.json().data.annual;
+  assert.deepEqual(
+    [annual.saleCents, annual.teacherCents, annual.platformCents, annual.platformFloorCents, annual.minimumSaleCents, annual.comboExtraCents],
+    [105504, 70013, 35491, 35491, 105504, 19200],
+  );
+  assert.equal(own.json().data.monthly.saleCents, 10990);
+  assert.equal(own.json().data.isValid, true);
+
+  const below = await get(base + '&comboExtraCents=19199');
+  assert.equal(below.statusCode, 200);
+  assert.equal(below.json().data.isValid, false);
+  assert.equal(below.json().data.annual.minimumSaleCents, 105504);
+
+  const zero = await get(base + '&comboExtraCents=0');
+  assert.equal(zero.statusCode, 200);
+  assert.equal(zero.json().data.annual.saleCents, 86304);
+  assert.equal(zero.json().data.isValid, false);
+
+  // Sem o acréscimo, a cotação mantém a fórmula antiga (curso + parcela da plataforma no monitor).
+  const legacy = await get(base);
+  assert.equal(legacy.statusCode, 200);
+  assert.equal(legacy.json().data.annual.comboExtraCents, undefined);
+  assert.notEqual(legacy.json().data.annual.saleCents, 105504);
+
+  for (const query of [
+    'type=COURSE&priceCents=86304&comboExtraCents=19200',
+    'type=MONITOR&priceCents=5990&comboExtraCents=0',
+    base + '&comboExtraCents=-1',
+    base + '&comboExtraCents=1.5',
+    base + '&comboExtraCents=100000001',
+  ]) {
+    assert.equal((await get(query)).statusCode, 422, query);
+  }
+});
