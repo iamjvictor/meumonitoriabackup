@@ -12,7 +12,7 @@ export type PublicCourseRow = {
   monitorId: string | null;
   monitor: { name: string } | null;
   modules: Array<{ _count: { lessons: number } }>;
-  // Coluna prevista combo_extra_annual_cents (ainda não existe no schema; entra no merge).
+  // video_courses.combo_extra_annual_cents: null = sem combo próprio na vitrine.
   comboExtraAnnualCents?: number | null;
 };
 
@@ -44,10 +44,10 @@ export function monthlyReferenceCents(annualCents: number): number {
   return Math.floor((annualCents * 5 + 47) / 48);
 }
 
-// Ponto único de cálculo do combo. Hoje lê o campo quando existir; sem valor, combo = null.
+// Ponto único de cálculo do combo: mesma regra do domínio de preços (acréscimo >= 0; 0 = combo pelo preço do curso; null = sem combo).
 export function resolveComboExtraAnnualCents(row: Pick<PublicCourseRow, 'comboExtraAnnualCents'>): number | null {
   const extra = row.comboExtraAnnualCents;
-  return Number.isInteger(extra) && (extra as number) > 0 ? (extra as number) : null;
+  return Number.isInteger(extra) && (extra as number) >= 0 ? (extra as number) : null;
 }
 
 export function publicCourseCoverUrl(coverKey: string | null, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): string | null {

@@ -220,6 +220,7 @@ export class TeacherRepository {
         description: true,
         coverKey: true,
         priceCents: true,
+        comboExtraAnnualCents: true,
         monitorId: true,
         monitor: { select: { name: true } },
         modules: { select: { _count: { select: { lessons: true } } } },
