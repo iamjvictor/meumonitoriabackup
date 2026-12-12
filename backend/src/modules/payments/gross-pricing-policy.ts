@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { MAX_CATALOG_PRICE_CENTS, type PricingPolicy } from './domain/gross-pricing.js';
 import { calculateAnnualPriceCents } from './domain/annual-plan-price.js';
 
-const COURSE_BASE_FLOOR_MONTHLY_CENTS = 7990;
-const COMBO_BASE_FLOOR_MONTHLY_CENTS = 9990;
+const COURSE_BASE_FLOOR_MONTHLY_CENTS = 2697;
+const COMBO_BASE_FLOOR_MONTHLY_CENTS = 3697;
 const cents = z.coerce.number().int().positive().max(MAX_CATALOG_PRICE_CENTS).optional();
 export const pricingPolicyEnvFields = {
   PRICING_COURSE_PLATFORM_FLOOR_MONTHLY_CENTS: z.coerce.number().int().min(COURSE_BASE_FLOOR_MONTHLY_CENTS).max(MAX_CATALOG_PRICE_CENTS).optional(),

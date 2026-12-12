@@ -217,7 +217,7 @@ test('offer preview uses monitor annual price and exposes the teacher split only
     assert.equal(response.statusCode, 200, response.body);
     const { pricing, ...existingFields } = response.json().data;
     assert.equal(pricing.annual.policyConfigured, true);
-    assert.equal(pricing.annual.platformFloorCents, 95_904);
+    assert.equal(pricing.annual.platformFloorCents, 35_491);
     assert.equal(pricing.annual.saleCents, 284_432);
     assert.equal(pricing.annual.platformCents, 105_456);
     assert.deepEqual(existingFields, {
