@@ -8,7 +8,7 @@ import { canonicalBankSubject, mapToEdital } from './subjects.js';
 const edition = (overrides: Partial<Edition>): Edition => ({
   family: 'CPACN', school: 'CN', edition: 'CPACN 2023', titleYear: 2023, applicationYear: 2023, yearEvidence: 'calendário',
   source: 'oficial', programFile: 'marinha.csv', programContest: 'Colégio Naval (CPACN)', programEdition: 'CPACN 2023',
-  structureSchool: 'Colégio Naval', structureEdition: 'CPACN 2023', ...overrides,
+  structureSchool: 'Colégio Naval', structureEdition: 'CPACN 2023', bankYear: null, bankYearEvidence: '', ...overrides,
 });
 const structure = (rows: Array<[string, string, string, number]>, edicao = 'CPACN 2023', escola = 'Colégio Naval'): StructureRow[] =>
   rows.map(([modalidade, dia, materia, n]) => ({ escola, edicao, modalidade_especialidade: modalidade, dia_fase: dia, materia, n_objetivas: n, n_discursivas: 0 }));
@@ -69,6 +69,14 @@ test('vínculo exige uma única edição pelas duas leituras do ano ou caderno c
   assert.equal(linkProva({ ...itaProva, year: 2024 }, ita).state, 'ambíguo');
   assert.equal(linkProva({ ...itaProva, year: 2019 }, ita).state, 'sem edital do ano');
 
+  const itaRule = ita.map((item) => ({ ...item, bankYear: 'aplicacao' as const, bankYearEvidence: 'Vestibular N aplicado em N-1' }));
+  const byRule = linkProva({ ...itaProva, year: 2021 }, itaRule);
+  assert.equal(byRule.state, 'vinculado');
+  assert.equal(byRule.edition?.edition, 'ITA 2022');
+  assert.match(byRule.criterion, /aplicação/);
+  assert.equal(linkProva({ ...itaProva, year: 2022 }, itaRule).state, 'sem edital do ano', 'ITA 2023 não obtido');
+  assert.throws(() => linkProva(itaProva, [itaRule[0]!, { ...itaRule[1]!, bankYear: 'titulo' }]), /convenções/);
+
   const eags = [
     edition({ family: 'EAGS', edition: 'EAGS 2022', titleYear: 2022, applicationYear: 2021 }),
     edition({ family: 'EAGS', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022 }),
@@ -102,7 +110,11 @@ test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edita
 
   const dayOne = prova('SSPM - CN - Aluno do Colégio Naval Dia 1 - 2023', 2023, 'CN');
   const exact = conferProva(dayOne, linkProva(dayOne, [cnEdition]), new Map([['Matemática', 20]]), rows, []);
-  assert.deepEqual(exact.map((row) => [row.editalSubject, row.state]), [['Inglês', 'faltam 20'], ['Matemática', 'bate']]);
+  assert.deepEqual(exact.map((row) => [row.editalSubject, row.state]), [['Inglês', 'lacuna de cadastro'], ['Matemática', 'bate']]);
+  const short = conferProva(dayOne, linkProva(dayOne, [cnEdition]), new Map([['Matemática', 18], ['Língua Inglesa', 20]]), rows, []);
+  assert.deepEqual(short.map((row) => row.state), ['bate', 'faltam 2']);
+  const noProgram = conferProva(dayOne, linkProva(dayOne, [edition({ programFile: '', structureSchool: '' })]), new Map([['Matemática', 3]]), [], []);
+  assert.deepEqual(noProgram.map((row) => row.state), ['estrutura pendente'], 'edital sem programa não gera matéria fora do edital');
 
   const missing = conferProva({ ...dayOne, year: 2019 }, linkProva({ ...dayOne, year: 2019 }, [cnEdition]), new Map([['Matemática', 3]]), rows, []);
   assert.deepEqual(missing.map((row) => row.state), ['sem edital']);
@@ -168,4 +180,7 @@ test('catálogo de edições rejeita duplicata, ano inválido e fonte desconheci
   assert.throws(() => parseEditions(`${header}\n${row}\n${row}`), /duplicada/);
   assert.throws(() => parseEditions(`${header}\n${row.replace(';2023;2023;', ';23;2023;')}`), /ano_titulo inválido/);
   assert.throws(() => parseEditions(`${header}\n${row.replace('oficial', 'blog')}`), /Fonte inválida/);
+  const withConvention = parseEditions(`${header};ano_banco;evidencia_ano_banco\n${row};aplicacao;regra do edital`);
+  assert.equal(withConvention[0]?.bankYear, 'aplicacao');
+  assert.throws(() => parseEditions(`${header};ano_banco;evidencia_ano_banco\n${row};talvez;x`), /ano_banco inválido/);
 });

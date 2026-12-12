@@ -20,6 +20,11 @@ export function parseEditions(input: string): Edition[] {
     if (!/^\d{4}$/.test(value)) throw new Error(`${field} inválido: ${value}`);
     return Number(value);
   };
+  const bankYear = (value: string) => {
+    if (value === '') return null;
+    if (value !== 'titulo' && value !== 'aplicacao') throw new Error(`ano_banco inválido: ${value}`);
+    return value;
+  };
   const editions = table(input).map((row) => {
     const titleYear = year(row.ano_titulo!, 'ano_titulo');
     if (titleYear === null) throw new Error(`Edição sem ano do título: ${row.edicao}`);
@@ -29,6 +34,7 @@ export function parseEditions(input: string): Edition[] {
       applicationYear: year(row.ano_aplicacao!, 'ano_aplicacao'), yearEvidence: row.evidencia_ano!, source: row.fonte,
       programFile: row.programa_arquivo!, programContest: row.programa_concurso!, programEdition: row.programa_edicao!,
       structureSchool: row.estrutura_escola!, structureEdition: row.estrutura_edicao!,
+      bankYear: bankYear(row.ano_banco ?? ''), bankYearEvidence: row.evidencia_ano_banco ?? '',
     } satisfies Edition;
   });
   const names = new Set<string>();

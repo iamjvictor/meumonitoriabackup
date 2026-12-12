@@ -13,6 +13,9 @@ export type Edition = {
   programEdition: string;
   structureSchool: string;
   structureEdition: string;
+  /** Convenção documentada do ano do banco para a família; null = indeterminada (usa as duas leituras). */
+  bankYear: 'titulo' | 'aplicacao' | null;
+  bankYearEvidence: string;
 };
 
 export type Prova = {
@@ -123,13 +126,20 @@ export function linkProva(prova: Prova, editions: Edition[], cadernoEditions: st
     return { state: 'ambíguo', edition: null, candidates: confirmed, criterion: `cadernos conferidos apontam edições diferentes: ${confirmed.join(', ')}` };
   }
 
-  const byTitle = family.filter((edition) => edition.titleYear === prova.year);
-  const byApplication = family.filter((edition) => edition.applicationYear === prova.year);
+  const conventions = [...new Set(family.map((edition) => edition.bankYear).filter(Boolean))];
+  if (conventions.length > 1) throw new Error(`Família ${prova.family} com convenções de ano do banco divergentes`);
+  const convention = conventions[0] ?? null;
+  const useTitle = convention !== 'aplicacao';
+  const useApplication = convention !== 'titulo';
+  const byTitle = useTitle ? family.filter((edition) => edition.titleYear === prova.year) : [];
+  const byApplication = useApplication ? family.filter((edition) => edition.applicationYear === prova.year) : [];
   const sameYearFamily = family.length > 0 && family.every((edition) => edition.applicationYear === edition.titleYear);
   const candidates = new Map<string, Edition | null>();
   for (const edition of [...byTitle, ...byApplication]) candidates.set(edition.edition, edition);
-  if (!byTitle.length) candidates.set(`${prova.family} ${prova.year} pelo título (não obtida)`, null);
-  if (!sameYearFamily && !byApplication.length) candidates.set(`${prova.family} aplicada em ${prova.year} (não obtida)`, null);
+  if (useTitle && !byTitle.length) candidates.set(`${prova.family} ${prova.year} pelo título (não obtida)`, null);
+  if (useApplication && (convention === 'aplicacao' || !sameYearFamily) && !byApplication.length) {
+    candidates.set(`${prova.family} aplicada em ${prova.year} (não obtida)`, null);
+  }
 
   const names = [...candidates.keys()].sort();
   const real = [...candidates.values()].filter((edition): edition is Edition => !!edition);
@@ -138,7 +148,9 @@ export function linkProva(prova: Prova, editions: Edition[], cadernoEditions: st
   }
   if (candidates.size === 1) {
     const edition = real[0]!;
-    const how = sameYearFamily ? 'ano do título = ano de aplicação no edital' : 'ano coincide com título e aplicação';
+    const how = convention === 'aplicacao' ? `ano do banco = ano de aplicação (${edition.bankYearEvidence})`
+      : convention === 'titulo' ? `ano do banco = ano do título (${edition.bankYearEvidence})`
+        : sameYearFamily ? 'ano do título = ano de aplicação no edital' : 'ano coincide com título e aplicação';
     return { state: 'vinculado', edition, candidates: names, criterion: `${how} (${edition.yearEvidence})` };
   }
   return {

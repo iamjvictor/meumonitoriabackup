@@ -10,7 +10,7 @@ export type ProgramRow = { file: string; concurso: string; edicao: string; espec
 
 export type CountState =
   | 'bate' | `faltam ${number}` | `sobram ${number}` | 'matéria fora do edital' | 'sem edital'
-  | 'estrutura pendente' | 'edital não define quantidade';
+  | 'estrutura pendente' | 'edital não define quantidade' | 'lacuna de cadastro';
 
 /** Famílias cujo edital (IE) não fixa número de questões por disciplina. */
 export const NO_QUANTITY_FAMILIES = new Set(['EAGS', 'CFS']);
@@ -67,8 +67,10 @@ export type CountRow = {
   parts: Array<{ subject: string; count: number; rule: string }>;
 };
 
+/** Matéria prevista sem nenhum item no banco é lacuna de cadastro, não divergência de contagem. */
 const quantityState = (bank: number, expected: number): CountState =>
-  bank === expected ? 'bate' : bank < expected ? `faltam ${expected - bank}` : `sobram ${bank - expected}`;
+  bank === 0 && expected > 0 ? 'lacuna de cadastro'
+    : bank === expected ? 'bate' : bank < expected ? `faltam ${expected - bank}` : `sobram ${bank - expected}`;
 
 /** Conferência por prova, ano e matéria. A soma de `bank` é exatamente o número de questões da prova. */
 export function conferProva(
@@ -84,6 +86,11 @@ export function conferProva(
       parts: [{ subject, count: bank, rule: 'sem edital vinculado' }] }));
   }
   const edital = editalSubjects(prova, link.edition, structure, program);
+  if (edital.source === 'nenhum') {
+    return sortedBank.map(([subject, bank]) => ({ ...base, bankSubject: subject, editalSubject: null,
+      normalizationRule: 'edital vinculado sem programa nem estrutura extraídos', bank, expected: null, discursive: null,
+      state: 'estrutura pendente', source: 'nenhum', parts: [{ subject, count: bank, rule: 'edital sem programa extraído' }] }));
+  }
   const grouped = new Map<string, { bank: number; subjects: string[]; rules: string[]; parts: CountRow['parts'] }>();
   const rows: CountRow[] = [];
   for (const [subject, bank] of sortedBank) {
