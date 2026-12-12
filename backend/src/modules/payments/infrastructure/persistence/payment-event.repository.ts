@@ -1,5 +1,5 @@
 import { observedPaymentSplitWhere } from './observed-payment-split.js';
-import { lockAccessProjection, paidAccessItemWhere } from './payment-access-projection.js';
+import { findRemainingPaidAccess, lockAccessProjection } from './payment-access-projection.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
 import { enqueueOptionalEmails, transactionWithEmails } from '../../../email/transactional-email.js';
@@ -509,29 +509,22 @@ export class PaymentEventRepository {
         const items = [...currentSubscription.items].sort((left, right) => left.monitorId.localeCompare(right.monitorId));
         for (const item of items) {
           await lockAccessProjection(transaction, currentSubscription.studentId, item.monitorId);
-          const replacement = await transaction.paymentSubscriptionItem.findFirst({
-            where: {
-              ...paidAccessItemWhere(currentSubscription.studentId, item.monitorId, input.environment, input.occurredAt),
-              subscriptionId: { not: currentSubscription.id },
-            },
-            orderBy: [{ subscription: { currentPeriodEnd: 'desc' } }, { id: 'asc' }],
-            select: { id: true, status: true, subscription: { select: {
-              status: true, currentPeriodStart: true, currentPeriodEnd: true, cancelledAt: true, cancelAtPeriodEnd: true, providerSubscriptionId: true,
-            } } },
-          });
+          const replacement = await findRemainingPaidAccess(
+            transaction, currentSubscription.studentId, item.monitorId, currentSubscription.id, input.environment, input.occurredAt,
+          );
           const where = { studentId: currentSubscription.studentId, monitorId: item.monitorId, paymentSubscriptionItemId: item.id };
-          if (replacement?.subscription.currentPeriodEnd && (isAccessRevoked || replacement.subscription.currentPeriodEnd > end)) {
-            const surviving = replacement.subscription;
-            const startsAt = surviving.currentPeriodStart ?? undefined;
+          if (replacement && (isAccessRevoked || replacement.endsAt > end)) {
+            const startsAt = replacement.startsAt ?? undefined;
             await transaction.studentSubscription.updateMany({ where, data: {
-              status: 'active', startsAt, expiresAt: surviving.currentPeriodEnd,
-              currentPeriodStart: surviving.currentPeriodStart, currentPeriodEnd: surviving.currentPeriodEnd,
-              paymentSubscriptionItemId: replacement.id, lastPaymentChargeId: null,
-              gatewaySubscriptionId: surviving.providerSubscriptionId, cancelledAt: surviving.cancelledAt,
-              cancelAtPeriodEnd: surviving.cancelAtPeriodEnd || surviving.status !== 'ACTIVE' || replacement.status === 'CANCEL_PENDING',
+              status: 'active', startsAt, expiresAt: replacement.endsAt,
+              currentPeriodStart: replacement.startsAt, currentPeriodEnd: replacement.endsAt,
+              paymentSubscriptionItemId: replacement.paymentSubscriptionItemId, lastPaymentChargeId: null,
+              gatewaySubscriptionId: replacement.gatewaySubscriptionId, cancelledAt: replacement.cancelledAt,
+              cancelAtPeriodEnd: replacement.cancelAtPeriodEnd,
             } });
             await transaction.studentEnrollment.updateMany({ where, data: {
-              status: 'ACTIVE', startsAt, endsAt: surviving.currentPeriodEnd, paymentSubscriptionItemId: replacement.id,
+              status: 'ACTIVE', startsAt, endsAt: replacement.endsAt,
+              paymentSubscriptionItemId: replacement.paymentSubscriptionItemId, subscriptionItemId: replacement.subscriptionItemId,
             } });
             continue;
           }

@@ -7,7 +7,7 @@ import { calculateAnnualPriceCents } from '../../domain/annual-plan-price.js';
 import { CheckoutAlreadyActiveError, CheckoutIdempotencyKeyReusedError, CheckoutPendingError } from '../../domain/checkout-idempotency.js';
 import { resolveCheckoutPayout } from '../../domain/checkout-payout.js';
 import type { AsaasEnvironment } from '../providers/asaas/asaas.config.js';
-import { lockAccessProjection, paidAccessItemWhere } from './payment-access-projection.js';
+import { legacyPaidAccessItemWhere, lockAccessProjection, paidAccessItemWhere } from './payment-access-projection.js';
 import { env } from '../../../../config/env.js';
 
 const CHECKOUT_OPERATION = 'CREATE_CHECKOUT';
@@ -100,7 +100,7 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
         select: { id: true },
       }),
       this.environment === 'production' ? client.billingSubscriptionItem.findFirst({
-        where: { monitorId, status: 'ACTIVE', subscription: { studentId, status: { in: ['ACTIVE', 'TRIALING'] }, currentPeriodStart: { lte: now }, currentPeriodEnd: { gt: now } } },
+        where: legacyPaidAccessItemWhere(studentId, monitorId, now),
         select: { id: true },
       }) : null,
     ]);

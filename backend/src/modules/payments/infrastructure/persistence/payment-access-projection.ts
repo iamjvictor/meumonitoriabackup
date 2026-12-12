@@ -27,3 +27,76 @@ export function paidAccessItemWhere(studentId: string, monitorId: string, enviro
     ],
   };
 }
+
+export function legacyPaidAccessItemWhere(studentId: string, monitorId: string, at: Date): Prisma.BillingSubscriptionItemWhereInput {
+  return {
+    monitorId,
+    status: { in: ['ACTIVE', 'PENDING_REMOVAL'] },
+    OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { gt: at } }],
+    subscription: {
+      studentId,
+      status: { in: ['ACTIVE', 'TRIALING'] },
+      currentPeriodStart: { lte: at },
+      currentPeriodEnd: { gt: at },
+    },
+  };
+}
+
+type PaidAccessProjection = {
+  paymentSubscriptionItemId: string | null;
+  subscriptionItemId: string | null;
+  startsAt: Date | null;
+  endsAt: Date;
+  gatewaySubscriptionId: string | null;
+  cancelledAt: Date | null;
+  cancelAtPeriodEnd: boolean;
+};
+
+export async function findRemainingPaidAccess(
+  transaction: Prisma.TransactionClient, studentId: string, monitorId: string,
+  subscriptionId: string, environment: string, at: Date,
+) {
+  const [payment, legacy] = await Promise.all([
+    transaction.paymentSubscriptionItem.findFirst({
+      where: { ...paidAccessItemWhere(studentId, monitorId, environment, at), subscriptionId: { not: subscriptionId } },
+      orderBy: [{ subscription: { currentPeriodEnd: 'desc' } }, { id: 'asc' }],
+      select: { id: true, status: true, subscription: { select: {
+        status: true, currentPeriodStart: true, currentPeriodEnd: true, cancelledAt: true, cancelAtPeriodEnd: true, providerSubscriptionId: true,
+      } } },
+    }),
+    environment === 'PRODUCTION' ? transaction.billingSubscriptionItem.findMany({
+      where: legacyPaidAccessItemWhere(studentId, monitorId, at),
+      orderBy: { id: 'asc' },
+      select: { id: true, status: true, currentPeriodEnd: true, subscription: { select: {
+        currentPeriodStart: true, currentPeriodEnd: true, cancelledAt: true, cancelAtPeriodEnd: true, providerSubscriptionId: true,
+      } } },
+    }) : [],
+  ]);
+
+  const direct = payment?.subscription;
+  let replacement: PaidAccessProjection | null = payment && direct?.currentPeriodEnd ? {
+    paymentSubscriptionItemId: payment.id,
+    subscriptionItemId: null,
+    startsAt: direct.currentPeriodStart,
+    endsAt: direct.currentPeriodEnd,
+    gatewaySubscriptionId: direct.providerSubscriptionId,
+    cancelledAt: direct.cancelledAt,
+    cancelAtPeriodEnd: direct.cancelAtPeriodEnd || direct.status !== 'ACTIVE' || payment.status === 'CANCEL_PENDING',
+  } : null;
+  for (const item of legacy) {
+    const billing = item.subscription;
+    const endsAt = item.currentPeriodEnd && item.currentPeriodEnd < billing.currentPeriodEnd
+      ? item.currentPeriodEnd : billing.currentPeriodEnd;
+    if (replacement && replacement.endsAt >= endsAt) continue;
+    replacement = {
+      paymentSubscriptionItemId: null,
+      subscriptionItemId: item.id,
+      startsAt: billing.currentPeriodStart,
+      endsAt,
+      gatewaySubscriptionId: billing.providerSubscriptionId,
+      cancelledAt: billing.cancelledAt,
+      cancelAtPeriodEnd: billing.cancelAtPeriodEnd || item.status === 'PENDING_REMOVAL',
+    };
+  }
+  return replacement;
+}

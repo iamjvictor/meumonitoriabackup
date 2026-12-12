@@ -376,6 +376,41 @@ test('estorno ou cancelamento da assinatura projetada conserva outro período pa
   }
 });
 
+test('estorno Asaas em produção mantém o acesso de uma compra legada vigente', { skip: !canRun }, async () => {
+  const f = await createFixture();
+  const repository = new PaymentEventRepository();
+  const now = new Date();
+  const startsAt = new Date(now.getTime() - 86_400_000);
+  const endsAt = new Date(now.getTime() + 30 * 86_400_000);
+  const customer = await prisma.stripeCustomer.create({ data: { studentId: f.student.id, providerCustomerId: randomUUID() } });
+  const billing = await prisma.billingSubscription.create({ data: {
+    studentId: f.student.id, customerId: customer.id, billingInterval: 'MONTH',
+    providerSubscriptionId: randomUUID(), subtotalAmount: 5990, totalAmount: 5990,
+    currentPeriodStart: startsAt, currentPeriodEnd: endsAt,
+    items: { create: { monitorId: f.monitor.id, amountBeforeDiscount: 5990, finalAmount: 5990, currentPeriodEnd: endsAt } },
+  }, include: { items: true } });
+  try {
+    await prisma.paymentOrder.update({ where: { id: f.order.id }, data: { environment: 'PRODUCTION' } });
+    await prisma.paymentSubscription.update({ where: { id: f.subscription.id }, data: { environment: 'PRODUCTION' } });
+    await repository.applySubscriptionEvent({
+      environment: 'PRODUCTION', eventId: randomUUID(), eventType: 'PAYMENT_REFUNDED', occurredAt: now,
+      payload: { payment: { id: randomUUID(), subscription: f.subscription.providerSubscriptionId, value: 59.9 } },
+    });
+    const where = { studentId_monitorId: { studentId: f.student.id, monitorId: f.monitor.id } };
+    const enrollment = await prisma.studentEnrollment.findUniqueOrThrow({ where });
+    assert.equal(enrollment.status, 'ACTIVE');
+    assert.equal(enrollment.subscriptionItemId, billing.items[0]?.id);
+    assert.equal(enrollment.paymentSubscriptionItemId, null);
+    assert.deepEqual(enrollment.endsAt, endsAt);
+    assert.equal(await new PrismaStudentAccessRepository('PRODUCTION').hasActiveEnrollment(f.student.id, f.monitor.id), true);
+    assert.equal(await new PrismaStudentAccessRepository('SANDBOX').hasActiveEnrollment(f.student.id, f.monitor.id), false);
+  } finally {
+    await prisma.studentEnrollment.deleteMany({ where: { studentId: f.student.id } });
+    await prisma.stripeCustomer.delete({ where: { id: customer.id } });
+    await removeFixture(f);
+  }
+});
+
 test('charge mantém apenas o split real, usa valor líquido e preserva repasse liquidado em replay', { skip: !canRun }, async () => {
   const f = await createFixture();
   const repository = new PaymentEventRepository();
