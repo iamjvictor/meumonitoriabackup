@@ -82,6 +82,7 @@ def decide(raw, entrada, catalog_lines):
     reg = int(raw.get('registro') or 0)
     if reg == 0: return 'abstencao', 'modelo: sem certeza na linha', 0
     if reg not in catalog_lines: return 'abstencao', 'linha fora do catálogo', 0
+    if int(raw.get('registro_b') or 0) != reg: return 'abstencao', 'verificação: seleção instável (ordem invertida)', 0
     v = raw.get('verificacao') or {}
     if v.get('cobra') != 'SIM': return 'abstencao', 'verificação: a questão não cobra a linha', 0
     q = entrada['enunciado'] + ' ' + ' '.join(entrada['alternativas']) + ' ' + (raw.get('habilidade') or '')

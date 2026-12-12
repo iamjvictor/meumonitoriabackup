@@ -2,7 +2,7 @@
 import collections, csv, glob, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from escala_lib import *
-COLS = ['id', 'classificacao_atual', 'materia_edital', 'topico_edital', 'subtopico_edital', 'linha_edital', 'confianca', 'estado', 'motivo', 'materia_agrupador_edital']
+COLS = ['id', 'classificacao_atual', 'materia_edital', 'topico_edital', 'subtopico_edital', 'linha_edital', 'confianca', 'estado', 'motivo', 'materia_agrupador_edital', 'disciplina_modelo', 'linha_candidata']
 
 def build(lote, spec=SPEC):
     ent = {}; 
@@ -16,7 +16,8 @@ def build(lote, spec=SPEC):
         rows = csvs.setdefault(fname, read_csv_at(spec, fname))
         lines = {x['registro']: x['texto'] for disc in catalog[key].values() for x in disc}
         estado, motivo, reg = decide(raw, e, lines)
-        row = dict.fromkeys(COLS, ''); row.update(id=e['id'], classificacao_atual=e['classificacao_atual'], estado=estado, motivo=motivo)
+        row = dict.fromkeys(COLS, ''); row.update(id=e['id'], classificacao_atual=e['classificacao_atual'], estado=estado, motivo=motivo, disciplina_modelo=raw.get('disciplina') or '',
+                   linha_candidata=(f"{fname}:{raw['registro']}" if raw.get('registro') else ''))
         if reg:
             r = rows[reg - 2]
             row.update(materia_edital=r['disciplina'], topico_edital=r['topico'], subtopico_edital=r['subtopico'], materia_agrupador_edital=r['materia'],

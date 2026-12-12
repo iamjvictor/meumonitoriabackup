@@ -8,7 +8,7 @@ LINES = {10: LINE_GRAM, 11: 'Português | INTERPRETAÇÃO | Interpretação | In
 def ent(q, alts=('a', 'b')): return {'enunciado': q, 'alternativas': list(alts)}
 def raw(**k):
     r = {'id': 'x', 'disciplina': 'Português', 'registro': 10, 'habilidade': '', 'idioma': {'en': 0.0, 'pt': 1.0}, 'erro': '', 'motivo_pre': '',
-         'verificacao': {'cobra': 'SIM', 'conteudo_citado': 'sinônimo da palavra', 'justificativa': 'cobra sinonímia dos vocábulos'}}
+         'registro_b': 10, 'verificacao': {'cobra': 'SIM', 'conteudo_citado': 'sinônimo da palavra', 'justificativa': 'cobra sinonímia dos vocábulos'}}
     r.update(k); return r
 
 class Guardas(unittest.TestCase):
@@ -30,6 +30,10 @@ class Guardas(unittest.TestCase):
     def test_aceita_quando_cita_conteudo_da_questao_e_da_linha(self):
         e = ent('Assinale o sinônimo da palavra "efêmero" no texto.', ('transitório', 'eterno'))
         self.assertEqual(decide(raw(), e, LINES), ('analisado', '', 10))
+    def test_selecao_instavel_ordem_invertida(self):
+        e = ent('Assinale o sinônimo da palavra "efêmero" no texto.', ('transitório', 'eterno'))
+        self.assertEqual(decide(raw(registro_b=11), e, LINES)[1], 'verificação: seleção instável (ordem invertida)')
+        self.assertEqual(decide(raw(registro_b=0), e, LINES)[0], 'abstencao')
     def test_conflito_de_idioma(self):
         e = ent('Choose the synonym of "fast".')
         self.assertEqual(decide(raw(idioma={'en': 0.95, 'pt': 0.0}), e, LINES)[1], 'conflito de idioma')
