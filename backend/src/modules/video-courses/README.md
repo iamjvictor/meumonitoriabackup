@@ -59,6 +59,12 @@ Defina na API e no worker:
 - URL assinada vale 1 h (`R2_PLAYBACK_URL_TTL_SECONDS`): cada leitura da playlist da variante gera URLs novas; o player, ao receber
   403 de segmento expirado, relê a playlist pela API (matrícula revalidada) e continua. Matrícula revogada ainda baixa os segmentos
   já listados até expirar (no máximo 1 h).
+- HLS nativo (iPhone/Safari, sem Authorization): `GET /playback` também devolve `nativePlaybackUrl` com `?pt=` (token HMAC, só leitura de
+  UMA aula de UM aluno, 15 min; `VIDEO_PLAYBACK_TOKEN_SECRET` ≥ 32 caracteres liga o recurso, `VIDEO_PLAYBACK_TOKEN_TTL_SECONDS` 60–3600).
+  Cada playlist servida por token entrega às filhas (e aos segmentos do proxy) um token novo; segmentos do R2 seguem sem token nem cookie.
+  Expirado/inválido → 401, outra aula/curso → 403, matrícula revogada → 404. O token fica fora de logs da aplicação (erros saem com `pt=[REDACTED]`);
+  o log de requisições do Cloud Run registra a URL completa, então mantenha o TTL curto. hls.js continua com `playbackUrl` + Authorization.
+- `PUBLIC_API_URL` define a origem de `playbackUrl`/`nativePlaybackUrl` (mesma origem do `NEXT_PUBLIC_API_URL` do front); sem ela vale protocolo + Host da requisição.
 - Heartbeat: no máximo 1 pulso a cada 20 s por aluno e aula (excesso → 429, não registrado); `watchedSeconds` creditado é limitado ao
   relógio desde o último pulso (+2 s; primeiro pulso até 120 s). Estado em memória por instância da API.
 - Observabilidade: `cloudrun/observability/video/README.md`.
