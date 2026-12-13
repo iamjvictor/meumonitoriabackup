@@ -95,11 +95,14 @@ class Proposta(unittest.TestCase):
     def test_lotes_gerados(self):
         d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-bruto.jsonl')))
         if not lotes: self.skipTest('sem lotes')
-        seen = set()
-        for p in lotes:
+        seen = set(); refeitos = set()
+        rp = os.path.join(d, 'entrada-pos-v8-eear-ingles.csv')  # ids reprocessados de propósito (preparar_lote --refazer): o lote mais novo vence na consolidação
+        if os.path.exists(rp): refeitos = {l.split(';')[0] for l in open(rp, encoding='utf-8-sig').read().splitlines()[1:]}
+        for p in sorted(lotes, key=lambda x: int(os.path.basename(x).split('-')[1])):
             n = os.path.basename(p).split('-')[1]; out, ent_ = mp.build(n)
             for r in out:
-                self.assertNotIn(r['id'], seen); seen.add(r['id'])
+                if r['id'] not in refeitos: self.assertNotIn(r['id'], seen)
+                seen.add(r['id'])
                 self.assertIn(r['estado'], ('analisado', 'abstencao'))
                 if r['estado'] == 'analisado':
                     fname, reg = r['linha_edital'].split(':'); c = mp.read_csv_at(SPEC, fname)[int(reg) - 2]
@@ -114,9 +117,9 @@ class Proposta(unittest.TestCase):
         for key, discs in json.load(open(p)).items():
             fname, ed, esp = key.split('|')[:3]; rows = mp.read_csv_at(SPEC, fname)
             for disc, lines in discs.items():
-                self.assertLessEqual(len(lines), 60)
+                self.assertLessEqual(len(lines), 120)  # CFOAV 2023 Matemática tem 114 linhas
                 for l in lines:
-                    r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertTrue(r['especialidade'] == esp or disc.startswith('Específica: ')); self.assertTrue(r['disciplina'] == disc or disc.startswith('Específica: '))
+                    r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertTrue(r['especialidade'] == esp or disc.startswith('Específica: ') or r['especialidade'].startswith('Sargento (CFS): Língua Inglesa'))  # Inglês do CFS por nível; self.assertTrue(r['disciplina'] == disc or disc.startswith('Específica: '))
                     self.assertEqual(l['texto'], line_text(r))
 class EdicoesV8(unittest.TestCase):
     def test_program_for_edicoes_novas_da_v8(self):

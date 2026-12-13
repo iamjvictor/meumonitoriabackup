@@ -34,7 +34,7 @@ def build(lote, spec=SPEC, qc=None, par_map=None):
         q = (qc or {}).get(raw['id'])
         if par_map and raw['id'] in par_map and par_map[raw['id']][1] in valid: b_set = sorted(set(b_set) | {par_map[raw['id']][1]})  # b' = linha do par aprovado
         c_set = map_qc(q['materia_qc'], q['assuntos_qc'], plines) if q else []
-        decisao, motivo = decidir(raw, a, b_set, c_set)
+        decisao, motivo = decidir(raw, a, b_set, c_set, rows[a - 2]['confianca'] if a else '')
         conc = concordancia(a, b_set, c_set)
         row = dict.fromkeys(COLS, ''); row.update(id=e['id'], classificacao_atual=e['classificacao_atual'], disciplina_modelo=raw.get('disciplina') or '',
               linha_candidata=(f'{fname}:{reg}' if reg else ''), estado='analisado' if decisao == 'aceito' else 'abstencao', motivo=motivo,

@@ -57,7 +57,7 @@ def concordancia(a, b_set, c_set):
     ab, ac = a in b_set, a in c_set
     return 'a+b+c' if ab and ac else 'a+b' if ab else 'a+c' if ac else 'nenhuma'
 
-def decidir(raw, a, b_set, c_set):
+def decidir(raw, a, b_set, c_set, conf=''):
     """-> (decisao, motivo). a: registro estável do modelo nas duas ordens (0 se não há); raw: saída bruta do classificador.
     Pré-guardas (imagem, idioma) valem antes de qualquer fonte; (c) nunca aceita sozinha; 'fora do programa' NÃO é mais decisão (QA 2: 75/75 indevidos): vai para revisao_humana."""
     mp = raw.get('motivo_pre') or ''
@@ -74,6 +74,9 @@ def decidir(raw, a, b_set, c_set):
         return 'idioma_misto', 'conflito de idioma'
     if a:
         c = concordancia(a, b_set, c_set)
+        if c == 'a+c':  # QA 2 v8: a+c erra 9,2% (a+b 2,5%); média 10,6% (alta 2,3%); EsPCEx 3/3 erros = QC com 2 linhas + confiança média
+            if len(c_set) > 1: return 'revisao_humana', 'QC com várias linhas'  # sem desempate automático
+            if fold(conf).strip() != 'alta': return 'revisao_humana', 'a+c exige confiança alta da linha do edital'
         if c != 'nenhuma': return 'aceito', f'modelo estável coincide com {c[2:]}'
         return 'revisao_humana', 'modelo estável sem concordância com banco/QC'
     reg, regb = int(raw.get('registro') or 0), int(raw.get('registro_b') or 0)

@@ -31,7 +31,15 @@ class T(unittest.TestCase):
         self.assertEqual(decidir(dict(OK, registro=0, registro_b=0), 0, [], [10])[0], 'revisao_humana')  # sem (a): c sozinha não aceita
         self.assertEqual(concordancia(0, [], [10]), 'nenhuma')
         self.assertEqual(decidir(OK, 10, [11], [])[0], 'revisao_humana')        # (a) estável sem concordar
-        self.assertEqual(decidir(OK, 10, [], [10])[0], 'aceito')                # a+c com (a) estável aceita
+        self.assertEqual(decidir(OK, 10, [], [10], 'alta')[0], 'aceito')        # a+c com (a) estável e confiança alta aceita
+        self.assertEqual(decidir(OK, 10, [], [10], 'Alta')[0], 'aceito')
+        self.assertEqual(decidir(OK, 10, [], [10], 'média'), ('revisao_humana', 'a+c exige confiança alta da linha do edital'))
+        self.assertEqual(decidir(OK, 10, [], [10], '')[0], 'revisao_humana')    # confiança desconhecida não aceita a+c
+        self.assertEqual(decidir(OK, 10, [10], [], 'média')[0], 'aceito')       # a+b não depende da confiança
+        self.assertEqual(decidir(OK, 10, [10], [10, 11], 'média')[0], 'aceito') # a+b+c: o b sustenta, c com 2 linhas não pesa
+        # QC com mais de uma linha candidata: sem desempate automático, mesmo com confiança alta (EsPCEx 385/387)
+        self.assertEqual(decidir(OK, 10, [], [10, 11], 'alta'), ('revisao_humana', 'QC com várias linhas'))
+        self.assertEqual(decidir(OK, 10, [], [10, 11], 'média'), ('revisao_humana', 'QC com várias linhas'))
 
     def test_fora_do_programa(self):
         nada = dict(OK, registro=0, registro_b=0)
