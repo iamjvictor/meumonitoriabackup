@@ -112,7 +112,10 @@ async function main() {
   const subPending = new Map<string, { materia: string; topico: string; sugerido: string }>();
   for (const path of values.subtopicos ?? []) {
     for (const m of table(await readFile(path, 'utf8'))) {
-      if (m.estado_topico === 'aceito' && m.estado_subtopico === 'pendente') subPending.set(m.id!, { materia: m.materia!, topico: m.topico!, sugerido: m.subtopico ?? '' });
+      // pendente ou sugerido (voto isolado do modelo fora da regra do QA 2): o revisor decide; a sugestão vai junto
+      if (m.estado_topico === 'aceito' && (m.estado_subtopico === 'pendente' || m.estado_subtopico === 'sugerido')) {
+        subPending.set(m.id!, { materia: m.materia!, topico: m.topico!, sugerido: m.subtopico ?? '' });
+      }
     }
   }
   const rows: QueueRow[] = base.map((r) => ({
