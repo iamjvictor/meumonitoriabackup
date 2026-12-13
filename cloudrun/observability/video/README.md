@@ -8,6 +8,8 @@
 | `video.playback_manifest` | API (aluno e prévia do professor) | `audience`, `studentId`, `courseId`, `lessonId`, `videoId`, `playlist`, `segments`, `delivery` |
 | `video.proxy_segment` | API, só sem R2 | `audience`, `videoId`, `bytes` |
 | `video.watch_heartbeat` | API, enviado pelo player | `studentId`, `courseId`, `lessonId`, `videoId`, `delivery`, `positionSeconds`, `watchedSeconds`, `level`, `bufferingMs` |
+| `video_job.queued_stuck` | reconciliador (`/internal/tasks`, a cada rodada) | `videoId`, `lessonId`, `queuedMinutes` (> 60) — vira a métrica `video_queued_stuck`; alerte quando > 0 |
+
 
 Nenhum evento registra URL assinada, token ou e-mail.
 
@@ -19,7 +21,7 @@ PROJECT=<projeto> ACCOUNT=<conta> cloudrun/observability/video/provision-video-o
 ```
 
 Métricas baseadas em log (`logging.googleapis.com/user/...`): `video_watch_seconds`, `video_buffering_ms`,
-`video_playback_manifests`, `video_proxy_bytes`, `video_encoded_seconds`, `video_encode_ms`. Painel: `dashboard.json`.
+`video_playback_manifests`, `video_proxy_bytes`, `video_encoded_seconds`, `video_encode_ms`, `video_queued_stuck`. Painel: `dashboard.json`.
 
 ## Uso por aluno (Log Analytics ou BigQuery com sink de logs)
 

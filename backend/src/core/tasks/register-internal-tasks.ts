@@ -76,8 +76,10 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
     store: new PrismaProcessedTaskStore(prisma),
     reconcileDocuments: async () => {
       const result = await reconcileStaleDocuments(prisma, { staleMs: documentStaleMsFromEnv(source) });
-      const { reconcileStaleVideos } = await import('../../modules/video-courses/job/video-reconciler.js');
+      const { reconcileStaleVideos, alertStuckQueuedVideos } = await import('../../modules/video-courses/job/video-reconciler.js');
       const { videoPollingWorkerEnabled } = await import('../../modules/video-courses/services/video-worker-mode.js');
+      // Antes de reconciliar: no modo cloudtasks os QUEUED > 1 h viram FAILED logo abaixo e o alerta não os veria depois.
+      await alertStuckQueuedVideos(prisma as never).catch((error) => console.error(JSON.stringify({ level: 'error', event: 'video_job.queued_alert_failed', error: error instanceof Error ? error.message : String(error) })));
       const videos = await reconcileStaleVideos(prisma as never, {
         staleMinutes: Number(source.VIDEO_RECONCILE_STALE_MINUTES) || undefined,
         queuedMinutes: Number(source.VIDEO_RECONCILE_QUEUED_MINUTES) || undefined,
