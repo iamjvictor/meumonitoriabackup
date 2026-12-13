@@ -694,6 +694,12 @@ test('portão do QA v8: escola reprovada, a+c sem confiança alta, QC com vária
     const byQc = new Map(consolidate({ vinculo, items, proposta, qcConfirmed, editions: [cn], files }).map((row) => [row.id, row]));
     assert.deepEqual(['espcex', 'cn'].map((id) => [byQc.get(id)!.decisao_topico, byQc.get(id)!.fonte_topico, byQc.get(id)!.motivo.slice(0, 25), byQc.get(id)!.flag_qa ?? '']), [
       ['revisao_humana', 'qconcursos_confirmado', QA_MOTIVO.reprovada.slice(0, 25), ''], ['aceito', 'qconcursos_confirmado', 'assunto do QC confirmado ', 'amostra_pequena_qa']]);
+    // Aceito medido pelo QA na escola reprovada volta mesmo quando a rodada nova do híbrido já não o aceita e o QC confirmado dá a linha.
+    const medido = '01eb94cc-0000-0000-0000-000000000000';
+    const byMedido = consolidate({ vinculo: [v(medido, 'EsPCEx')], items: new Map([[medido, { subject: 'Matemática', topic: '' }]]),
+      proposta: new Map([[medido, { id: medido, decisao: 'revisao_humana', linha_edital: '', motivo: 'a+c' }]]),
+      qcConfirmed: new Map([[medido, { id: medido, materia_qc: 'Matemática', assuntos_qc: 'Triângulos' }]]), editions: [cn], files })[0]!;
+    assert.deepEqual([byMedido.decisao_topico, byMedido.motivo, byMedido.linha_edital_id], ['revisao_humana', QA_MOTIVO.reprovada, '']);
     (QA_LINHAS as Map<string, string>).set(ids[5]!, 'marinha.csv:99');
     assert.throws(() => consolidate({ vinculo, items, proposta, qcConfirmed: new Map(), editions: [cn], files }), /correção do QA fora do programa/);
   } finally {

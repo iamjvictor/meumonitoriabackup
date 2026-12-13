@@ -86,6 +86,9 @@ export type BaseRow = Record<'id' | 'escola' | 'prova' | 'ano' | 'edicao_edital'
 /** Escolas reprovadas no FP do QA v8: aceitos do híbrido voltam para revisão. */
 export const QA_REPROVADAS = new Set(['EsPCEx']);
 /** Escolas aprovadas com amostra pequena: aceitos ficam, com flag até a nova medição. */
+/** Os 15 aceitos da EsPCEx medidos pelo QA v8 (qa2/fp-hibrido-v8-detalhe.csv, id8): voltam para revisão em qualquer rodada nova do híbrido. */
+export const QA_REPROVADOS_ID8 = new Set(['01eb94cc', '07d7df62', '08dc3111', '1510ba86', '186eae41', '1a162e43', '30b0db14', '4958baa9', '77e87afa', '916a2ed6',
+  'a00d5f77', 'a5a9918a', 'b487fe35', 'd0489f08', 'ee14963c']);
 export const QA_AMOSTRA_PEQUENA = new Set(['ESA', 'ITA', 'CFN', 'CN']);
 /** Correções de linha confirmadas pelo QA (id → linha do edital). */
 export const QA_LINHAS: ReadonlyMap<string, string> = new Map([['f6e4d115-bc87-4573-838d-5f8ca525927d', 'aeronautica.csv:1833']]);
@@ -165,6 +168,11 @@ export function consolidate(input: {
     }
     return out('nao_processado', '', 'questão vinculada ainda não processada pelo híbrido');
   });
+  for (const row of rows) {
+    if (row.decisao_topico === 'aceito' && QA_REPROVADAS.has(row.escola) && QA_REPROVADOS_ID8.has(row.id.slice(0, 8))) {
+      Object.assign(row, { decisao_topico: 'revisao_humana', motivo: QA_MOTIVO.reprovada, topico_proposto: '', linha_edital_id: '', flag_qa: undefined });
+    }
+  }
   // Asserts da E1.
   if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error('id duplicado na base consolidada');
   for (const row of rows) {
