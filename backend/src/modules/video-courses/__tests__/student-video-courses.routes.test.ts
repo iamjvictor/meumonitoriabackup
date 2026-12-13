@@ -267,3 +267,92 @@ test('heartbeat recusa sessão que não é de aluno', async () => {
     assert.equal(response.statusCode, 403);
   } finally { await app.close(); }
 });
+
+function heartbeatSetup(clock: { now: Date }) {
+  const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const built = setup(baseDb(), undefined, { now: () => clock.now, telemetry: (event: string, fields: Record<string, unknown>) => events.push({ event, fields }) });
+  return { ...built, events };
+}
+const hbUrl = `/${courseId}/lessons/${lessonId}/playback/heartbeat`;
+
+test('heartbeat em excesso (menos de 20 s) responde 429 e não é registrado', async () => {
+  const clock = { now: new Date('2026-12-13T10:00:00Z') };
+  const { app, register, events } = heartbeatSetup(clock);
+  await register;
+  try {
+    const first = await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 10, watchedSeconds: 10 } });
+    assert.equal(first.statusCode, 204);
+    // o ataque do QA: 30 pulsos de 3.600 s em 1 s
+    const codes: number[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      clock.now = new Date(clock.now.getTime() + 30);
+      codes.push((await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 100, watchedSeconds: 3600 } })).statusCode);
+    }
+    assert.ok(codes.every((code) => code === 429), codes.join(','));
+    assert.equal(events.length, 1, 'só o primeiro pulso foi registrado');
+    clock.now = new Date('2026-12-13T10:00:19Z');
+    assert.equal((await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 30, watchedSeconds: 10 } })).statusCode, 429);
+    clock.now = new Date('2026-12-13T10:00:20Z');
+    assert.equal((await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 30, watchedSeconds: 10 } })).statusCode, 204, 'a rejeição não renova a janela');
+    assert.equal(events.length, 2);
+  } finally { await app.close(); }
+});
+
+test('heartbeat com delta inflado é limitado ao tempo de relógio desde o último pulso', async () => {
+  const clock = { now: new Date('2026-12-13T10:00:00Z') };
+  const { app, register, events } = heartbeatSetup(clock);
+  await register;
+  try {
+    await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 60, watchedSeconds: 3600 } });
+    assert.equal(events[0]!.fields.watchedSeconds, 120, 'primeiro pulso limitado a 2 intervalos do player');
+    assert.equal(events[0]!.fields.watchedSecondsReported, 3600);
+    clock.now = new Date('2026-12-13T10:00:30Z');
+    const inflated = await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 90, watchedSeconds: 3600 } });
+    assert.equal(inflated.statusCode, 204);
+    assert.equal(events[1]!.fields.watchedSeconds, 32, '30 s de relógio + 2 s de folga');
+    assert.equal(events[1]!.fields.watchedClamped, true);
+    clock.now = new Date('2026-12-13T10:01:30Z');
+    await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: 150, watchedSeconds: 60 } });
+    assert.equal(events[2]!.fields.watchedSeconds, 60, 'delta honesto não é alterado');
+    assert.equal('watchedClamped' in events[2]!.fields, false);
+  } finally { await app.close(); }
+});
+
+test('heartbeat: janela é por aluno e por aula, e pulso recusado antes da matrícula não consome a janela', async () => {
+  const otherLesson = '44444444-4444-4444-8444-444444444444';
+  const clock = { now: new Date('2026-12-13T10:00:00Z') };
+  const built = setup(baseDb({ videoCourseLesson: { async findFirst(args: any) { return { id: args.where.id, videos: [] }; } } }), undefined, { now: () => clock.now, telemetry: () => undefined });
+  const { app, register } = built;
+  await register;
+  try {
+    const body = { positionSeconds: 1, watchedSeconds: 1 };
+    assert.equal((await app.inject({ method: 'POST', url: hbUrl, payload: body })).statusCode, 204);
+    assert.equal((await app.inject({ method: 'POST', url: `/${courseId}/lessons/${otherLesson}/playback/heartbeat`, payload: body })).statusCode, 204, 'outra aula tem janela própria');
+    assert.equal((await app.inject({ method: 'POST', url: hbUrl, payload: { positionSeconds: -1, watchedSeconds: 1 } })).statusCode, 400);
+  } finally { await app.close(); }
+});
+
+test('URL do R2 expirada (TTL de 1 h por padrão) é renovada relendo a playlist', async () => {
+  const clock = { now: new Date('2026-12-13T10:00:00Z') };
+  const { app, register } = setup(baseDb(), undefined, { videoDelivery: r2, now: () => clock.now });
+  await register;
+  const playlistUrl = `/${courseId}/lessons/${lessonId}/playback/720p/index.m3u8`;
+  const signed = (body: string) => {
+    const url = new URL(body.split('\n').find((line) => line.startsWith('https://'))!);
+    const issued = url.searchParams.get('X-Amz-Date')!;
+    const issuedAt = Date.parse(`${issued.slice(0, 4)}-${issued.slice(4, 6)}-${issued.slice(6, 8)}T${issued.slice(9, 11)}:${issued.slice(11, 13)}:${issued.slice(13, 15)}Z`);
+    return { url, expiresAt: issuedAt + Number(url.searchParams.get('X-Amz-Expires')) * 1000 };
+  };
+  try {
+    const first = signed((await app.inject({ method: 'GET', url: playlistUrl })).body);
+    assert.equal(first.url.searchParams.get('X-Amz-Expires'), '3600', 'TTL padrão de 1 h');
+    clock.now = new Date('2026-12-13T11:30:00Z'); // pausa longa: a URL da primeira leitura já expirou
+    assert.ok(clock.now.getTime() > first.expiresAt, 'URL anterior expirada');
+    const renewedResponse = await app.inject({ method: 'GET', url: playlistUrl });
+    assert.equal(renewedResponse.statusCode, 200);
+    const renewed = signed(renewedResponse.body);
+    assert.equal(renewed.url.pathname, first.url.pathname, 'mesmo segmento');
+    assert.notEqual(renewed.url.searchParams.get('X-Amz-Signature'), first.url.searchParams.get('X-Amz-Signature'));
+    assert.ok(renewed.expiresAt > clock.now.getTime(), 'URL renovada vale a partir de agora');
+  } finally { await app.close(); }
+});

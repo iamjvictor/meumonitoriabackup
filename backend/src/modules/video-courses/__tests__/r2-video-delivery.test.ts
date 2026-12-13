@@ -24,7 +24,7 @@ test('URL assinada de leitura: path-style, região auto, TTL padrão de 6 h e as
   assert.equal(url.origin, `https://${ACCOUNT}.r2.cloudflarestorage.com`);
   assert.equal(url.pathname, '/videos-test/video-courses/v1/hls/720p/segment-0000.ts');
   assert.equal(url.searchParams.get('X-Amz-Credential'), 'AKIDTEST/20261212/auto/s3/aws4_request');
-  assert.equal(url.searchParams.get('X-Amz-Expires'), '21600');
+  assert.equal(url.searchParams.get('X-Amz-Expires'), '3600');
   assert.equal(url.searchParams.get('X-Amz-SignedHeaders'), 'host');
   const canonicalQuery = url.search.slice(1).split('&').filter((part) => !part.startsWith('X-Amz-Signature=')).join('&');
   assert.equal(url.searchParams.get('X-Amz-Signature'), expectedSignature(canonicalQuery, url.pathname, url.host));
