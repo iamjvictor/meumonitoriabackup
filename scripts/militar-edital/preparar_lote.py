@@ -6,23 +6,24 @@ SIZE = int(sys.argv[1]) if len(sys.argv) > 1 else 200
 assert SIZE <= 200
 OUT = os.path.join(SPEC, 'escala'); os.makedirs(OUT, exist_ok=True)
 def w(name, text):
-    p = os.path.join(OUT, name); fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    p = os.path.join(OUT, name); tmp = p + '.tmp'; fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # atômico: um lote em andamento nunca lê arquivo pela metade
     with os.fdopen(fd, 'w') as f: f.write(text)
+    os.replace(tmp, p)
 import glob, re
 ORDEM = ['EEAR', 'CN', 'Escola Naval', 'ITA', 'EPCAR', 'EsPCEx', 'ESA', 'EAM']
 CAT_PATH = os.path.join(OUT, 'catalogo-escala.json')
-catalog = {k: v for k, v in (json.load(open(CAT_PATH)).items() if os.path.exists(CAT_PATH) else []) if not k.startswith('aeronautica.csv')}  # mantém programas de lotes anteriores (CSVs conferidos); aeronautica sempre reconstruída dos CSVs ATUAIS (o aeronautica.csv foi alterado por outro agente depois do 1º catálogo; verificar_catalogo confere os demais)
+catalog = dict(json.load(open(CAT_PATH))) if os.path.exists(CAT_PATH) else {}  # mantém programas de lotes anteriores (CSVs conferidos); aeronautica sempre reconstruída dos CSVs ATUAIS (o aeronautica.csv foi alterado por outro agente depois do 1º catálogo; verificar_catalogo confere os demais)
 feitos = {json.loads(l)['id'] for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl')) for l in open(f)}
 inicio = max([int(re.search(r'lote-(\d+)-', f).group(1)) for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl'))] or [0]) + 1
-csvs = {}; sel = []; vinc = load_vinculo()
+rebuilt = set(); csvs = {}; sel = []; vinc = load_vinculo()
 for l in open(os.path.join(SPEC, 'itens.jsonl')):
     d = json.loads(l); row = vinc.get(d['id'])
     v = program_for(row) if row and d['id'] not in feitos else None
     if not v: continue
     csvs.setdefault(v['csv'], read_csv(v['csv']))
     key = program_key(v)
-    if key not in catalog:
-        catalog[key] = build_program(csvs[v['csv']], v)
+    if key not in rebuilt:
+        catalog[key] = build_program(csvs[v['csv']], v); rebuilt.add(key)  # reconstrói do CSV atual as chaves usadas agora; as demais ficam (verificar_catalogo confere)
     if not catalog[key]: continue  # edição sem linhas no CSV do edital -> sem vínculo
     sel.append((key, v, d))
 sel.sort(key=lambda t: (ORDEM.index(t[1]['escola']) if t[1]['escola'] in ORDEM else 99, hkey(t[2]['id'])))

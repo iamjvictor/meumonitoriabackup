@@ -19,18 +19,75 @@ def load_vinculo(path=None):
     with open(path or VINCULO_CSV, encoding='utf-8-sig', newline='') as f:
         return {r['id']: r for r in csv.DictReader(f, delimiter=';')}
 
+_EDIT_CACHE = {}
+def _edicoes(csv_name):
+    """{(edicao, especialidade)} com linhas reais (sem LACUNA DOCUMENTAL) de um CSV de edital; lido uma vez."""
+    if csv_name not in _EDIT_CACHE:
+        try: rows = read_csv(csv_name)
+        except FileNotFoundError: rows = []
+        _EDIT_CACHE[csv_name] = {(r['edicao'], r['especialidade']) for r in rows if r['disciplina'].strip() and not r['disciplina'].startswith('LACUNA')}
+    return _EDIT_CACHE[csv_name]
+
+def _first(csvs, prefixes, esps, **extra):
+    """Primeiro (csv, prefixo, especialidade) que existe de verdade nos CSVs de edital; senão None (sem inventar programa)."""
+    for c in csvs:
+        for p in prefixes:
+            for e in esps:
+                if (p, e) in {(ed[:len(p)], es) for ed, es in _edicoes(c)}: return dict(csv=c, edicao=p, especialidade=e, **extra)
+    return None
+
 _MARINHA = re.compile(r'^(CPACN|CPAEN|CPAEAM) (\d{4})$')
+_EFOMM = re.compile(r'^PS EFOMM (\d{4})$')
+_ESPCEX = re.compile(r'^CA EsPCEx (\d{4})/(\d{2})$')
+_IME = re.compile(r'^CA CFG IME (\d{4})/(\d{2})$')
+_CA_ESA = re.compile(r'^CA (\d{4}) \(CFGS (\d{4})\)$')
+_CFN = re.compile(r'^(C-FSD-FN|C-FSG-MU-CFN) (\d{4})$')
+_CPCAR = re.compile(r'^CPCAR (\d{4})$')
 def program_for(row):
-    """Linha do vínculo -> seletor do programa no CSV do edital, ou None (estado != vinculado, ou edição ainda sem catálogo nesta fase)."""
+    """Linha do vínculo -> seletor do programa nos CSVs de edital, ou None (estado != vinculado, ou edição sem catálogo: nunca inventa).
+    A edição do vínculo (convenção do Sênior) é ligada ao título do CSV; o ano de aplicação/ingresso pode diferir do ano do título."""
     if row.get('estado') != 'vinculado': return None
     ed, esc, esp = row['edicao_edital'], row['escola'], row.get('especialidade', '')
+    base = dict(escola=esc, edicao_edital=ed)
     m = _MARINHA.match(ed)
-    if m: return dict(csv='marinha.csv', edicao=f'{ed} ', especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
-    if ed == 'CA EsPCEx 2026/27': return dict(csv='exercito.csv', edicao='EsPCEx 2026 ', especialidade='Comum (todas)', escola=esc, edicao_edital=ed)
+    if m:
+        p = _first(['marinha.csv', 'marinha-exercito.csv'], [f'{ed} '], ['Comum (todas)'])
+        return dict(p, **base) if p else None
+    m = _EFOMM.match(ed)
+    if m:
+        p = _first(['marinha-exercito.csv', 'marinha.csv'], [f'PS EFOMM/{m.group(1)}', f'PS EFOMM {m.group(1)} '], ['Comum (Náutica e Máquinas)', 'Comum (todas)'])
+        return dict(p, **base) if p else None
+    m = _CFN.match(ed)
+    if m:
+        pre = 'C-FSD-FN Turmas I e II/' if m.group(1) == 'C-FSD-FN' else 'C-FSG-MU-CFN '
+        p = _first(['marinha-exercito.csv'], [f'{pre}{m.group(2)}'], ['Soldado Fuzileiro Naval', 'Música (Sargento Músico)'])
+        return dict(p, **base) if p else None
+    if ed == 'CA EsPCEx 2026/27':
+        p = _first(['exercito.csv', 'marinha-exercito.csv'], ['EsPCEx 2026 ', 'CA EsPCEx 2026/2027'], ['Comum (todas)', 'Comum (Linha de Ensino Militar Bélico)'])
+        return dict(p, **base) if p else None
+    m = _ESPCEX.match(ed)
+    if m:
+        p = _first(['exercito.csv'], [f'EsPCEx {m.group(1)} '], ['Comum (todas)'])
+        return dict(p, **base) if p else None
+    m = _IME.match(ed)
+    if m:
+        p = _first(['marinha-exercito.csv'], [f'CA CFG {m.group(1)}/{int(m.group(1)) + 1}'], ['Comum (CFG/Ativa e CFG/Reserva)'])
+        return dict(p, **base) if p else None
+    m = _CA_ESA.match(ed)
+    if m and esp == 'Geral':  # Músico/Saúde têm programa próprio (não coberto nesta fase)
+        a, b = m.group(1), m.group(2)
+        pres = {'2021': ['CFGS 2022-2023 (CA 2021'], '2022': ['CFGS 2023-2024 (CA 2022'], '2024': ['CA 2024 / Matrícula CFGS 2025-2026'], '2026': ['CFGS 2027 ', 'CA 2026 / Matrícula CFGS 2027-2028']}.get(a, [])
+        p = _first(['exercito.csv', 'marinha-exercito.csv'], pres, ['Geral (todas as áreas)', 'Comum às áreas Geral/Aviação, Música e Saúde (Art. 40, V - parte comum)'] + sorted({e for c in ('exercito.csv', 'marinha-exercito.csv') for _, e in _edicoes(c) if e.startswith('Comum às áreas')}))
+        return dict(p, **base) if p else None
+    m = _CPCAR.match(ed)
+    if m:
+        p = _first(['aeronautica.csv'], [f'IE/EA CPCAR {m.group(1)}', f'CPCAR {m.group(1)} '], ['Cadetes do Ar (CPCAR)', 'Comum (todas)'])
+        return dict(p, **base) if p else None
+    if ed == 'CFOAV 2023':
+        p = _first(['aeronautica.csv'], ['CFOAV 2023'], ['Comum (todas)'])
+        return dict(p, **base) if p else None
     p = _aeronautica(row)
     if p: return p
-    if ed == 'CA 2026 (CFGS 2027)' and esp == 'Geral':  # especialidades Música/Enfermagem têm programa próprio
-        return dict(csv='exercito.csv', edicao='CFGS 2027 ', especialidade='Geral (todas as áreas)', escola=esc, edicao_edital=ed)
     return None
 
 def _esp_key(name):

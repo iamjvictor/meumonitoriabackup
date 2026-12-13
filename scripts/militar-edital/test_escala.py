@@ -103,6 +103,24 @@ class Proposta(unittest.TestCase):
                 for l in lines:
                     r = rows[l['registro'] - 2]; self.assertTrue(r['edicao'].startswith(ed)); self.assertTrue(r['especialidade'] == esp or disc.startswith('Específica: ')); self.assertTrue(r['disciplina'] == disc or disc.startswith('Específica: '))
                     self.assertEqual(l['texto'], line_text(r))
+class EdicoesV8(unittest.TestCase):
+    def test_program_for_edicoes_novas_da_v8(self):
+        r = lambda esc, ed, esp='': dict(estado='vinculado', escola=esc, edicao_edital=ed, especialidade=esp)
+        casos = [(r('CIAGA', 'PS EFOMM 2020'), 'marinha-exercito.csv', 'PS EFOMM/2020'), (r('CIAGA', 'PS EFOMM 2027'), 'marinha-exercito.csv', 'PS EFOMM/2027'),
+                 (r('CFN', 'C-FSD-FN 2026'), 'marinha-exercito.csv', 'C-FSD-FN Turmas I e II/2026'), (r('CN', 'CPACN 2019'), 'marinha.csv', 'CPACN 2019 '),
+                 (r('CN', 'CPACN 2026'), 'marinha-exercito.csv', 'CPACN 2026 '), (r('ESA', 'CA 2021 (CFGS 2022)', 'Geral'), 'exercito.csv', 'CFGS 2022-2023 (CA 2021'),
+                 (r('ESA', 'CA 2024 (CFGS 2025)', 'Geral'), 'exercito.csv', 'CA 2024 / Matrícula CFGS 2025-2026'), (r('EsPCEx', 'CA EsPCEx 2023/24'), 'exercito.csv', 'EsPCEx 2023 '),
+                 (r('EPCAR', 'CPCAR 2019'), 'aeronautica.csv', 'IE/EA CPCAR 2019')]
+        for row, csv_, pre in casos:
+            p = program_for(row); self.assertIsNotNone(p, row['edicao_edital']); self.assertEqual(p['csv'], csv_); self.assertTrue(p['edicao'].startswith(pre) or pre.startswith(p['edicao']), (p['edicao'], pre))
+        self.assertIsNone(program_for(r('ESA', 'CA 2024 (CFGS 2025)', 'Músico')))      # programa próprio de música: fora desta fase
+        self.assertIsNone(program_for(r('EAM', 'CPAEAM 2022')))                         # edição sem catálogo (LACUNA): nunca inventa
+        self.assertIsNone(program_for(r('CIAGA', 'PS EFOMM 2023')))
+        self.assertIsNone(program_for(dict(r('CIAGA', 'PS EFOMM 2020'), estado='ambíguo')))
+    def test_programa_de_edicoes_novas_nao_e_vazio(self):
+        p = program_for(dict(estado='vinculado', escola='CIAGA', edicao_edital='PS EFOMM 2020', especialidade=''))
+        prog = build_program(read_csv(p['csv']), p); self.assertTrue(prog); self.assertTrue(all(x['registro'] >= 2 for xs in prog.values() for x in xs))
+
 class Aeronautica(unittest.TestCase):
     def test_eags_especifica_renomeia_disciplina(self):
         rows = [dict(edicao='EAGS 2022', especialidade='Comum (todas)', disciplina='Língua Portuguesa', materia='Gramática', topico='x', subtopico='', _registro=2),
