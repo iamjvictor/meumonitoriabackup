@@ -54,7 +54,18 @@ export class CreateCourseCheckoutUseCase {
     private readonly provider: PaymentProvider,
     private readonly policy: PricingPolicy,
     private readonly environment: AsaasEnvironment = process.env.ASAAS_ENV === 'production' ? 'production' : 'sandbox',
+    private readonly raceWaitMs = 15_000,
   ) {}
+
+  private async awaitWinner(studentId: string, key: string): Promise<CourseIntent> {
+    const deadline = Date.now() + this.raceWaitMs;
+    for (;;) {
+      const found = await this.repository.findIntentByKey(studentId, key);
+      if (found?.intent.checkoutUrl) return { ...found.intent, reused: true };
+      if (!found || found.failed || Date.now() >= deadline) throw new CourseCheckoutPendingError();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 
   async execute(userId: string, input: CreateCourseCheckoutInput): Promise<CourseIntent> {
     const key = input.idempotencyKey.trim();
@@ -71,7 +82,7 @@ export class CreateCourseCheckoutUseCase {
       if (existing.fingerprint !== fingerprint) throw new PurchaseIdempotencyKeyReusedError();
       if (existing.failed) await this.repository.resetFailed(student.id, key);
       else if (existing.intent.checkoutUrl) return { ...existing.intent, reused: true };
-      else throw new CourseCheckoutPendingError();
+      else return this.awaitWinner(student.id, key);
     }
 
     const course = await this.repository.findPurchasableCourse(input.courseId);
@@ -88,7 +99,12 @@ export class CreateCourseCheckoutUseCase {
     const payout = resolveCheckoutPayout({ currentPaymentAccount: course.teacher.currentPaymentAccount, teacherPercentage: new Prisma.Decimal(quote.splitPercentage) }, this.environment);
     const purchaseId = randomUUID();
     const intent = await this.repository.createIntent({ purchaseId, studentId: student.id, course, kind: input.kind, interval, quote, splitWalletId: payout.walletId, idempotencyKey: key, billingType });
-    if (intent.reused && intent.checkoutUrl) return intent;
+    if (intent.reused) {
+      // Outra chamada com a MESMA chave criou a compra primeiro (corrida). Só quem criou fala com o provedor: aqui esperamos o resultado dela
+      // (mesma cobrança = mesma URL) e, se não vier a tempo ou falhar, respondemos "pendente" sem criar um segundo checkout.
+      if (intent.checkoutUrl) return intent;
+      return this.awaitWinner(student.id, key);
+    }
 
     const base = input.returnBaseUrl.replace(/\/$/, '');
     let checkout: HostedCheckoutResult;

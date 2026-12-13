@@ -11,7 +11,7 @@ const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
 const policy = loadGrossPricingPolicy({});
 
-async function setup() {
+async function setup(opts: { providerDelayMs?: number } = {}) {
   process.env.DATABASE_URL = url!; process.env.ASAAS_ENV = 'sandbox';
   const { prisma } = await import('../../../../lib/prisma.js');
   const { CreateCourseCheckoutUseCase } = await import('../course-checkout.use-case.js');
@@ -31,8 +31,9 @@ async function setup() {
   await x(`INSERT INTO video_courses (id, teacher_id, monitor_id, title, status, price_cents, updated_at) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Curso T', 'PUBLISHED', 86304, now())`, ids.course, ids.teacher, ids.monitor);
   await x(`INSERT INTO students (id, user_id, full_name, email, updated_at) VALUES ($1::uuid, $2::uuid, 'Aluno', $3, now())`, ids.student, ids.sUser, `a-${run}@exemplo.com`);
   const calls: unknown[] = [];
-  const provider = { createHostedCheckout: async (cmd: any) => { calls.push(cmd); return { providerCheckoutId: `chk_${id().slice(0, 8)}`, checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show/x', expiresAt: null }; } };
+  const provider = { createHostedCheckout: async (cmd: any) => { calls.push(cmd); if (opts.providerDelayMs) await new Promise((r) => setTimeout(r, opts.providerDelayMs)); return { providerCheckoutId: `chk_${id().slice(0, 8)}`, checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show/x', expiresAt: null }; } };
   const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider, policy, 'sandbox');
+  const buyWithKey = (kind: 'COURSE' | 'COMBO', key: string) => checkout.execute(ids.sUser, { courseId: ids.course, kind, interval: 'ANNUAL', billingType: 'PIX', idempotencyKey: key, returnBaseUrl: 'https://app' });
   const monitorCheckout = new CreateCheckoutUseCase(new PaymentCheckoutRepository('sandbox'), provider as never, 'sandbox');
   const inbox = new PrismaPaymentWebhookRepository('SANDBOX');
   const processor = new ProcessPaymentWebhookUseCase(inbox, undefined, new PaymentEventRepository(), async () => undefined, new CoursePurchaseWebhookHandler());
@@ -60,7 +61,7 @@ async function setup() {
     await x(`DELETE FROM students WHERE id = $1::uuid`, ids.student); await x(`DELETE FROM payment_accounts WHERE id = $1::uuid`, ids.account); await x(`DELETE FROM teachers WHERE id = $1::uuid`, ids.teacher);
     await prisma.$disconnect();
   };
-  return { prisma, ids, buy, send, enrollment, monitorAccess, checkoutIdOf, monitorCheckout, calls, cleanup };
+  return { prisma, ids, buy, buyWithKey, send, enrollment, monitorAccess, checkoutIdOf, monitorCheckout, calls, cleanup };
 }
 
 const paid = (p: { purchaseId: string; paymentId: string; checkoutId: string; value: number }) => ({ payment: { id: p.paymentId, externalReference: p.purchaseId, checkoutSession: p.checkoutId, value: p.value / 100, netValue: p.value / 100, billingType: 'PIX' } });
@@ -138,4 +139,19 @@ test('aluno que já tinha o monitor compra o combo e o estorna: mantém o monito
     assert.equal(kept!.status, 'active'); // monitor continua
     assert.equal(kept!.expiresAt!.getTime(), originalEnd.getTime()); // até o fim da compra original, nem antes nem depois
   } finally { await c.cleanup(); }
+});
+
+test('B3: mesma chave em chamadas simultâneas cria UM checkout no provedor e todas recebem a mesma cobrança (curso e combo)', { skip }, async () => {
+  for (const kind of ['COURSE', 'COMBO'] as const) {
+    const c = await setup({ providerDelayMs: 400 });
+    try {
+      const key = randomUUID();
+      const results = await Promise.all(Array.from({ length: 6 }, () => c.buyWithKey(kind, key)));
+      assert.equal(c.calls.length, 1, `${kind}: 1 cobrança no provedor para 6 chamadas`);
+      assert.equal(new Set(results.map((r) => r.purchaseId)).size, 1); assert.ok(results.every((r) => r.checkoutUrl));
+      assert.equal(await c.prisma.videoCoursePurchase.count({ where: { studentId: c.ids.student } }), 1);
+      if (kind === 'COMBO') assert.equal(await c.prisma.paymentOrder.count({ where: { studentId: c.ids.student } }), 1);
+      assert.equal((await c.buyWithKey(kind, key)).purchaseId, results[0]!.purchaseId); assert.equal(c.calls.length, 1); // repetição depois também reusa
+    } finally { await c.cleanup(); }
+  }
 });
