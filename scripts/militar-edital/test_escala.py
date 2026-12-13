@@ -66,6 +66,21 @@ class Vinculo(unittest.TestCase):
         self.assertEqual(program_for(r(escola='EEAR', edicao_edital='CFS 2/2021'))['edicao'], 'IE/EA CFS 2/2021')
         p = program_for(r(escola='EEAR', edicao_edital='EAGS 2022', especialidade='Radiologia'))
         self.assertEqual((p['csv'], p['esp_prova']), ('aeronautica.csv', 'Radiologia'))
+    def test_cfs_ingles_por_nivel_e_cpacn_e_ita(self):
+        r = lambda **k: dict(dict(estado='vinculado', escola='EEAR', especialidade='Mecânica', edicao_edital='CFS 1/2024'), **k)
+        rows = read_csv('aeronautica.csv')
+        for esp, nivel in (('Mecânica', 'basico'), ('Controle de Tráfego Aéreo – BCT', 'bct')):
+            v = program_for(r(especialidade=esp)); self.assertEqual(v['ingles_nivel'], nivel)
+            ing = build_program(rows, v)['Língua Inglesa']
+            self.assertEqual(len(ing), 2)
+            nomes = {x['registro']: [q['especialidade'] for q in rows if q['_registro'] == x['registro']][0] for x in ing}
+            self.assertTrue(all(('intermediário' in e) == (nivel == 'bct') for e in nomes.values()))
+        self.assertNotEqual(program_key(program_for(r())), program_key(program_for(r(especialidade='BCT'))))
+        for ano in ('2024', '2025'):
+            v = program_for(r(escola='CN', especialidade='', edicao_edital=f'CPACN {ano}'))
+            self.assertIn('Inglês', build_program(read_csv(v['csv']), v)); self.assertIn('Língua Portuguesa', build_program(read_csv(v['csv']), v))
+        for ano in ('2020', '2021'): self.assertIsNone(program_for(r(escola='ITA', especialidade='', edicao_edital=f'ITA {ano}')))
+        self.assertIsNotNone(program_for(r(escola='ITA', especialidade='', edicao_edital='ITA 2027')))
     def test_lotes_so_de_questoes_vinculadas(self):
         d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-entrada.jsonl')))
         if not lotes or not os.path.exists(VINCULO_CSV): self.skipTest('sem lotes/vínculo')

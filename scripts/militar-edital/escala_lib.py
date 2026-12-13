@@ -51,8 +51,13 @@ def program_for(row):
     base = dict(escola=esc, edicao_edital=ed)
     m = _MARINHA.match(ed)
     if m:
-        p = _first(['marinha.csv', 'marinha-exercito.csv'], [f'{ed} '], ['Comum (todas)'])
-        return dict(p, **base) if p else None
+        best = None
+        for c in ('marinha.csv', 'marinha-exercito.csv'):  # CPACN 2024/2025: marinha.csv sem Português/Inglês; vale a fonte com mais disciplinas (empate: marinha.csv)
+            p = _first([c], [f'{ed} '], ['Comum (todas)'])
+            if p:
+                n = len(build_program(read_csv(c), p))
+                if best is None or n > best[0]: best = (n, p)
+        return dict(best[1], **base) if best else None
     m = _EFOMM.match(ed)
     if m:
         p = _first(['marinha-exercito.csv', 'marinha.csv'], [f'PS EFOMM/{m.group(1)}', f'PS EFOMM {m.group(1)} '], ['Comum (Náutica e Máquinas)', 'Comum (todas)'])
@@ -93,6 +98,11 @@ def program_for(row):
 def _esp_key(name):
     return fold(re.split(r'\s[–-]\s', name or '')[0]).strip()
 
+def _is_bct(esp):
+    f = fold(esp)
+    return 'bct' in f or 'controle de trafego' in f
+
+_CFS_ING = {'basico': 'nivel basico', 'bct': 'nivel intermediario'}
 _CFS = re.compile(r'^CFS (\d)/(\d{4})$')
 _EAGS = re.compile(r'^EAGS (\d{4})$')
 _ITA = re.compile(r'^ITA (\d{4})$')
@@ -103,8 +113,12 @@ def _aeronautica(row):
     if row['escola'] == 'EPCAR' and _CFS.match(ed): return None  # EPCAR ligada a edital de CFS (EEAR): edital de outra escola; sem programa até o vínculo corrigir
     if _EAGS.match(ed): return dict(csv='aeronautica.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed, esp_prova=esp)
     m = _CFS.match(ed)
-    if m: return dict(csv='aeronautica.csv', edicao=f'IE/EA CFS {m.group(1)}/{m.group(2)}', especialidade='Sargento (CFS): comum a todas as especialidades', escola=row['escola'], edicao_edital=ed)
-    if _ITA.match(ed): return dict(csv='ita.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
+    if m:
+        bct = _is_bct(esp)
+        return dict(csv='aeronautica.csv', edicao=f'IE/EA CFS {m.group(1)}/{m.group(2)}', especialidade='Sargento (CFS): comum a todas as especialidades', escola=row['escola'], edicao_edital=ed, ingles_nivel='bct' if bct else 'basico')
+    if _ITA.match(ed):
+        v = dict(csv='ita.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed)
+        return v if build_program(read_csv('ita.csv'), v) else None  # ITA 2020/2021: sem linhas de programa => não processada (edição sem programa)
     return None
 
 def hkey(s): return hashlib.sha256(('escala-edital|' + s).encode()).hexdigest()
@@ -126,12 +140,14 @@ def build_program(rows, v):
         if not (r['edicao'].startswith(v['edicao']) and r['disciplina'].strip() and (r['materia'].strip() or r['topico'].strip())): continue
         if r['especialidade'] == v['especialidade']: disc = r['disciplina']
         elif esp and r['disciplina'] == 'Conhecimentos Especializados' and _esp_key(r['especialidade']) == _esp_key(esp): disc = f'Específica: {esp}'
+        elif v.get('ingles_nivel') and r['especialidade'].startswith('Sargento (CFS): Língua Inglesa') and _CFS_ING[v['ingles_nivel']] in fold(r['especialidade']): disc = r['disciplina']
         else: continue
         out.setdefault(disc, []).append({'registro': r['_registro'], 'texto': line_text(r)})
     return out
 
 def program_key(v):
     k = f"{v['csv']}|{v['edicao'].strip()}|{v['especialidade']}"
+    if v.get('ingles_nivel') == 'bct': k += '|ingles-bct'
     return k + f"|{v['esp_prova']}" if v.get('esp_prova') else k
 
 # ---- guardas e verificação (determinísticas) ---------------------------------------------------------------------
