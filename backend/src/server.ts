@@ -1,5 +1,6 @@
 import { grossPricingRoutes } from './modules/payments/http/gross-pricing.routes.js';
 import { videoCoursesRoutes } from './modules/video-courses/video-courses.routes.js';
+import { courseEnrollmentRoutes } from './modules/video-courses/enrollments/course-enrollments.routes.js';
 import { studentVideoCoursesRoutes } from './modules/video-courses/student-video-courses.routes.js';
 import { studentMaterialsRoutes } from './modules/student-materials/student-materials.routes.js';
 import Fastify from 'fastify';
@@ -119,6 +120,7 @@ await app.register(async (simulationApp) => registerWeeklySimulationModule(simul
 await app.register(teacherRoutes, { prefix: '/api/v1/teachers' });
 await app.register(grossPricingRoutes, { prefix: '/api/v1/pricing' });
 await app.register(videoCoursesRoutes, { prefix: '/api/v1/teachers/me/courses' });
+await app.register(courseEnrollmentRoutes, { prefix: '/api/v1/teachers/me/courses' });
 await app.register(studentVideoCoursesRoutes, { prefix: '/api/v1/student/courses' });
 await app.register(teacherIntelligenceRoutes, { prefix: '/api/v1/teachers/me/intelligence' });
 await app.register(profileImageRoutes, { prefix: '/api/v1/teachers' });
