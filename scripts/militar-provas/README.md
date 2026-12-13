@@ -19,3 +19,18 @@ S=~/OpenBot/Shared/Specs/militar-20261212; R=$S/provas-antigas
 - Alternativas por geometria: cada pedaço vai para o marcador mais próximo na mesma coluna (fração empilhada vira `a/b`, expoente vira `^`).
 - `qualidade`: `formula_linearizada`, `figura` (recorte PNG em `imagens/`), `cobertura_baixa` (<90% das palavras do caderno na faixa da questão), `texto_base_longo`, `gabarito_ausente`. Vão para revisão humana.
 - Deduplicação (`dedup_provas.py`): sequências de 3 palavras do enunciado; ≥60% num item do banco = `existe_banco`; questão no QC ligada ao banco pelo `qc_evidencia_todas.csv` também. Prova com ≥50% casada numa mesma prova do banco: as demais com ≥30% contra essa prova também são duplicatas; as que sobram ficam com `dedup_criterio` para conferência. No QC mas fora do banco = `nova_com_qc` (entra como nova, com o código QC como evidência). Repetida entre provas do próprio staging (ex.: Português comum do EAGS) = `repetida_no_staging`.
+
+## Perfis E4-3 (13/12/2026)
+
+| Perfil | Provas | Fonte | Observação |
+|---|---|---|---|
+| `en` | CPAEN 2022/2025/2026 | oficial (SSPM, zip) | escaneada → OCR local por coluna; marcador perdido na coluna é completado pela página inteira; cores = versões (uma canônica por dia); matéria pela estrutura do edital (22 + 18); sem gabarito no acervo → `gabarito_pendente` |
+| `ime` | IME 2018/20/21/24/26 | terceiro (prova oficial na íntegra) | 1ª fase (OCR quando escaneada; Mat 15, Fís 15, Quím 10) + Português/Inglês da 2ª fase (cloze lado a lado reordenado por coluna); discursivas só contadas; ano = aplicação (N-1) pela capa |
+| `epcar` | EPCAR 2024 (CPCAR 2024) | terceiro | versão A; gabarito oficial da versão do caderno; 16 por matéria na ordem da capa |
+| `efomm` | EFOMM 2024 | terceiro | escaneada (OCR); prova Azul; gabarito oficial definitivo da cor do caderno |
+| `cn_comentada` | CPACN 2018 | terceiro (prova comentada) | só Português; gabarito do professor fica em `gabarito_terceiro` e a questão fica `gabarito_pendente` |
+| `esa` | ESA 2010–2016 | terceiro (documento oficial "Solução das questões") | sem número no documento (número = ordem na matéria); letra da solução oficial = gabarito; 2008 (alternativas sem letra) e 2017/2018 (só a alternativa correta) sem questão aproveitável |
+
+- OCR: cache privado em `<saida>/.ocr-cache` (0700/0600), chave = sha256 do PDF + página + recorte.
+- `contas_staging.py`: contas por prova (versão canônica) × estrutura do edital da edição vinculada na base (`base-reclassificada-proposta.csv` com `origem=staging_e4`); sem estrutura, a linha diz por quê; assert de reconciliação com o staging.
+

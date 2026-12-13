@@ -218,6 +218,20 @@ class ImeEfommEsaTest(unittest.TestCase):
         self.assertIsNone(E.ESA_ANSWER.search('Solução da questão'))
 
 
+class ContasStagingTest(unittest.TestCase):
+    def test_contas_por_prova_com_estrutura_do_edital(self):
+        import contas_staging as C
+        recs = [{'id_staging': f'p{i}', 'escola': 'escola-naval', 'concurso_edicao': 'CPAEN 2025', 'ano_aplicacao': 2025, 'dia_codigo': '1º dia – amarela',
+                 'materia': 'Matemática', 'status_dedup': 'nova' if i else 'existe_banco', 'versao_caderno': 'canonico'} for i in range(3)]
+        recs.append({**recs[1], 'id_staging': 'x', 'versao_caderno': 'outro_codigo'})
+        base = {'p1': {'edicao_edital': 'CPAEN 2025'}}
+        eds = {'CPAEN 2025': {'familia': 'CPAEN', 'estrutura_escola': 'Escola Naval', 'estrutura_edicao': 'CPAEN 2025'}}
+        est = [{'escola': 'Escola Naval', 'edicao': 'CPAEN 2025', 'dia_fase': '1º dia', 'materia': 'Matemática', 'n_objetivas': '22', 'localizador': 'item 6.2'}]
+        rows = C.conta(recs, base, eds, est)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]['previsto'], rows[0]['extraidas'], rows[0]['diferenca'], rows[0]['novas'], rows[0]['no_banco']), (22, 3, -19, 2, 1))
+
+
 PILOT = os.path.expanduser('~/OpenBot/Shared/Specs/militar-20261212/provas-antigas')
 
 
