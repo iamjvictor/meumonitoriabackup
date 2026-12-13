@@ -30,13 +30,13 @@ export async function saveVideoTranscript(db: TranscriptDb, input: SaveVideoTran
         language = EXCLUDED.language, status = 'READY', provider = EXCLUDED.provider, model = EXCLUDED.model,
         index_status = CASE WHEN video_course_transcripts.status = 'READY' AND video_course_transcripts.full_text IS NOT DISTINCT FROM EXCLUDED.full_text AND video_course_transcripts.segments IS NOT DISTINCT FROM EXCLUDED.segments THEN video_course_transcripts.index_status ELSE 'PENDING' END,
         full_text = EXCLUDED.full_text, segments = EXCLUDED.segments, duration_sec = EXCLUDED.duration_sec,
-        cost_estimate = EXCLUDED.cost_estimate, error_code = NULL, updated_at = now()`);
+        cost_estimate = EXCLUDED.cost_estimate, error_code = NULL, updated_at = (now() AT TIME ZONE 'UTC')`);
     return { status: 'READY', written: true };
   }
   const written = await db.$executeRaw(Prisma.sql`
     INSERT INTO video_course_transcripts (id, video_id, version, language, status, index_status, error_code, updated_at)
     VALUES (gen_random_uuid(), ${input.videoId}::uuid, ${input.version}, ${language}, 'FAILED', 'PENDING', ${input.errorCode}, now())
-    ON CONFLICT (video_id, version) DO UPDATE SET status = 'FAILED', error_code = EXCLUDED.error_code, updated_at = now()
+    ON CONFLICT (video_id, version) DO UPDATE SET status = 'FAILED', error_code = EXCLUDED.error_code, updated_at = (now() AT TIME ZONE 'UTC')
     WHERE video_course_transcripts.status <> 'READY'`);
   return { status: 'FAILED', written: written > 0 };
 }
@@ -46,7 +46,7 @@ export async function markVideoTranscriptProcessing(db: TranscriptDb, input: { v
   await db.$executeRaw(Prisma.sql`
     INSERT INTO video_course_transcripts (id, video_id, version, language, status, index_status, updated_at)
     VALUES (gen_random_uuid(), ${input.videoId}::uuid, ${input.version}, ${input.language ?? 'pt-BR'}, 'PROCESSING', 'PENDING', now())
-    ON CONFLICT (video_id, version) DO UPDATE SET status = 'PROCESSING', error_code = NULL, updated_at = now()
+    ON CONFLICT (video_id, version) DO UPDATE SET status = 'PROCESSING', error_code = NULL, updated_at = (now() AT TIME ZONE 'UTC')
     WHERE video_course_transcripts.status <> 'READY'`);
 }
 

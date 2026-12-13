@@ -50,3 +50,51 @@ test('CA2: job com FFmpeg real gera HLS 720p+360p e extrai áudio FLAC mono 16 k
     assert.deepEqual(probe.streams[0], { codec_name: 'flac', sample_rate: '16000', channels: 1 });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('V6: escada 720p+360p real (fixture 1280x720) — job termina READY, áudio preservado e a master lista as duas qualidades', { skip: available ? false : 'ffmpeg/ffprobe indisponíveis' }, async () => {
+  const { runVideoJob } = await import('../video-job.js');
+  const dir = await mkdtemp(join(tmpdir(), 'v6-'));
+  try {
+    const fixture = await generateShortVideoFixture(dir, ffmpeg, '1280x720');
+    const storage = new FakeCourseVideoStorage();
+    storage.seed('src/video.mp4', await readFile(fixture));
+    // db fake: reivindica o vídeo, aceita o fence e registra os UPDATEs do job.
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const raw = {
+      async $queryRawUnsafe(sql: string, ...values: unknown[]) {
+        statements.push({ sql, values });
+        if (/RETURNING storage_key/.test(sql)) return [{ storage_key: 'src/video.mp4', lesson_id: 'lesson-1' }];
+        if (/RETURNING/i.test(sql) || /processing_token = \$/.test(sql)) return [{ id: 'vid-v6' }];
+        return [];
+      },
+    };
+    const db = { ...raw, $transaction: async <T>(fn: (tx: typeof raw) => Promise<T>) => fn(raw) };
+    const outcome = await runVideoJob(
+      { videoId: 'vid-v6', version: 1, dispatchKey: 'dk', fenceToken: 'ft' },
+      {
+        db: db as never,
+        audioUri: (key) => `gs://bucket/${key}`,
+        heartbeatMs: 60_000,
+        processHls: ({ videoId, sourceKey, audioKey }) => processVideoToGcsHls({ videoId, sourceKey, storage, audioKey, force: true, env: { FFMPEG_PATH: ffmpeg, FFPROBE_PATH: ffprobe, VIDEO_COURSES_TEMP_DIR: dir } }),
+      },
+    );
+    assert.deepEqual(outcome, { status: 'READY', transcription: 'SKIPPED' });
+    const ready = statements.find((item) => /processing_status = 'READY'/.test(item.sql));
+    assert.ok(ready, 'o job gravou READY');
+    assert.equal(ready.values[1], 'video-courses/vid-v6/hls/master.m3u8');
+    const master = storage.objects.get('video-courses/vid-v6/hls/master.m3u8')!.data.toString('utf8');
+    assert.equal(master.match(/#EXT-X-STREAM-INF:/g)?.length, 2, 'duas qualidades');
+    assert.match(master, /RESOLUTION=1280x720/);
+    assert.match(master, /RESOLUTION=640x360/);
+    assert.ok(master.includes('720p/index.m3u8') && master.includes('360p/index.m3u8'));
+    const expected = { '720p': 720, '360p': 360 } as const;
+    for (const [rendition, height] of Object.entries(expected)) {
+      const segment = [...storage.objects.keys()].find((key) => key.startsWith(`video-courses/vid-v6/hls/${rendition}/segment-`))!;
+      const file = join(dir, `v6-${rendition}.ts`); await writeFile(file, storage.objects.get(segment)!.data);
+      const probe = JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,height', '-of', 'json', file], { encoding: 'utf8' }).stdout).streams as Array<{ codec_type: string; codec_name: string; height?: number }>;
+      assert.equal(probe.find((stream) => stream.codec_type === 'video')?.height, height, `${rendition} na altura certa`);
+      assert.equal(probe.find((stream) => stream.codec_type === 'audio')?.codec_name, 'aac', `${rendition} preserva o áudio`);
+    }
+    assert.ok(storage.objects.has('transcripts-audio/vid-v6/v1.flac'), 'áudio extraído para a transcrição');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -1,0 +1,6 @@
+description: Vídeos enviados que seguem em QUEUED há mais de 1 h (job não disparado ou perdido). Alerta quando > 0.
+filter: resource.type="cloud_run_revision" AND jsonPayload.event="video_job.queued_stuck"
+metricDescriptor:
+  metricKind: DELTA
+  valueType: INT64
+  unit: "1"

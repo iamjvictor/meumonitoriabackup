@@ -12,11 +12,11 @@ function run(binary: string, args: string[]) {
   });
 }
 
-export async function generateShortVideoFixture(directory: string, ffmpeg = 'ffmpeg'): Promise<string> {
-  const output = path.join(directory, 'short-video-fixture.mp4');
+export async function generateShortVideoFixture(directory: string, ffmpeg = 'ffmpeg', size = '320x240'): Promise<string> {
+  const output = path.join(directory, `short-video-fixture-${size}.mp4`);
   await run(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=24',
+    '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=24`,
     '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=44100',
     '-t', '2.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', output,
   ]);
