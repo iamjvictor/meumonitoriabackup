@@ -15,6 +15,8 @@ test('consulta de QUEUED parado: só lê, usa 1 h por padrão e filtra por QUEUE
   assert.match(calls[0]!.sql, /^\s*SELECT/);
   assert.doesNotMatch(calls[0]!.sql, /\b(UPDATE|DELETE|INSERT)\b/i);
   assert.match(calls[0]!.sql, /processing_status = 'QUEUED' AND upload_status = 'UPLOADED'/);
+  assert.match(calls[0]!.sql, /now\(\) AT TIME ZONE 'UTC'\) - updated_at/, 'idade calculada em UTC (updated_at é timestamp sem fuso)');
+  assert.doesNotMatch(calls[0]!.sql.replace(/\(now\(\) AT TIME ZONE 'UTC'\)/g, ''), /now\(\)/, 'nenhum now() cru comparado a updated_at');
   assert.equal(calls[0]!.values[0], VIDEO_QUEUED_ALERT_MINUTES);
   assert.equal(VIDEO_QUEUED_ALERT_MINUTES, 60);
 });

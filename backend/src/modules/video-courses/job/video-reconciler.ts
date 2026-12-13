@@ -14,12 +14,13 @@ export type StuckQueuedVideo = { videoId: string; lessonId: string; queuedMinute
 /** Somente leitura: vídeos enviados que seguem em QUEUED há mais que `minutes` (padrão 1 h). Alimenta o alerta e consultas manuais. */
 export async function findStuckQueuedVideos(db: Raw, options: { minutes?: number; limit?: number } = {}): Promise<StuckQueuedVideo[]> {
   const minutes = Math.max(1, options.minutes ?? VIDEO_QUEUED_ALERT_MINUTES);
+  // updated_at é timestamp SEM fuso, gravado em UTC: compara com o relógio em UTC, não com now() da sessão (que sofre o fuso do banco).
   const rows = await db.$queryRawUnsafe<Array<{ video_id: string; lesson_id: string; queued_minutes: number | string }>>(
     `SELECT id::text AS video_id, lesson_id::text AS lesson_id,
-            floor(extract(epoch FROM (now() - updated_at)) / 60)::int AS queued_minutes
+            floor(extract(epoch FROM ((now() AT TIME ZONE 'UTC') - updated_at)) / 60)::int AS queued_minutes
      FROM video_course_videos
      WHERE processing_status = 'QUEUED' AND upload_status = 'UPLOADED'
-       AND updated_at < now() - make_interval(mins => $1::int)
+       AND updated_at < (now() AT TIME ZONE 'UTC') - make_interval(mins => $1::int)
      ORDER BY updated_at LIMIT $2`, minutes, options.limit ?? 100);
   return rows.map((row) => ({ videoId: row.video_id, lessonId: row.lesson_id, queuedMinutes: Number(row.queued_minutes) }));
 }
