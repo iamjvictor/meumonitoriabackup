@@ -50,6 +50,38 @@ def conv(e):
         w = csv.DictWriter(f, fieldnames=['id', 'subtopico', 'confianca'], delimiter=';'); w.writeheader(); w.writerows(out)
     return len(out), sum(1 for r in out if r['subtopico'])
 
+def delta(e):
+    """A entrada do Sênior é regerada; refaz só o que mudou: ids novos ou cujo conjunto de candidatos mudou desde a última rodada. Junta o bruto novo ao antigo."""
+    usados = {}
+    for l in open(p_in(e)):
+        d = json.loads(l); usados[d['id']] = {c['chave'] for c in d['candidatos']}
+    precisa = [r['id'] for r in rd(entrada_csv(e)) if usados.get(r['id']) != {c['chave'] for c in candidatos(r['candidatos'])}]
+    if not precisa: return 0
+    itens = {}; want = set(precisa)
+    for l in open(os.path.join(SPEC, 'itens.jsonl')):
+        d = json.loads(l)
+        if d['id'] in want: itens[d['id']] = d
+    rows = []
+    for r in rd(entrada_csv(e)):
+        if r['id'] not in want: continue
+        d = itens[r['id']]
+        rows.append(json.dumps(dict(id=r['id'], materia=r['materia'], topico=r['topico'], candidatos=candidatos(r['candidatos']), enunciado=d['statement_text'],
+                                    alternativas=[a['text'] for a in d['alternatives']], possui_imagem=d['image_count'] > 0), ensure_ascii=False, sort_keys=True))
+    priv(os.path.join(ARV, f'.subtopico-{e}-delta-entrada.jsonl'), '\n'.join(rows) + '\n'); return len(rows)
+
+def merge(e):
+    novo = os.path.join(ARV, f'.subtopico-{e}-delta-bruto.jsonl'); raws = {}
+    for pth in (p_raw(e), novo):
+        if os.path.exists(pth):
+            for l in open(pth): d = json.loads(l); raws[d['id']] = d
+    priv(p_raw(e), ''.join(json.dumps(v, ensure_ascii=False, sort_keys=True) + '\n' for v in raws.values()))
+    # a entrada usada passa a ser a nova (delta substitui os ids refeitos)
+    usados = {}
+    for pth in (p_in(e), os.path.join(ARV, f'.subtopico-{e}-delta-entrada.jsonl')):
+        if os.path.exists(pth):
+            for l in open(pth): d = json.loads(l); usados[d['id']] = l
+    priv(p_in(e), ''.join(usados.values())); return len(raws)
+
 if __name__ == '__main__':
     cmd, e = sys.argv[1], sys.argv[2]
-    print(prep(e) if cmd == 'prep' else conv(e))
+    print({'prep': prep, 'conv': conv, 'delta': delta, 'merge': merge}[cmd](e))
