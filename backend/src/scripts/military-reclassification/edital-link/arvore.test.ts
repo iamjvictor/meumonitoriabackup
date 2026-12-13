@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, buildTree, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, buildTree, longAlerts, pairKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -141,9 +141,10 @@ test('limpeza: "no R²" não vira "nor²" e o detector pega notação colada, co
 test('itens: menor unidade com sentido, sem "E …" solto, sem nº de página, parênteses inteiros, seção seguinte fora', () => {
   const names = (text: string) => splitItems(text).map((item) => item.name);
   assert.deepEqual(names('Cotidiano; Trabalho e empregos, e A Marinha. 41'), ['Cotidiano', 'Trabalho e empregos', 'A Marinha']);
-  assert.deepEqual(names('Inferência do significado; e identificação do caráter emocional'), ['Inferência do significado', 'identificação do caráter emocional']);
+  assert.deepEqual(names('Inferência do significado; e identificação do caráter emocional'), ['Inferência do significado', 'Identificação do caráter emocional']);
   assert.deepEqual(names('E Conectivos; Ou Pronomes; E “so/too”'), ['Conectivos', 'Pronomes', '“so/too”']);
-  assert.deepEqual(names('Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia); Vírus'), ['Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia)', 'Vírus']);
+  assert.deepEqual(splitItems('Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia); Vírus'),
+    [{ name: 'Classificação em cinco Reinos', desc: 'Monera, Protista, Fungi, Plantae e Animalia' }, { name: 'Vírus', desc: '' }]);  // parênteses inteiros viram descrição
   assert.deepEqual(names('Crase; Regência 2 ESPECIALIDADES 2.1 ADMINISTRAÇÃO – SAD Contabilidade; Orçamento'), ['Crase', 'Regência']);
   assert.deepEqual(names('Escalas maiores e menores, com sustenidos e'), ['Escalas maiores e menores, com sustenidos']);
   for (const name of names('Tempo livre; E A Marinha; , Viagens; Ou Moradia e')) assert.ok(!/^(E|Ou)\s|^[,;:]|\s(e|ou)$/u.test(name), name);
@@ -206,7 +207,62 @@ test('alerta: subtópicos muito parecidos no mesmo tópico aparecem para confer�
   const alerts = similarAlerts(fixture);
   assert.equal(alerts.length, 1);
   assert.deepEqual([alerts[0]!.a, alerts[0]!.b].sort(), ['Cinemática angular', 'Cinemática escalar']);
-  assert.equal(similarAlerts(fixture, new Set(['CINEMATICA ESCALAR | CINEMATICA ANGULAR'])).length, 0);  // par conferido não volta
+  assert.equal(similarAlerts(fixture, new Set([pairKey('Cinemática escalar', 'Cinemática angular')])).length, 0);  // par conferido não volta
+});
+
+test('itens: enumeração numa linha vira itens; "Nome (lista)" vira nome + descrição; 3 vírgulas ou menos fica', () => {
+  const mec = splitItems('Introdução ao método científico na Física, conceitos básicos de cinemática, movimento uniforme, movimento uniformemente variado, movimentos circulares e leis de Kepler');
+  assert.deepEqual(mec.map((i) => i.name), ['Introdução ao método científico na Física', 'Conceitos básicos de cinemática', 'Movimento uniforme', 'Movimento uniformemente variado', 'Movimentos circulares e leis de Kepler']);
+  assert.deepEqual(splitItems('Da Reta (equação geral, equação reduzida, distância de um ponto a uma reta)'), [{ name: 'Da Reta', desc: 'equação geral, equação reduzida, distância de um ponto a uma reta' }]);
+  assert.deepEqual(splitItems('Prismas, Pirâmides, Cilindro, Cone e Esfera (conceitos, cálculos de áreas e volumes)'),
+    [{ name: 'Prismas, Pirâmides, Cilindro, Cone e Esfera', desc: 'conceitos, cálculos de áreas e volumes' }]);
+  assert.deepEqual(splitItems('Orações condicionais (tipos 0, 1 e 2)').map((i) => i.name), ['Orações condicionais']);
+  const morf = splitItems('Frase, oração e período, termos da oração, orações do período (desenvolvidas e reduzidas), sintaxe de regência (verbal e nominal), sintaxe de concordância (verbal e nominal) e sintaxe de colocação');
+  assert.ok(morf.length >= 5 && morf.every((i) => i.name.length <= 120), JSON.stringify(morf.map((i) => i.name)));
+});
+
+// fixture CN/ESA: matéria agrupadora, tópico com nome da matéria e matéria combinada repartida
+const cnRow = (edicao: string, disciplina: string, materia: string, subtopico: string) => ({ concurso: 'Escola Naval (CPAEN)', edicao, especialidade: 'Comum (todas)', disciplina, materia, topico: materia, subtopico });
+const cnFiles = new Map([['marinha.csv', [
+  cnRow('CPAEN 2023 (x)', 'Ciências', 'Física', 'Cinemática; Dinâmica'),                                   // 2
+  cnRow('CPAEN 2023 (x)', 'Ciências', 'Biologia', 'Citologia; Genética'),                                  // 3
+  cnRow('CPAEN 2023 (x)', 'Língua Inglesa', 'Inglês', 'Tempos verbais; Pronomes'),                         // 4
+  cnRow('CPAEN 2023 (x)', 'História e Geografia do Brasil', 'A Era Vargas', 'O Estado Novo; Governo Provisório'), // 5
+  cnRow('CPAEN 2023 (x)', 'História e Geografia do Brasil', 'O Espaço Natural', 'Clima; Relevo; Bacias hidrográficas'), // 6
+  cnRow('CPAEN 2023 (x)', 'História e Geografia do Brasil', 'História e Geografia do Brasil', 'Urbanização brasileira; Período Regencial'), // 7
+  cnRow('CPAEN 2025 (x)', 'Física', 'Mecânica', 'Cinemática; Dinâmica'),                                   // 8
+  cnRow('CPAEN 2025 (x)', 'História', 'A Era Vargas', 'O Estado Novo; Governo Provisório'),               // 9
+  cnRow('CPAEN 2025 (x)', 'Geografia', 'O Espaço Natural', 'Clima; Relevo'),                               // 10
+]]]);
+const cnTree = buildTree('Escola Naval', [edition('CPAEN 2023', 2023, 'CPAEN 2023'), edition('CPAEN 2025', 2025, 'CPAEN 2025')], cnFiles,
+  buildVocab(new Map(), cnFiles.get('marinha.csv')!.map((r) => r.subtopico)));
+
+test('estrutura: Biologia em Biologia (Ciências guardada), tópico com nome da matéria desce um nível, matéria combinada repartida', () => {
+  const subjects = cnTree.nodes.filter((n) => !n.topico);
+  assert.deepEqual(subjects.map((n) => n.materia).sort(), ['Biologia', 'Física', 'Geografia', 'História', 'Língua Inglesa']);
+  assert.ok(subjects.find((n) => n.materia === 'Biologia')!.nomesAnteriores.includes('Ciências (agrupado no edital)'));
+  assert.ok(cnTree.nodes.some((n) => n.materia === 'Biologia' && n.topico === 'Citologia' && !n.subtopico));
+  assert.ok(cnTree.nodes.some((n) => n.materia === 'Língua Inglesa' && n.topico === 'Tempos Verbais'));
+  assert.ok(!cnTree.nodes.some((n) => n.topico === 'Inglês' || n.topico === 'Língua Inglesa'));
+  const vargas = cnTree.nodes.find((n) => n.topico === 'A Era Vargas' && !n.subtopico)!;
+  assert.equal(vargas.materia, 'História');
+  assert.ok(vargas.nomesAnteriores.some((a) => a.startsWith('História e Geografia do Brasil')));
+  assert.equal(cnTree.nodes.find((n) => n.topico === 'O Espaço Natural' && !n.subtopico)!.materia, 'Geografia');
+  assert.equal(cnTree.nodes.find((n) => n.topico === 'Urbanização Brasileira' && !n.subtopico)?.materia, 'Geografia');
+  assert.equal(cnTree.nodes.find((n) => n.topico === 'Período Regencial' && !n.subtopico)?.materia, 'História');
+  assert.ok(cnTree.reparticao.every((r) => r.criterio), 'repartição registra o motivo');
+  assert.ok(!subjects.some((n) => /Geografia do Brasil|Ciências/.test(n.materia)));
+  // questão com matéria combinada: a linha do edital escolhe; sem linha, a matéria do banco
+  const byLine = mapRow(base({ id: 'h1', materia_proposta: 'História e Geografia do Brasil', linha_edital_id: 'marinha.csv:6', edicao_edital: 'CPAEN 2023' }), cnTree, {});
+  assert.equal(byLine.materia, 'Geografia');
+  const byBank = mapRow(base({ id: 'h2', materia_proposta: 'Ciências', materia_atual: 'Biologia', linha_edital_id: '', edicao_edital: 'CPAEN 2023' }), cnTree, {});
+  assert.equal(byBank.materia, 'Biologia');
+});
+
+test('alerta: subtópico longo ou com mais de 3 vírgulas', () => {
+  const node = { ...cnTree.nodes[0]!, topico: 'T', historico: false };
+  const fixture = { ...cnTree, nodes: [{ ...node, subtopico: 'a, b, c, d, e', chave: 'X > T > A' }, { ...node, subtopico: 'x'.repeat(130), chave: 'X > T > B' }, { ...node, subtopico: 'Curto (a, b, c, d, e)', chave: 'X > T > C' }] };
+  assert.deepEqual(longAlerts(fixture).map((a) => a.chave), ['X > T > A', 'X > T > B']);
 });
 
 // ---------- dados reais (só local; pulado sem os arquivos) ----------
@@ -232,10 +288,13 @@ test('dados reais: árvores entregues sem matéria duplicada, nó sem origem, ar
       }
       assert.ok(!/\p{L}-\s\p{Ll}|Pertinê ncia|Comunicativ As|\p{L}{2,}r[²³]/u.test(`${node.topico} ${node.subtopico}`), `${escola}: artefato em ${node.chave}`);
       for (const name of [node.topico, node.subtopico].filter(Boolean)) {
-        assert.ok(!/^(E|Ou)\s|^[,;:]|[,;]?\s(e|ou)$|\.\s*\d{1,3}$/u.test(name!), `${escola}: conjunção/pontuação solta ou nº de página em "${node.chave}"`);
+        assert.ok(!/^(E|Ou)\s|^[,;:]|[,;]?\s(e|ou)$|[\p{L})]\.\s*\d{1,3}$/u.test(name!), `${escola}: conjunção/pontuação solta ou nº de página em "${node.chave}"`);
       }
     }
     assert.equal(r.artefatosRestantes, 0, `${escola}: artefatos`);
+    for (const node of nodes.filter((n) => n.topico && !n.subtopico)) {
+      assert.notEqual(editalSubjectKeys(node.topico!).join(), editalSubjectKeys(node.materia!).join(), `${escola}: tópico com o nome da matéria ${node.chave}`);
+    }
     // prova reatribuída (origem-provas.csv, decisao=reatribuir): sai da escola catalogada e entra na de destino
     const moves = table(readFileSync(join(REAL, 'origem-provas.csv'), 'utf8')).filter((m) => /^reatribu/i.test(m.decisao ?? ''));
     const out = baseRows.filter((b) => moves.some((m) => m.prova === b.prova && m.escola_catalogada === escola && b.escola === escola)).length;
@@ -254,7 +313,9 @@ test('dados reais: árvores entregues sem matéria duplicada, nó sem origem, ar
 
 // enunciados só em memória; o teste mostra apenas ids
 test('dados reais: nenhuma questão do CN 2020 aparece duas vezes depois da reatribuição', { skip: !existsSync(join(REAL, 'mapeamento-cn.csv')) || !existsSync(join(S, 'itens.jsonl')) }, () => {
-  const mapping = table(readFileSync(join(REAL, 'mapeamento-cn.csv'), 'utf8')).filter((row) => row.edicao === 'CPACN 2020' && row.estado_materia !== 'duplicata');
+  const all = table(readFileSync(join(REAL, 'mapeamento-cn.csv'), 'utf8'));
+  assert.ok(all.some((row) => row.origem_reatribuida === 'sim'), 'reatribuição aplicada');
+  const mapping = all.filter((row) => row.edicao === 'CPACN 2020' && row.estado_materia !== 'duplicata');
   const ids = new Set(mapping.map((row) => row.id));
   const texts = new Map<string, { enunciado: string; alternativas: string }>();
   for (const line of readFileSync(join(S, 'itens.jsonl'), 'utf8').split('\n')) {
@@ -262,7 +323,6 @@ test('dados reais: nenhuma questão do CN 2020 aparece duas vezes depois da reat
     const item = JSON.parse(line) as { id: string; statement_text?: string; alternatives?: unknown };
     if (ids.has(item.id)) texts.set(item.id, { enunciado: item.statement_text ?? '', alternativas: JSON.stringify(item.alternatives ?? '') });
   }
-  assert.ok(mapping.some((row) => row.origem_reatribuida === 'sim'), 'reatribuição aplicada');
   const list = [...texts];
   const repeated: string[] = [];
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {

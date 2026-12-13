@@ -6,7 +6,7 @@
  */
 import type { Edition } from './link.js';
 import { qcTerms, stems } from './base-reclassificada.js';
-import { editalDisplay, fold, mapToEdital } from './subjects.js';
+import { editalDisplay, editalSubjectKeys, fold, mapToEdital } from './subjects.js';
 
 // ---------- limpeza de texto do edital ----------
 export type Vocab = ReadonlySet<string>;
@@ -118,7 +118,7 @@ export function artifacts(name: string, vocab: Vocab) {
   if (Object.keys(LIGATURES).some((lig) => name.includes(lig))) found.push('ligadura');
   if (/\p{L}{2,}[rR][²³23](?![\p{L}\d])|\p{L}{2,}IR\s?[23]/u.test(name)) found.push('notação colada (ex.: nor²)');
   if (/(^|\s)(E|Ou|e|ou)\s*$|^\s*(E|Ou)\s|^[,;:]/u.test(name)) found.push('conjunção ou pontuação solta');
-  if (/\.\s*\d{1,3}$/.test(name)) found.push('número de página');
+  if (/[\p{L})]\.\s*\d{1,3}$/u.test(name)) found.push('número de página');
   return found;
 }
 
@@ -195,7 +195,8 @@ export function splitItems(input: string): Item[] {
   const text = maskParens(input.replace(/\s\d{1,2}(\.\d{1,2})*\.?\s+ESPECIALIDADES\b.*$/su, ''));
   let parts = text.split(/;|\.\s+(?=\p{Lu})|\s(?=[a-z]\)\s)|\s[-–•]\s(?=\p{L})|,\s+e\s+(?=\p{Lu})/u);
   parts = parts.flatMap((part) => part.split(/,\s+(?=\p{Lu}[^,:]{2,60}:)/u));
-  if (!text.includes(';')) parts = parts.flatMap((part) => { const segs = part.split(/,\s+(?=\p{Lu})/u); return segs.length >= 3 ? segs : [part]; });
+  // "A, B, C" de nomes próprios; "Prismas, Pirâmides, Cone e Esfera (conceitos…)" com lista qualificada no fim fica junto
+  if (!text.includes(';')) parts = parts.flatMap((part) => { const segs = part.split(/,\s+(?=\p{Lu})/u); return segs.length >= 3 && !/\uE002?\)\s*\.?$|\)\s*\.?$/u.test(part) ? segs : [part]; });
   // rodapé de cópia do DOU / página impressa ("29/04/2026, 08", "Imprensa Nacional https") não é item
   // "E identificação…"/"E A Marinha": conjunção de quebra de frase sai; ". 41" no fim é número de página
   const clean = parts.map(unmask).map((part) => stripNumbering(part.replace(/\s*\d{2}\/\d{2}\/\d{4}.*$/u, '').replace(/\s*=+\s*P[AÁ]GINA\s*\d+\s*=+.*$/iu, '')
@@ -210,7 +211,37 @@ export function splitItems(input: string): Item[] {
     if (headed >= 2 && out.length && out.at(-1)!.desc && /^\p{Ll}/u.test(part)) { out.at(-1)!.desc += `; ${part}`; continue; }
     out.push({ name: part, desc: '' });
   }
-  return out;
+  return out.flatMap(refineItem);
+}
+
+const capital = (text: string) => text.replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());
+/** Enumeração numa linha só vira itens (vírgula/";" fora de parênteses); "Nome (lista)" no fim vira nome + descrição. */
+export function refineItem(item: Item): Item[] {
+  const masked = maskParens(item.name);
+  const commas = (masked.match(/[,;]/g) ?? []).length;
+  // frase de lei/acordo ("assinado em Lisboa, em 16 de dezembro de 1990, por Portugal, Brasil, …") não é enumeração de conteúdos
+  const legal = (masked.match(/\b(1[89]|20)\d{2}\b|\bn[ºo°]\s?\d/giu) ?? []).length >= 2;
+  const pieces = !legal && (commas > ENUM_COMMAS || (item.name.length > LONG_ITEM && commas >= 2))
+    ? masked.split(/[,;]\s*/).map((piece) => unmask(piece).trim().replace(/^(e|ou)\s+/iu, '').replace(/\s+(e|ou)$/iu, '').replace(/\.$/, '')).filter((piece) => /\p{L}{3}/u.test(piece))
+    : [item.name];
+  return pieces.map((piece, k) => {
+    // parêntese sem fechar ("Determinantes (Determiners"): o que vem depois vira descrição
+    const open = piece.match(/^(.{3,}?)\s*\(([^()]*)$/su);
+    if (open && /\p{L}{3}/u.test(open[1]!)) return { name: capital(open[1]!.trim()), desc: [k === 0 ? item.desc : '', open[2]!.trim()].filter(Boolean).join('; ') };
+    const m = piece.match(/^(.{3,}?)\s*\(([^()]*)\)\s*\.?$/su);
+    const parenAsDesc = m && (m[2]!.includes(',') || m[2]!.length >= 25) && /\p{L}{3}/u.test(m[1]!);
+    const name = capital(parenAsDesc ? m![1]!.trim() : piece);
+    const desc = [k === 0 ? item.desc : '', parenAsDesc ? m![2]!.trim() : ''].filter(Boolean).join('; ');
+    return { name, desc };
+  });
+}
+export const ENUM_COMMAS = 3;
+export const LONG_ITEM = 120;
+/** Alerta: subtópico que ainda parece o programa inteiro (mais de 120 caracteres ou mais de 3 vírgulas). */
+export function longAlerts(tree: Tree) {
+  return tree.nodes.filter((node) => node.subtopico && !node.historico
+    && (node.subtopico.length > LONG_ITEM || (maskParens(node.subtopico).match(/,/g) ?? []).length > ENUM_COMMAS))
+    .map((node) => ({ chave: node.chave, subtopico: node.subtopico, tamanho: node.subtopico.length }));
 }
 
 const NOT_CONTENT = /BIBLIOGRAF|REFERENCIAS?\b|SUGEST(AO|OES) DE LEITURA|^OBRAS?\b|^DISPONIVEL EM\b|^ACESSO EM\b/;
@@ -229,7 +260,22 @@ export type Tree = {
   /** tópico antigo que se dividiu: chave antiga → chaves dos subtópicos que foram para tópicos atuais */
   moved: Map<string, string[]>;
   excluidas: Array<{ origem: string; motivo: string }>;
+  /** linha do programa → matéria (também quando a linha não fixa um tópico só) */
+  lineSubject: Map<string, string>;
+  /** matéria combinada/agrupadora do edital → matérias reais */
+  splitSubjects: Map<string, string[]>;
+  reparticao: Array<{ de: string; para: string; criterio: string }>;
 };
+const SCHOOL_SUBJECTS = new Set(['FISICA', 'QUIMICA', 'BIOLOGIA', 'HISTORIA', 'GEOGRAFIA', 'INGLES', 'PORTUGUES', 'MATEMATICA', 'ESPANHOL']);
+const FOCUS: Record<string, RegExp> = {
+  GEOGRAFIA: /ESPACO|CLIMA|RELEVO|SOLO|HIDROGRAF|BACIA|BIOMA|VEGETA|POPULA|DEMOGRAF|URBAN|AGRICULT|AGROPEC|INDUSTRI|COMERCIO|ENERGI|TRANSPORT|REGIO|MERCADO DE TRABALHO|DESENVOLVIMENTO HUMANO|AMBIENT|RECURSOS|GEOLOG|GEOMORF|ATMOSFER|FUSO|CARTOGRAF|MINERA|FRONTEIRA|GLOBALIZ|TERRITORIO BRASILEIRO|ECONOMICO BRASILEIRO/g,
+  HISTORIA: /PERIODO|COLONI|IMPERI|REPUBLICA|GOVERNO|REVOLU|REVOLTA|GUERRA|INDEPENDENCIA|VARGAS|CONSTITUI|REGENCI|REBELI|INVAS|TRATADO|NATIVIST|BANDEIRA|INSURREI|ESCRAV|ABOLI|REINADO|MONARQUIA|JOANINO|INDIGENA|EXPANSAO ULTRAMARINA|MILITAR|ERA |SECULO/g,
+};
+function focusScore(subjectKey: string, text: string) {
+  const key = editalSubjectKeys(subjectKey).join();
+  const pattern = FOCUS[key] ?? FOCUS[fold(subjectKey)];
+  return pattern ? (fold(text).match(pattern) ?? []).length : 0;
+}
 const keyOf = (...parts: string[]) => parts.map((part) => fold(part)).join(' > ');
 const tokens = (name: string) => new Set(fold(name).split(' ').filter((word) => word.length >= 3));
 const jaccard = (a: Set<string>, b: Set<string>) => {
@@ -266,7 +312,8 @@ export function spelling(a: string, b: string) {
 /** Prefixo com sentido: "Vetores no R² e R³" × "Vetores no R² e R³ adição de vetores…" (versão antiga mais detalhada). */
 const prefixOf = (short: string, long: string) => {
   const a = fold(short); const b = fold(long);
-  return a.length >= 10 && a.split(' ').length >= 2 && b.length > a.length && b.startsWith(`${a} `);
+  // "X e Y" não é versão detalhada de "X": é composto (vira partes)
+  return a.length >= 10 && a.split(' ').length >= 2 && b.length > a.length && b.startsWith(`${a} `) && !/^(E|OU) /.test(b.slice(a.length + 1));
 };
 /** Mesmo item em anos diferentes: mesmas palavras, grafia quase igual ou um é o começo do outro. */
 export function sameItem(a: string, b: string) {
@@ -284,13 +331,61 @@ type TopicAcc = { acc: Acc; display: string; aliases: Set<string>; items: Map<st
 
 /** Árvore de uma escola: todas as edições do catálogo dessa escola, todas as especialidades. */
 export function buildTree(escola: string, editions: Edition[], files: ReadonlyMap<string, Array<Record<string, string>>>, vocab: Vocab,
-  corrections: Correction[] = [], specialtyFix: ReadonlyMap<string, string> = new Map()): Tree {
+  corrections: Correction[] = [], specialtyFix: ReadonlyMap<string, string> = new Map(), merges: ReadonlySet<string> = new Set()): Tree {
   const mine = editions.filter((edition) => edition.school === escola && edition.programFile);
   const yearOf = new Map(mine.map((edition) => [edition.edition, edition.applicationYear ?? edition.titleYear]));
   const subjects = new Map<string, Acc>();
   const topics = new Map<string, TopicAcc>();
   const lineTopic = new Map<string, string>();
+  const lineSubject = new Map<string, string>();
+  const descents: Array<{ materia: string; item: Item; origem: string; edition: string }> = [];
+  const removed = new Set(corrections.filter((c) => c.de && !c.para.trim()).map((c) => fold(c.de)).filter((key) => key.length >= 3));
+  const splitSubjects = new Map<string, string[]>();
+  const reparticao: Tree['reparticao'] = [];
   const excluidas: Tree['excluidas'] = [];
+  /**
+   * Matéria combinada do edital (ESA "História e Geografia do Brasil" 2021–2022; sobra de "Ciências"/"Estudos Sociais"):
+   * cada tópico vai para a matéria simples que existe na árvore — tópico de mesmo nome, depois itens em comum, depois palavras do foco.
+   */
+  function splitCombinedSubjects() {
+    for (const [sKey, sAcc] of [...subjects]) {
+      const keys = editalSubjectKeys(best(sAcc.names));
+      if (keys.length < 2) continue;
+      const targets = keys.map((key) => [...subjects.keys()].find((other) => other !== sKey && editalSubjectKeys(best(subjects.get(other)!.names)).join() === key)).filter((x): x is string => !!x);
+      const combined = best(sAcc.names);
+      if (targets.length < 2 && !(targets.length === 1 && keys.length >= 2)) continue;
+      splitSubjects.set(fold(combined), [...new Set([...(splitSubjects.get(fold(combined)) ?? []), ...targets.map((key) => best(subjects.get(key)!.names))])]);
+      for (const [tKey, t] of [...topics].filter(([key]) => key.startsWith(`${sKey} > `))) {
+        const name = best(t.acc.names); const itemNames = [...t.items.values()].map((acc) => best(acc.names));
+        const scores = targets.map((target) => {
+          const theirs = [...topics].filter(([key]) => key.startsWith(`${target} > `));
+          const sameName = theirs.some(([key]) => key === keyOf(best(subjects.get(target)!.names), name)) ? 100 : 0;
+          const shared = theirs.reduce((n, [, other]) => n + itemNames.filter((item) => [...other.items.values()].some((acc) => sameItem(best(acc.names), item))).length, 0);
+          const words = focusScore(target, [name, ...itemNames].join(' '));
+          return { target, total: sameName + 3 * shared + words, sameName, shared, words };
+        }).sort((a, b) => b.total - a.total);
+        const [win, second] = [scores[0]!, scores[1]];
+        const target = win.target; const targetName = best(subjects.get(target)!.names);
+        const criterio = win.sameName ? `tópico de mesmo nome em ${targetName}` : win.shared ? `${win.shared} itens iguais aos de ${targetName}`
+          : win.words ? `palavras do foco (${targetName} ${win.words} × ${second ? `${best(subjects.get(second.target)!.names)} ${second.words}` : '0'})` : `sem pista: ${targetName} por padrão`;
+        const misto = second && second.words > 0 && win.words > 0 && !win.sameName && !win.shared ? 'misto; escolhido pelo foco do texto do edital' : '';
+        reparticao.push({ de: `${combined} > ${name}`, para: `${targetName} > ${name}`, criterio: [criterio, misto].filter(Boolean).join('; ') });
+        const newKey = keyOf(targetName, name);
+        const into = topics.get(newKey);
+        t.aliases.add(`${combined} > ${name} (matéria combinada no edital)`);
+        if (into) {
+          mergeAcc(into.acc, t.acc); t.aliases.forEach((a) => into.aliases.add(a));
+          for (const [iKey, acc] of t.items) { const have = into.items.get(iKey); if (have) mergeAcc(have, acc); else into.items.set(iKey, acc); }
+        } else topics.set(newKey, t);
+        topics.delete(tKey);
+        for (const [line, key] of lineTopic) if (key === tKey) { lineTopic.set(line, newKey); lineSubject.set(line, target); }
+        const tgt = subjects.get(target)!; t.acc.edicoes.forEach((e) => tgt.edicoes.add(e)); t.acc.origens.forEach((o) => tgt.origens.add(o));
+        tgt.aliases.add(`${combined} (matéria combinada no edital)`);
+      }
+      for (const [line, key] of lineSubject) if (key === sKey && !lineTopic.has(line)) lineSubject.delete(line);
+      subjects.delete(sKey);
+    }
+  }
   const clean = (text: string) => cleanText(text, vocab, corrections);
   for (const edition of mine) {
     (files.get(edition.programFile) ?? []).forEach((row, index) => {
@@ -298,6 +393,13 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
       const origem = `${edition.programFile}:${index + 2}`;
       const disc = clean(row.disciplina ?? ''); const mat = clean(row.materia ?? ''); const top = clean(row.topico ?? ''); const sub = clean(row.subtopico ?? '');
       if (!disc || !(mat || top)) return;
+      // linha que é o corpo do edital (regras, datas, inscrição), não o programa: ITA 2025 extraído picado pelos nomes das matérias
+      const body = `${top} ${sub}`;
+      if ((body.match(/\b\d+\.\d+\.\d+/g) ?? []).length >= 2 && /candidat|inscri[çc]|edital|duração|início: \d|questões (objetivas|dissertativas)|corretor/iu.test(body)
+        || /^(e|e no|e as|e a|e o|e 1?\d+ \(\w+\) questões|quanto a)\b.{0,3}$|^(e|quanto a)$/iu.test(sub.trim())
+        || /\b(Início: \d+h|Duração: \d+ horas|serão aplicadas provas|questões objetivas de|total de questões)/iu.test(body)) {
+        excluidas.push({ origem, motivo: 'texto de regras do edital, não é programa (conferir a extração desta edição)' }); return;
+      }
       // especialidade trocada na fonte (EAGS 2019: Laboratório/Obras rotulados Enfermagem), conferida no edital oficial
       const especialidade = specialtyFix.get(origem) ?? row.especialidade ?? '';
       const especifica = !/^(COMUM|GERAL)|TODAS/.test(fold(especialidade));
@@ -323,15 +425,43 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
       const sentences = topicRaw.split(/\.\s+(?=\p{Lu})/u);
       if (sentences.length >= 3 && topicRaw.length > 60) { items = [...splitItems(sentences.slice(1).join('. ')), ...items]; topicRaw = sentences[0]!.trim(); }
       if (!topicRaw || NOT_CONTENT.test(fold(topicRaw)) || NOT_CONTENT.test(fold(mat))) { excluidas.push({ origem, motivo: 'referência bibliográfica, não é conteúdo' }); return; }
+      // tópico que é outra matéria escolar (CN "Ciências > Física", "Estudos Sociais > História do Brasil", "Matemática > Língua Portuguesa"):
+      // a matéria real passa a ser a do tópico, e a de cima fica guardada como "agrupado no edital"
+      const topicKeys = editalSubjectKeys(topicRaw); const subjectKeys = editalSubjectKeys(materia);
+      let realSubject = materia; let grouped = '';
+      if (!materia.startsWith('Específica') && topicKeys.length === 1 && SCHOOL_SUBJECTS.has(topicKeys[0]!) && fold(topicKeys.join()) !== fold(subjectKeys.join())) {
+        realSubject = canonicalSubject(topicRaw); grouped = materia;
+      }
+      // tópico com o nome da matéria ("Língua Portuguesa > Língua Portuguesa", "Língua Inglesa > Inglês"): desce um nível, item vira tópico
+      if (grouped || fold(topicKeys.join()) === fold(editalSubjectKeys(realSubject).join())) {
+        const sAcc = subjects.get(fold(realSubject)) ?? newAcc(); bump(sAcc.names, realSubject); sAcc.edicoes.add(edition.edition); sAcc.origens.add(origem);
+        if (grouped) {
+          sAcc.aliases.add(`${grouped} (agrupado no edital)`);
+          const list = splitSubjects.get(fold(grouped)) ?? []; if (!list.includes(realSubject)) list.push(realSubject); splitSubjects.set(fold(grouped), list);
+        }
+        subjects.set(fold(realSubject), sAcc);
+        lineSubject.set(origem, fold(realSubject));
+        for (const item of items) descents.push({ materia: realSubject, item, origem, edition: edition.edition });
+        return;
+      }
+      register(materia, topicRaw, items, origem, edition.edition, true);
+    });
+  }
+  function register(materia: string, topicRaw: string, items: Item[], origem: string, edition: string, ownsLine: boolean) {
+      // "para" vazio na conferência = não é conteúdo (regra do edital, cabeçalho, referência): o nó sai
+      if (removed.has(fold(topicRaw))) { excluidas.push({ origem, motivo: `removido na conferência: ${topicRaw.slice(0, 60)}` }); return; }
+      items = items.filter((item) => !removed.has(fold(item.name)));
       const topicFix = corrections.find((c) => fold(c.de) === fold(topicRaw) && c.para);
       const topico = titleCase(topicFix ? topicFix.para : topicRaw);
-      const sAcc = subjects.get(fold(materia)) ?? newAcc(); bump(sAcc.names, materia); sAcc.edicoes.add(edition.edition); sAcc.origens.add(origem); subjects.set(fold(materia), sAcc);
+      if (!topico || topico.length < 3) return;
+      const sAcc = subjects.get(fold(materia)) ?? newAcc(); bump(sAcc.names, materia); sAcc.edicoes.add(edition); sAcc.origens.add(origem); subjects.set(fold(materia), sAcc);
       const topicKey = keyOf(materia, topico);
       const t = topics.get(topicKey) ?? { acc: newAcc(), display: '', aliases: new Set(), items: new Map() };
-      bump(t.acc.names, topico); t.acc.edicoes.add(edition.edition); t.acc.origens.add(origem);
+      bump(t.acc.names, topico); t.acc.edicoes.add(edition); t.acc.origens.add(origem);
       if (topicFix) t.aliases.add(`${titleCase(topicRaw)} (nome no edital)`);
       topics.set(topicKey, t);
-      lineTopic.set(origem, topicKey);
+      if (ownsLine) lineTopic.set(origem, topicKey);
+      lineSubject.set(origem, fold(materia));
       const named = items.flatMap((item) => {
         const fix = corrections.find((c) => c.de === item.name || c.de === sentenceCase(item.name));
         if (!fix) return [item];
@@ -341,18 +471,28 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
         const name = sentenceCase(item.name);
         if (fold(name) === fold(topico)) continue;
         const iAcc = t.items.get(fold(name)) ?? newAcc();
-        bump(iAcc.names, name); bump(iAcc.descs, item.desc); iAcc.edicoes.add(edition.edition); iAcc.origens.add(origem);
+        bump(iAcc.names, name); bump(iAcc.descs, item.desc); iAcc.edicoes.add(edition); iAcc.origens.add(origem);
         t.items.set(fold(name), iAcc);
       }
-    });
   }
+  // item que desceu a tópico: se já é subtópico ou tópico desta matéria em outro ano (ITA 2025 "Bobinas" em "Campo Magnético"), vai para lá
+  for (const { materia, item, origem, edition } of descents) {
+    const prefix = `${fold(materia)} > `;
+    const own = [...topics].filter(([key]) => key.startsWith(prefix) && topics.get(key)!.acc.origens.size && ![...topics.get(key)!.acc.origens].every((o) => o === origem));
+    const asTopic = own.find(([, t]) => [...t.acc.names.keys()].some((n) => sameItem(n, item.name)));
+    if (asTopic) { register(materia, best(asTopic[1].acc.names), item.desc ? splitItems(item.desc) : [], origem, edition, false); continue; }
+    const asItem = own.find(([, t]) => [...t.items.values()].some((acc) => [...acc.names.keys()].some((n) => sameItem(n, item.name))));
+    if (asItem) { register(materia, best(asItem[1].acc.names), [item], origem, edition, false); continue; }
+    register(materia, item.name, item.desc ? splitItems(item.desc) : [], origem, edition, false);
+  }
+  splitCombinedSubjects();
   // 1) itens quase iguais dentro do tópico (redação levemente diferente entre anos) → um nó
   for (const t of topics.values()) {
     const list = [...t.items.entries()].sort((a, b) => b[1].edicoes.size - a[1].edicoes.size || a[0].localeCompare(b[0]));
     const heads: Acc[] = [];
     for (const [, acc] of list) {
       const name = best(acc.names);
-      const head = heads.find((h) => [...h.names.keys()].some((other) => sameItem(other, name)));
+      const head = heads.find((h) => [...h.names.keys()].some((other) => sameItem(other, name) || merges.has(pairKey(other, name))));
       if (head) mergeAcc(head, acc); else heads.push(copyAcc(acc));
     }
     // item composto (contém 2+ outros itens do tópico): divide nas partes, que herdam edições/origens e guardam o nome composto
@@ -438,7 +578,7 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
   const old = (sKey: string, edicoes: Set<string>) => ![...edicoes].some((e) => (yearOf.get(e) ?? 0) === latestOf.get(sKey));
   for (const [sKey, acc] of subjects) {
     nodes.push({ escola, materia: best(acc.names), topico: '', subtopico: '', chave: sKey, descricao: '', edicoes: sortEd(acc.edicoes), origens: [...acc.origens].sort(),
-      nomesAnteriores: [], historico: false });
+      nomesAnteriores: [...acc.aliases].sort(), historico: false });
   }
   for (const [tKey, t] of topics) {
     const sKey = tKey.split(' > ')[0]!;
@@ -452,7 +592,7 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
     }
   }
   nodes.sort((a, b) => a.chave.localeCompare(b.chave));
-  return { escola, edicoes: sortEd(new Set(mine.map((edition) => edition.edition))), nodes, lineTopic, moved, excluidas };
+  return { escola, edicoes: sortEd(new Set(mine.map((edition) => edition.edition))), nodes, lineTopic, moved, excluidas, lineSubject, splitSubjects, reparticao };
 }
 
 const LOOSE_END = /\b(DE|DA|DO|DAS|DOS|E|OU|A|O|EM|NO|NA|COM|POR|PARA)$/;
@@ -468,6 +608,9 @@ function cleanAliases(name: string, aliases: Iterable<string>) {
   return out;
 }
 
+/** Par de subtópicos (ordem indiferente) para as decisões unir/manter da conferência. */
+export const pairKey = (a: string, b: string) => [fold(a), fold(b)].sort().join(' | ');
+
 /** Alerta: subtópicos do mesmo tópico com palavras ou grafia parecidas que não foram unidos (conferência manual). */
 export function similarAlerts(tree: Tree, distinct: ReadonlySet<string> = new Set()) {
   const alerts: Array<{ topico: string; a: string; b: string; palavras: number; grafia: number }> = [];
@@ -475,7 +618,7 @@ export function similarAlerts(tree: Tree, distinct: ReadonlySet<string> = new Se
     const items = tree.nodes.filter((n) => n.subtopico && n.chave.startsWith(`${topic.chave} > `));
     for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
       const [a, b] = [items[i]!.subtopico, items[j]!.subtopico];
-      if (distinct.has(`${fold(a)} | ${fold(b)}`) || distinct.has(`${fold(b)} | ${fold(a)}`)) continue;
+      if (distinct.has(pairKey(a, b))) continue;
       const palavras = jaccard(tokens(a), tokens(b)); const grafia = Math.max(a.length, b.length) <= 60 ? spelling(a, b) : 0;
       if (palavras >= ALERT_TOKENS || grafia >= ALERT_SPELLING) alerts.push({ topico: `${topic.materia} > ${topic.topico}`, a, b, palavras: +palavras.toFixed(2), grafia: +grafia.toFixed(2) });
     }
@@ -567,6 +710,20 @@ export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: 
   if (!subjectNode && lineSubject && /ESPECIFICA/.test(fold(row.materia_proposta))) {
     subjectNode = subjects.find((node) => node.chave === lineSubject); // parte específica: a linha do edital diz a especialidade
     regra = 'matéria pela linha do edital (parte específica)';
+  }
+  const targets = materiaName ? tree.splitSubjects.get(fold(materiaName)) : undefined;
+  if (!subjectNode && targets) {
+    // matéria combinada/agrupadora do edital (ESA "História e Geografia do Brasil", CN "Ciências"): a linha do edital ou a matéria do banco escolhe
+    const bySubjectKey = (key?: string) => subjects.find((node) => node.chave === key && targets.includes(node.materia));
+    const fromLine = row.linha_edital_id ? bySubjectKey(tree.lineSubject.get(row.linha_edital_id)) : undefined;
+    const bankKeys = row.materia_atual ? editalSubjectKeys(row.materia_atual).join() : '';
+    const fromBank = subjects.find((node) => targets.includes(node.materia) && editalSubjectKeys(node.materia).join() === bankKeys);
+    subjectNode = fromLine ?? fromBank;
+    if (subjectNode) regra = `"${materiaName}" do edital repartida: ${fromLine ? 'linha do edital' : `matéria do banco "${row.materia_atual}"`} → ${subjectNode.materia}`;
+    else {
+      return { ...base, materia: '', topico: '', subtopico: '', estado_materia: 'sem_materia', estado_topico: 'pendente', estado_subtopico: 'pendente', fontes: '',
+        motivo: `"${materiaName}" do edital repartida em ${targets.join('/')}: falta linha do edital ou matéria do banco para escolher` };
+    }
   }
   if (!subjectNode && !row.materia_proposta && row.edicao_edital && row.materia_atual) {
     // E1 sem matéria do edital (ex.: "História" × "História e Geografia do Brasil"): sinônimo do edital resolve aqui
