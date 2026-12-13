@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, buildTree, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, buildTree, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -124,6 +124,91 @@ test('mapeamento: tópico pela linha, subtópico só com concordância; fora do 
   assert.equal(agree({ qc: 'x' }, []).motivo, 'sem fonte com assunto específico (QC/banco/modelo)');
 });
 
+// ---------- correções do Tech Lead (escola-naval.md) ----------
+test('limpeza: "no R²" não vira "nor²" e o detector pega notação colada, conjunção solta e número de página', () => {
+  const v = new Set([...vocab, 'nor', 'geometria', 'analítica']);
+  assert.equal(cleanText('Geometria analítica no R² e R³', v), 'Geometria analítica no R² e R³');
+  assert.equal(cleanText('Geometria analítica no R 2 e R 3', v), 'Geometria analítica no R² e R³');
+  assert.equal(cleanText('Vetores nor² e R³', v), 'Vetores no R² e R³');
+  assert.ok(artifacts('Geometria analítica nor² e R³', new Set()).includes('notação colada (ex.: nor²)'));
+  assert.ok(artifacts('E A Marinha', new Set()).includes('conjunção ou pontuação solta'));
+  assert.ok(artifacts('Trabalho e empregos e', new Set()).includes('conjunção ou pontuação solta'));
+  assert.ok(artifacts('Trabalho e empregos. 41', new Set()).includes('número de página'));
+  assert.deepEqual(artifacts('Notação musical (notas - escala - pauta)', new Set()), []);   // separador de lista não é hifenização
+  assert.equal(cleanText('Marcadores (By the way, in my opinion)', new Set([...vocab, 'bytheway', 'myopinion', 'opinion'])), 'Marcadores (By the way, in my opinion)');
+});
+
+test('itens: menor unidade com sentido, sem "E …" solto, sem nº de página, parênteses inteiros, seção seguinte fora', () => {
+  const names = (text: string) => splitItems(text).map((item) => item.name);
+  assert.deepEqual(names('Cotidiano; Trabalho e empregos, e A Marinha. 41'), ['Cotidiano', 'Trabalho e empregos', 'A Marinha']);
+  assert.deepEqual(names('Inferência do significado; e identificação do caráter emocional'), ['Inferência do significado', 'identificação do caráter emocional']);
+  assert.deepEqual(names('E Conectivos; Ou Pronomes'), ['Conectivos', 'Pronomes']);
+  assert.deepEqual(names('Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia); Vírus'), ['Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia)', 'Vírus']);
+  assert.deepEqual(names('Crase; Regência 2 ESPECIALIDADES 2.1 ADMINISTRAÇÃO – SAD Contabilidade; Orçamento'), ['Crase', 'Regência']);
+  assert.deepEqual(names('Escalas maiores e menores, com sustenidos e'), ['Escalas maiores e menores, com sustenidos']);
+  for (const name of names('Tempo livre; E A Marinha; , Viagens; Ou Moradia e')) assert.ok(!/^(E|Ou)\s|^[,;:]|\s(e|ou)$/u.test(name), name);
+});
+
+test('mesmo item entre anos: grafia, prefixo e palavras; itens diferentes ficam separados', () => {
+  assert.ok(sameItem('Cotidiano', 'Quotidiano'));
+  assert.ok(sameItem('Sentimentos, opiniões e experiências', 'Sentimentos pessoais, opiniões e experiências'));
+  assert.ok(sameItem('Vetores no R² e R³', 'Vetores no R² e R³ adição de vetores, multiplicação por escalar'));
+  assert.ok(!sameItem('Concordância (nominal e verbal)', 'Regência (nominal e verbal)'));
+  assert.ok(!sameItem('Eletrostática', 'Eletrodinâmica'));
+});
+
+// fixture do Inglês da EN: nomes que mudam, item composto, tópico que some em 2018, tópico renomeado
+const enRow = (edicao: string, materia: string, subtopico: string) => row(edicao, 'Inglês', materia, subtopico);
+const enFiles = new Map([['marinha.csv', [
+  enRow('CPAEN 2017 (x)', 'TÓPICOS', 'Quotidiano; Sentimentos pessoais, opiniões e experiências; Trabalho e empregos, e A Marinha'),                // 2
+  enRow('CPAEN 2017 (x)', 'FUNÇÕES, NOÇÕES E TAREFAS COMUNICATIVAS', 'Pedir desculpas; Agradecer; Cumprimentar; Expressar opinião'),          // 3
+  enRow('CPAEN 2017 (x)', 'LEITURA', 'Leitura de textos, inferência do significado de palavras, identificação da ideia principal e identificação do caráter emocional'), // 4
+  enRow('CPAEN 2024 (x)', 'TÓPICOS', 'Cotidiano; Sentimentos, opiniões e experiências; Trabalho e empregos; A Marinha'),                         // 5
+  enRow('CPAEN 2024 (x)', 'LEITURA', 'Inferência do significado de palavras; Identificação da ideia principal; Identificação do caráter emocional'), // 6
+  enRow('CPAEN 2025 (x)', 'TÓPICOS', 'Cotidiano; Sentimentos, opiniões e experiências; Trabalho e empregos; A Marinha; Esporte; Esportes'),       // 7
+  enRow('CPAEN 2025 (x)', 'LEITURA', 'Inferência do significado de palavras; Identificação da ideia principal; Identificação do caráter emocional'), // 8
+]]]);
+const enEditions = [edition('CPAEN 2017', 2017, 'CPAEN 2017'), edition('CPAEN 2024', 2024, 'CPAEN 2024'), edition('CPAEN 2025', 2025, 'CPAEN 2025')];
+const enTree = buildTree('Escola Naval', enEditions, enFiles, buildVocab(new Map(), enFiles.get('marinha.csv')!.map((r) => r.subtopico)),
+  [{ de: 'Tópicos', para: 'Vocabulário temático' }]);
+const sub = (topico: string) => enTree.nodes.filter((n) => n.subtopico && n.topico === topico);
+
+test('árvore EN: une pelo conceito guardando nomes antigos, divide composto nas partes, recolhe histórico, tópico com nome útil', () => {
+  const temas = enTree.nodes.find((n) => n.topico && !n.subtopico && n.topico === 'Vocabulário Temático')!;
+  assert.ok(temas, 'tópico "Tópicos" renomeado');
+  assert.ok(temas.nomesAnteriores.some((name) => /^Tópicos/.test(name)));
+  const names = sub('Vocabulário Temático').map((n) => n.subtopico).sort();
+  assert.deepEqual(names, ['A Marinha', 'Cotidiano', 'Esporte', 'Sentimentos, opiniões e experiências', 'Trabalho e empregos']);
+  const cotidiano = sub('Vocabulário Temático').find((n) => n.subtopico === 'Cotidiano')!;
+  assert.deepEqual(cotidiano.nomesAnteriores, ['Quotidiano']);
+  assert.deepEqual(cotidiano.edicoes, ['CPAEN 2017', 'CPAEN 2024', 'CPAEN 2025']);
+  assert.ok(sub('Vocabulário Temático').find((n) => n.subtopico === 'A Marinha')!.edicoes.includes('CPAEN 2017'));  // veio de "…, e A Marinha"
+  // composto antigo da Leitura: partes herdam a edição e guardam o nome composto; o composto não vira nó
+  const leitura = sub('Leitura');
+  assert.ok(!leitura.some((n) => /,.*,/.test(n.subtopico)), 'item composto não fica como nó');
+  for (const part of leitura.filter((n) => /Inferência|ideia principal|caráter/.test(n.subtopico))) {
+    assert.ok(part.edicoes.includes('CPAEN 2017'), part.subtopico);
+  }
+  // Funções comunicativas (só 2017): histórico recolhido, fora da árvore atual
+  const funcoes = enTree.nodes.filter((n) => /Funções, Noções/.test(n.topico));
+  assert.ok(funcoes.length && funcoes.every((n) => n.historico));
+  assert.ok(enTree.nodes.filter((n) => n.topico === 'Vocabulário Temático').every((n) => !n.historico));
+  for (const node of enTree.nodes.filter((n) => n.subtopico)) assert.ok(!/^(E|Ou)\s/u.test(node.subtopico), node.subtopico);
+});
+
+test('alerta: subtópicos muito parecidos no mesmo tópico aparecem para conferência', () => {
+  const fixture = { ...enTree, nodes: [
+    { ...enTree.nodes[0]!, materia: 'Física', topico: 'Mecânica', subtopico: '', chave: 'FISICA > MECANICA' },
+    { ...enTree.nodes[0]!, materia: 'Física', topico: 'Mecânica', subtopico: 'Cinemática escalar', chave: 'FISICA > MECANICA > A' },
+    { ...enTree.nodes[0]!, materia: 'Física', topico: 'Mecânica', subtopico: 'Cinemática angular', chave: 'FISICA > MECANICA > B' },
+    { ...enTree.nodes[0]!, materia: 'Física', topico: 'Mecânica', subtopico: 'Hidrostática', chave: 'FISICA > MECANICA > C' },
+  ] };
+  const alerts = similarAlerts(fixture);
+  assert.equal(alerts.length, 1);
+  assert.deepEqual([alerts[0]!.a, alerts[0]!.b].sort(), ['Cinemática angular', 'Cinemática escalar']);
+  assert.equal(similarAlerts(fixture, new Set(['CINEMATICA ESCALAR | CINEMATICA ANGULAR'])).length, 0);  // par conferido não volta
+});
+
 // ---------- dados reais (só local; pulado sem os arquivos) ----------
 const S = join(homedir(), 'OpenBot/Shared/Specs/militar-20261212');
 const REAL = join(S, 'base-reclassificada-e4', 'arvore');
@@ -145,7 +230,10 @@ test('dados reais: árvores entregues sem matéria duplicada, nó sem origem, ar
         const [file, line] = origin.split(':');
         assert.ok(program.get(basename(file!))?.[Number(line) - 2], `${escola}: origem inexistente ${origin}`);
       }
-      assert.ok(!/\p{L}-\s\p{Ll}|\p{L} - \p{Ll}|Pertinê ncia|Comunicativ As/u.test(`${node.topico} ${node.subtopico}`), `${escola}: artefato em ${node.chave}`);
+      assert.ok(!/\p{L}-\s\p{Ll}|Pertinê ncia|Comunicativ As|\p{L}{2,}r[²³]/u.test(`${node.topico} ${node.subtopico}`), `${escola}: artefato em ${node.chave}`);
+      for (const name of [node.topico, node.subtopico].filter(Boolean)) {
+        assert.ok(!/^(E|Ou)\s|^[,;:]|[,;]?\s(e|ou)$|\.\s*\d{1,3}$/u.test(name!), `${escola}: conjunção/pontuação solta ou nº de página em "${node.chave}"`);
+      }
     }
     assert.equal(r.artefatosRestantes, 0, `${escola}: artefatos`);
     const total = baseRows.filter((b) => b.escola === escola).length;

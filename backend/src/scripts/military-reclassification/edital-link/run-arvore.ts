@@ -1,6 +1,7 @@
 /**
  * CLI do E5: árvore canônica por escola + mapeamento da base reclassificada.
  * node --import tsx run-arvore.ts --base <base-reclassificada-proposta.csv> --edicoes <edicoes-edital-v8.csv> --programa <csv>...
+ *   [--especialidades <correcoes-especialidade.csv> --arquivo-especialidades aeronautica.csv]
  *   --itens <itens.jsonl> --qc-confirmadas <csv> [--staging <jsonl> --qc-dir <dir>] [--correcoes <csv>] [--modelo <csv>]
  *   --escola "Escola Naval" [--escola ...] --saida <dir>
  * Saídas 0600: <escola>.md, arvore-<escola>.csv, mapeamento-<escola>.csv, conferencia-texto-<escola>.csv, modelo-entrada-<escola>.csv, resumo.json.
@@ -11,7 +12,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEditions, table } from './build.js';
-import { artifacts, buildTree, buildVocab, mapRow, report, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
+import { artifacts, buildTree, cleanText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
 import { fold } from './subjects.js';
 
 const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[;"\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
@@ -23,7 +24,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     base: { type: 'string' }, edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, itens: { type: 'string' },
     'qc-confirmadas': { type: 'string' }, staging: { type: 'string' }, 'qc-dir': { type: 'string' }, correcoes: { type: 'string' },
-    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
+    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, especialidades: { type: 'string' }, 'arquivo-especialidades': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
   } });
   for (const name of ['base', 'edicoes', 'itens', 'qc-confirmadas', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   const editions = parseEditions(await readFile(values.edicoes!, 'utf8'));
@@ -73,13 +74,17 @@ async function main() {
     lineVotes.set(row.id!, { modelo: row.linha_candidata || undefined, banco: row.fonte_banco_linha || undefined, qc: row.fonte_qc_linha || undefined });
   }
   // provas catalogadas na escola errada (conferência): saem da árvore da escola, com a escola provável e a evidência
+  // correção de especialidade por linha do programa (linha_csv;especialidade_correta), conferida no edital oficial
+  const specialtyFile = values['arquivo-especialidades'] ?? 'aeronautica.csv';
+  const specialtyFix = new Map(values.especialidades ? table(await readFile(values.especialidades, 'utf8'))
+    .filter((row) => row.linha_csv && row.especialidade_correta).map((row) => [`${specialtyFile}:${row.linha_csv!.trim()}`, row.especialidade_correta!.trim()] as const) : []);
   const origemProvas = new Map(values['origem-provas'] ? table(await readFile(values['origem-provas'], 'utf8')).map((row) => [row.prova!, row]) : []);
   await mkdir(values.saida!, { recursive: true, mode: 0o700 });
   const write = (name: string, text: string) => writeFile(join(values.saida!, name), text, { mode: 0o600 });
   const schools = values.escola?.length ? values.escola : [...new Set(base.map((row) => row.escola))].sort();
   const summary: Record<string, unknown> = {};
   for (const escola of schools) {
-    const tree = buildTree(escola, editions, files, vocab, corrections);
+    const tree = buildTree(escola, editions, files, vocab, corrections, specialtyFix);
     const rows = base.filter((row) => row.escola === escola);
     const mapped: Mapped[] = rows.map((row) => {
       const sources: Sources = { qc: qc.get(row.id) || undefined, banco: bankTopic.get(row.id), modelo: model.get(row.id) || undefined };
@@ -151,10 +156,13 @@ async function main() {
       fora.push({ materia: 'Provas sem edital vinculado', n: noEdition.length, motivo: `sem edital do ano no catálogo (anos: ${years.join(', ')}): ficam fora da árvore até haver edital; não é erro de matéria` });
     }
     const name = slug(escola);
-    await write(`${name}.md`, report(tree, mapped, fora));
-    await write(`arvore-${name}.csv`, csv(['escola', 'materia', 'topico', 'subtopico', 'descricao', 'chave', 'nomes_anteriores', 'edicoes', 'n_edicoes', 'so_uma_edicao', 'origens'],
+    const alerts = similarAlerts(tree);
+    const alertLines = alerts.length ? ['', '## Alertas de subtópicos parecidos no mesmo tópico (conferir: unir ou manter)', '',
+      ...alerts.map((a) => `- ${a.topico}: "${a.a}" × "${a.b}" (palavras ${a.palavras}, grafia ${a.grafia})`)] : [];
+    await write(`${name}.md`, report(tree, mapped, fora) + alertLines.join('\n') + (alertLines.length ? '\n' : ''));
+    await write(`arvore-${name}.csv`, csv(['escola', 'materia', 'topico', 'subtopico', 'descricao', 'chave', 'nomes_anteriores', 'edicoes', 'n_edicoes', 'so_uma_edicao', 'historico', 'origens'],
       tree.nodes.map((node) => [node.escola, node.materia, node.topico, node.subtopico, node.descricao, node.chave, node.nomesAnteriores.join(' | '), node.edicoes.join(' | '),
-        node.edicoes.length, node.edicoes.length === 1 && tree.edicoes.length > 1 ? 'sim' : 'nao', node.origens.join(' | ')])));
+        node.edicoes.length, node.edicoes.length === 1 && tree.edicoes.length > 1 ? 'sim' : 'nao', node.historico ? 'sim' : 'nao', node.origens.join(' | ')])));
     await write(`mapeamento-${name}.csv`, csv(['id', 'escola', 'origem', 'edicao', 'materia', 'topico', 'subtopico', 'estado_materia', 'estado_topico', 'estado_subtopico', 'fontes', 'motivo'],
       mapped.map((row) => [row.id, row.escola, row.origem, row.edicao, row.materia, row.topico, row.subtopico, row.estado_materia, row.estado_topico, row.estado_subtopico, row.fontes, row.motivo])));
     // entrada do modelo local (Pleno): questões com tópico canônico e subtópico pendente + candidatos do tópico (sem enunciado)
@@ -172,11 +180,15 @@ async function main() {
     }
     await write(`conferencia-texto-${name}.csv`, csv(['palavra', 'origens', 'de', 'para'], [...suspects].sort().map(([word, origins]) => [word, [...origins].slice(0, 3).join(' | '), '', ''])));
     const leftovers = tree.nodes.filter((node) => artifacts([node.materia, node.topico, node.subtopico].filter(Boolean).join(' '), vocab).length);
+    await write(`artefatos-${name}.csv`, csv(['chave', 'texto', 'artefatos', 'limpeza_proposta', 'origens'], leftovers.map((node) => {
+      const text = [node.materia, node.topico, node.subtopico].filter(Boolean).join(' > ');
+      return [node.chave, text, artifacts(text, vocab).join(' | '), cleanText(text, vocab), node.origens.slice(0, 3).join(' | ')];
+    })));
     const states = (key: keyof Mapped) => Object.fromEntries([...mapped.reduce((m, row) => m.set(String(row[key]), (m.get(String(row[key])) ?? 0) + 1), new Map<string, number>())].sort());
     summary[escola] = {
       questoes: mapped.length, materias: tree.nodes.filter((n) => !n.topico).length, topicos: tree.nodes.filter((n) => n.topico && !n.subtopico).length,
       subtopicos: tree.nodes.filter((n) => n.subtopico).length, linhasExcluidas: tree.excluidas.length, artefatosRestantes: leftovers.length,
-      palavrasSuspeitas: suspects.size, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
+      palavrasSuspeitas: suspects.size, historicos: tree.nodes.filter((n) => n.historico).length, alertasSemelhanca: alerts.length, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
       fora,
     };
   }
