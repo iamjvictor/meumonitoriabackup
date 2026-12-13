@@ -32,7 +32,7 @@ export function createVideoProcessingHandler(deps: { db: Db; runner: CloudRunJob
     // Marca a chave antes do disparo, sob o fence: a execução nasce já associada a ela.
     await deps.db.$transaction(async (tx) => {
       await assertEntityFence(tx, 'video_course_videos', videoId, token);
-      await tx.$queryRawUnsafe(`UPDATE video_course_videos SET processing_status = 'PROCESSING', processing_dispatch_key = $2, processing_execution = NULL, error_code = NULL, updated_at = now() WHERE id::text = $1`, videoId, dispatchKey);
+      await tx.$queryRawUnsafe(`UPDATE video_course_videos SET processing_status = 'PROCESSING', processing_dispatch_key = $2, processing_execution = NULL, error_code = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE id::text = $1`, videoId, dispatchKey);
     });
 
     context.signal?.throwIfAborted();
@@ -49,7 +49,7 @@ export function createVideoProcessingHandler(deps: { db: Db; runner: CloudRunJob
     try {
       await deps.db.$transaction(async (tx) => {
         await assertEntityFence(tx, 'video_course_videos', videoId, token);
-        await tx.$queryRawUnsafe(`UPDATE video_course_videos SET processing_execution = $2, updated_at = now() WHERE id::text = $1 AND processing_dispatch_key = $3`, videoId, executionName, dispatchKey);
+        await tx.$queryRawUnsafe(`UPDATE video_course_videos SET processing_execution = $2, updated_at = (now() AT TIME ZONE 'UTC') WHERE id::text = $1 AND processing_dispatch_key = $3`, videoId, executionName, dispatchKey);
       });
     } catch (error) {
       // O job já fez handover do token (normal): a execução está registrada pelo próprio job.

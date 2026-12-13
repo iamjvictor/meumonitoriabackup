@@ -1,4 +1,6 @@
 /**
+ * Convenção de relógio: updated_at e demais colunas timestamp SEM fuso do módulo são gravadas em UTC; só processing_token_at
+ * segue o relógio da sessão porque quem grava é o fence compartilhado (core/tasks/domain-fence.ts).
  * R4: vídeos presos em PROCESSING (modo cloudtasks) sem prova de vida do job além da janela → FAILED.
  * O job renova processing_token_at a cada minuto; a janela padrão (30 min) cobre falhas de renovação transitórias.
  */
@@ -42,10 +44,12 @@ export async function reconcileStaleVideos(db: Raw, options: { staleMinutes?: nu
     `WITH stale AS (
        SELECT id FROM video_course_videos
        WHERE processing_status = 'PROCESSING' AND processing_dispatch_key IS NOT NULL
-         AND COALESCE(processing_token_at, updated_at) < now() - make_interval(mins => $1::int)${scope}
+         AND CASE WHEN processing_token_at IS NOT NULL
+               THEN processing_token_at < now() - make_interval(mins => $1::int)
+               ELSE updated_at < (now() AT TIME ZONE 'UTC') - make_interval(mins => $1::int) END${scope}
        ORDER BY updated_at LIMIT $2 FOR UPDATE SKIP LOCKED)
      UPDATE video_course_videos v SET processing_status = 'FAILED', error_code = 'VIDEO_PROCESSING_STALE',
-       processing_token = NULL, processing_token_at = NULL, updated_at = now()
+       processing_token = NULL, processing_token_at = NULL, updated_at = (now() AT TIME ZONE 'UTC')
      FROM stale WHERE v.id = stale.id RETURNING v.id::text AS id`, ...params);
   let lostIds: string[] = [];
   if (options.includeQueued) {
@@ -54,18 +58,18 @@ export async function reconcileStaleVideos(db: Raw, options: { staleMinutes?: nu
       `WITH lost AS (
          SELECT id FROM video_course_videos
          WHERE processing_status = 'QUEUED' AND upload_status = 'UPLOADED'
-           AND updated_at < now() - make_interval(mins => $1::int)${scope}
+           AND updated_at < (now() AT TIME ZONE 'UTC') - make_interval(mins => $1::int)${scope}
          ORDER BY updated_at LIMIT $2 FOR UPDATE SKIP LOCKED)
        UPDATE video_course_videos v SET processing_status = 'FAILED', error_code = 'VIDEO_DISPATCH_LOST',
-         processing_token = NULL, processing_token_at = NULL, updated_at = now()
+         processing_token = NULL, processing_token_at = NULL, updated_at = (now() AT TIME ZONE 'UTC')
        FROM lost WHERE v.id = lost.id RETURNING v.id::text AS id`, queuedMinutes, ...params.slice(1));
     if (queued.length) {
-      await db.$queryRawUnsafe(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = 'VIDEO_DISPATCH_LOST', locked_at = NULL, updated_at = now() WHERE video_id::text = ANY($1::text[]) AND status <> 'COMPLETED'`, queued.map((r) => r.id));
+      await db.$queryRawUnsafe(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = 'VIDEO_DISPATCH_LOST', locked_at = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE video_id::text = ANY($1::text[]) AND status <> 'COMPLETED'`, queued.map((r) => r.id));
     }
     lostIds = queued.map((r) => r.id);
   }
   if (rows.length) {
-    await db.$queryRawUnsafe(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = 'VIDEO_PROCESSING_STALE', locked_at = NULL, updated_at = now() WHERE video_id::text = ANY($1::text[])`, rows.map((r) => r.id));
+    await db.$queryRawUnsafe(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = 'VIDEO_PROCESSING_STALE', locked_at = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE video_id::text = ANY($1::text[])`, rows.map((r) => r.id));
   }
   return { videos: [...rows.map((r) => r.id), ...lostIds] };
 }

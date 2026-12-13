@@ -33,7 +33,7 @@ const TABLE = 'video_course_videos' as const;
 export async function runVideoJob(input: VideoJobInput, deps: VideoJobDeps): Promise<VideoJobOutcome> {
   const token = (deps.newToken ?? randomUUID)();
   const [claimed] = await deps.db.$queryRawUnsafe<Array<{ storage_key: string; lesson_id: string }>>(
-    `UPDATE video_course_videos SET processing_token = $1, processing_token_at = now(), processing_execution = COALESCE($6, processing_execution), updated_at = now()
+    `UPDATE video_course_videos SET processing_token = $1, processing_token_at = now(), processing_execution = COALESCE($6, processing_execution), updated_at = (now() AT TIME ZONE 'UTC')
      WHERE id::text = $2 AND version = $3 AND processing_token = $4 AND processing_dispatch_key = $5
      RETURNING storage_key, lesson_id::text AS lesson_id`,
     token, input.videoId, input.version, input.fenceToken, input.dispatchKey, input.executionName ?? null);
@@ -65,15 +65,15 @@ export async function runVideoJob(input: VideoJobInput, deps: VideoJobDeps): Pro
     } catch (error) {
       if (error instanceof FenceLostError || lost.signal.aborted) throw lost.signal.reason ?? error;
       const errorCode = (error instanceof Error ? error.message : 'VIDEO_PROCESSOR_FAILED').split(':')[0]!.replace(/[^A-Z0-9_-]/gi, '_').slice(0, 80) || 'VIDEO_PROCESSOR_FAILED';
-      await fenced(`UPDATE video_course_videos SET processing_status = 'FAILED', error_code = $2, updated_at = now() WHERE id::text = $1`, input.videoId, errorCode);
-      await fenced(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = $2, locked_at = NULL, updated_at = now() WHERE video_id::text = $1`, input.videoId, errorCode);
+      await fenced(`UPDATE video_course_videos SET processing_status = 'FAILED', error_code = $2, updated_at = (now() AT TIME ZONE 'UTC') WHERE id::text = $1`, input.videoId, errorCode);
+      await fenced(`UPDATE video_course_processing_jobs SET status = 'FAILED', error_code = $2, locked_at = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE video_id::text = $1`, input.videoId, errorCode);
       return { status: 'FAILED', errorCode };
     }
-    await fenced(`UPDATE video_course_videos SET processing_status = 'READY', output_key = $2, error_code = NULL, updated_at = now() WHERE id::text = $1`, input.videoId, media.outputKey);
+    await fenced(`UPDATE video_course_videos SET processing_status = 'READY', output_key = $2, error_code = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE id::text = $1`, input.videoId, media.outputKey);
     // Só a versão mais nova da aula define a duração (job atrasado de versão antiga não sobrescreve).
-    await fenced(`UPDATE video_course_lessons l SET duration_seconds = $2, updated_at = now() WHERE l.id::text = $1
+    await fenced(`UPDATE video_course_lessons l SET duration_seconds = $2, updated_at = (now() AT TIME ZONE 'UTC') WHERE l.id::text = $1
       AND NOT EXISTS (SELECT 1 FROM video_course_videos v WHERE v.lesson_id = l.id AND v.version > $3)`, claimed.lesson_id, media.durationSeconds, input.version);
-    await fenced(`UPDATE video_course_processing_jobs SET status = 'COMPLETED', completed_at = now(), locked_at = NULL, error_code = NULL, updated_at = now() WHERE video_id::text = $1`, input.videoId);
+    await fenced(`UPDATE video_course_processing_jobs SET status = 'COMPLETED', completed_at = (now() AT TIME ZONE 'UTC'), locked_at = NULL, error_code = NULL, updated_at = (now() AT TIME ZONE 'UTC') WHERE video_id::text = $1`, input.videoId);
 
     if (!deps.transcribe) return { status: 'READY', transcription: 'SKIPPED' };
     try {

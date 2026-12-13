@@ -57,7 +57,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const md5 = (value: string) => createHash('md5').update(value).digest('hex');
 
 async function setIndexStatus(db: Pick<PrismaClient, '$executeRaw'>, videoId: string, version: number, status: TranscriptIndexStatus) {
-  await db.$executeRaw(Prisma.sql`UPDATE video_course_transcripts SET index_status = ${status}, updated_at = now() WHERE video_id = ${videoId}::uuid AND version = ${version}`);
+  await db.$executeRaw(Prisma.sql`UPDATE video_course_transcripts SET index_status = ${status}, updated_at = (now() AT TIME ZONE 'UTC') WHERE video_id = ${videoId}::uuid AND version = ${version}`);
 }
 
 /**
