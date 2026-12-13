@@ -79,7 +79,29 @@ export function proposedSubject(q: { estado: string; familia: string; especialid
 }
 
 export type BaseRow = Record<'id' | 'escola' | 'prova' | 'ano' | 'edicao_edital' | 'confianca_vinculo' | 'materia_atual' | 'materia_proposta'
-  | 'regra_materia' | 'topico_atual' | 'topico_proposto' | 'linha_edital_id' | 'decisao_topico' | 'fonte_topico' | 'motivo' | 'qc_confirmado' | 'versao', string>;
+  | 'regra_materia' | 'topico_atual' | 'topico_proposto' | 'linha_edital_id' | 'decisao_topico' | 'fonte_topico' | 'motivo' | 'qc_confirmado' | 'versao', string>
+  & { flag_qa?: string };
+
+// ---------- portão do QA 2 sobre os aceitos do híbrido v8 (TL, 13/12: qa2/fp-hibrido-v8-20261213.md) ----------
+/** Escolas reprovadas no FP do QA v8: aceitos do híbrido voltam para revisão. */
+export const QA_REPROVADAS = new Set(['EsPCEx']);
+/** Escolas aprovadas com amostra pequena: aceitos ficam, com flag até a nova medição. */
+export const QA_AMOSTRA_PEQUENA = new Set(['ESA', 'ITA', 'CFN', 'CN']);
+/** Correções de linha confirmadas pelo QA (id → linha do edital). */
+export const QA_LINHAS: ReadonlyMap<string, string> = new Map([['f6e4d115-bc87-4573-838d-5f8ca525927d', 'aeronautica.csv:1833']]);
+export const QA_MOTIVO = {
+  reprovada: 'escola reprovada no QA v8',
+  ac: 'a+c sem confiança alta (regra do QA v8: a+c só é aceito com confiança alta)',
+  qcVarias: 'QC com várias linhas',
+} as const;
+/** Regra nova do híbrido aplicada aos aceitos já existentes: devolve o motivo de revisão ou null. */
+export function qaGate(escola: string, pleno: Record<string, string>): string | null {
+  if (pleno.decisao !== 'aceito') return null;
+  if (QA_REPROVADAS.has(escola)) return QA_MOTIVO.reprovada;
+  if (pleno.concordancia === 'a+c' && pleno.confianca !== 'alta') return QA_MOTIVO.ac;
+  if ((pleno.fonte_qc_linha ?? '').split(';').filter((line) => line.trim()).length > 1) return QA_MOTIVO.qcVarias;
+  return null;
+}
 
 export function consolidate(input: {
   vinculo: Array<Record<string, string>>; items: ReadonlyMap<string, { subject: string; topic: string }>;
@@ -105,7 +127,12 @@ export function consolidate(input: {
     const lines = linesCache.get(key) ?? programLines(edition, { family: q.familia!, specialty: q.especialidade || null, day: null } as never, input.files);
     linesCache.set(key, lines);
     const confirmed = input.qcConfirmed.get(q.id!);
-    const pleno = input.proposta.get(q.id!);
+    const fixedLine = QA_LINHAS.get(q.id!);
+    const fixed = fixedLine ? lines.find((line) => line.id === fixedLine) : undefined;
+    if (fixedLine && !fixed) throw new Error(`correção do QA fora do programa da edição: ${q.id} → ${fixedLine}`);
+    const original = input.proposta.get(q.id!);
+    const pleno = original && fixed ? { ...original, linha_edital: fixed.id, materia_edital: fixed.materia, topico_edital: fixed.topico,
+      motivo: `linha corrigida pelo QA v8 (${original.linha_edital} → ${fixed.id})` } : original;
     if (confirmed) {
       // Usuário: "no banco, use somente as que achou corretamente no QConcursos" → QC confirmado é a fonte preferida do tópico.
       if (!lines.length) return out('revisao_humana', 'qconcursos_confirmado', 'edição sem programa extraído');
@@ -115,8 +142,12 @@ export function consolidate(input: {
       if (pleno?.decisao === 'aceito' && pleno.linha_edital && pleno.linha_edital !== line.id) {
         return out('revisao_humana', 'qconcursos_confirmado', `QC confirmado (${line.id}) diverge do aceito do híbrido (${pleno.linha_edital})`);
       }
-      return out('aceito', 'qconcursos_confirmado', 'assunto do QC confirmado cabe numa única linha do edital',
+      // TL: todos os aceitos do híbrido de escola reprovada voltam, mesmo quando o QC confirmado dá a mesma linha.
+      if (pleno?.decisao === 'aceito' && QA_REPROVADAS.has(q.escola!)) return out('revisao_humana', 'qconcursos_confirmado', QA_MOTIVO.reprovada);
+      const row = out('aceito', 'qconcursos_confirmado', 'assunto do QC confirmado cabe numa única linha do edital',
         [line.materia, line.topico].filter(Boolean).join(' > '), line.id);
+      if (pleno?.decisao === 'aceito' && QA_AMOSTRA_PEQUENA.has(q.escola!)) row.flag_qa = 'amostra_pequena_qa';
+      return row;
     }
     if (pleno) {
       const decisao = (pleno.decisao === 'fora_do_programa' ? 'revisao_humana' : pleno.decisao) as Decisao;
@@ -125,8 +156,12 @@ export function consolidate(input: {
       if (pleno.linha_edital && lineFile !== edition.programFile) {
         return out('revisao_humana', 'hibrido_v5', `linha do híbrido (${pleno.linha_edital}) é de outro programa que o da edição v8 (${edition.programFile})`);
       }
-      return out(decisao, 'hibrido_v5', pleno.motivo ?? '', decisao === 'aceito' ? [pleno.materia_edital, pleno.topico_edital].filter(Boolean).join(' > ') : '',
+      const gate = qaGate(q.escola!, pleno);
+      if (gate) return out('revisao_humana', 'hibrido_v5', gate);
+      const row = out(decisao, 'hibrido_v5', pleno.motivo ?? '', decisao === 'aceito' ? [pleno.materia_edital, pleno.topico_edital].filter(Boolean).join(' > ') : '',
         decisao === 'aceito' ? pleno.linha_edital ?? '' : '');
+      if (decisao === 'aceito' && QA_AMOSTRA_PEQUENA.has(q.escola!)) row.flag_qa = 'amostra_pequena_qa';
+      return row;
     }
     return out('nao_processado', '', 'questão vinculada ainda não processada pelo híbrido');
   });
@@ -241,7 +276,7 @@ async function main() {
   await mkdir(saida, { recursive: true });
   const write = (name: string, text: string) => writeFile(join(saida, name), text, { mode: 0o600, flag: 'wx' });
   const header = ['id', 'escola', 'prova', 'ano', 'edicao_edital', 'confianca_vinculo', 'materia_atual', 'materia_proposta', 'regra_materia', 'topico_atual',
-    'topico_proposto', 'linha_edital_id', 'decisao_topico', 'fonte_topico', 'motivo', 'qc_confirmado', 'versao'] as const;
+    'topico_proposto', 'linha_edital_id', 'decisao_topico', 'fonte_topico', 'motivo', 'qc_confirmado', 'versao', 'flag_qa'] as const;
   const outHeader = ['origem', ...header, 'motivo_pendencia'];
   const count = (list: BaseRow[], key: (row: BaseRow) => string) => {
     const out: Record<string, number> = {};
@@ -260,7 +295,11 @@ async function main() {
       distintasComPrevisto: quantified.reduce((s, r) => s + r.distintas, 0), bate: quantified.filter((r) => r.diferenca === 0).length,
       faltam: quantified.filter((r) => r.diferenca! < 0).reduce((s, r) => s - r.diferenca!, 0), sobram: quantified.filter((r) => r.diferenca! > 0).reduce((s, r) => s + r.diferenca!, 0) };
   };
-  const summary = { versao: VERSAO, sources, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
+  const gateCount = (motivo: string) => count(rows.filter((row) => row.motivo === motivo), (row) => row.escola);
+  const portaoQa = { [QA_MOTIVO.reprovada]: gateCount(QA_MOTIVO.reprovada), [QA_MOTIVO.ac]: gateCount(QA_MOTIVO.ac), [QA_MOTIVO.qcVarias]: gateCount(QA_MOTIVO.qcVarias),
+    amostra_pequena_qa: count(rows.filter((row) => row.flag_qa === 'amostra_pequena_qa'), (row) => row.escola),
+    linhas_corrigidas: rows.filter((row) => QA_LINHAS.has(row.id)).map((row) => ({ id: row.id, linha: row.linha_edital_id, decisao: row.decisao_topico, fonte: row.fonte_topico })) };
+  const summary = { versao: VERSAO, sources, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
     auditado: naoProcessado === 0, porOrigem: { banco: count(rows.filter((r) => origem(r) === 'banco'), (r) => r.decisao_topico), staging_e4: count(rows.filter((r) => origem(r) === 'staging_e4'), (r) => r.decisao_topico) }, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),
     fonte: count(rows, (row) => row.fonte_topico || '(nenhuma)'), contas: { geral: contaTotals(contaRows),
       porEscola: Object.fromEntries([...new Set(contaRows.map((r) => r.escola))].sort().map((s) => [s, contaTotals(contaRows.filter((r) => r.escola === s))])) } };
@@ -295,7 +334,7 @@ async function main() {
     write('contas-por-prova.md', md.join('\n') + '\n'),
     write('resumo-base-reclassificada.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
-  console.log(JSON.stringify({ linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
+  console.log(JSON.stringify({ portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -651,6 +651,56 @@ test('E1: matéria proposta, tópico por QC confirmado ou híbrido e asserts da 
   assert.throws(() => consolidate({ vinculo: [v('x')], items, proposta, qcConfirmed, editions: [cn], files }), /fora de itens/);
 });
 
+test('portão do QA v8: escola reprovada, a+c sem confiança alta, QC com várias linhas, amostra pequena e linha corrigida', async () => {
+  const { consolidate, qaGate, QA_MOTIVO } = await import('./base-reclassificada.js');
+  const ok = { decisao: 'aceito', concordancia: 'a+b', confianca: 'média', fonte_qc_linha: 'exercito.csv:385' };
+  assert.equal(qaGate('EsPCEx', ok), QA_MOTIVO.reprovada);
+  assert.equal(qaGate('EsPCEx', { ...ok, decisao: 'imagem' }), null, 'só aceitos voltam');
+  assert.equal(qaGate('EEAR', ok), null);
+  assert.equal(qaGate('EEAR', { ...ok, concordancia: 'a+c' }), QA_MOTIVO.ac);
+  assert.equal(qaGate('EEAR', { ...ok, concordancia: 'a+c', confianca: 'alta' }), null);
+  assert.equal(qaGate('EEAR', { ...ok, confianca: 'alta', fonte_qc_linha: 'exercito.csv:385 ; exercito.csv:387' }), QA_MOTIVO.qcVarias);
+  assert.equal(qaGate('EEAR', { ...ok, fonte_qc_linha: '' }), null);
+
+  const cn = edition({});
+  const files = new Map([['marinha.csv', [
+    { concurso: 'Colégio Naval (CPACN)', edicao: 'CPACN 2023', especialidade: 'Comum (todas)', disciplina: 'Matemática', materia: 'Geometria', topico: 'Triângulos', subtopico: '' },
+    { concurso: 'Colégio Naval (CPACN)', edicao: 'CPACN 2023', especialidade: 'Comum (todas)', disciplina: 'Matemática', materia: 'Álgebra', topico: 'Equações', subtopico: '' },
+  ]]]);
+  const v = (id: string, escola: string) => ({ id, escola, escola_edicao: 'CN', prova: 'CN 2023', ano: '2023', estado: 'vinculado', criterio: 'c', familia: 'CPACN',
+    especialidade: '', edicao_edital: 'CPACN 2023', confianca: 'alta', materia_banco: 'Matemática', materia_edital: 'Matemática', regra_materia: 'idêntica' });
+  const ids = ['espcex', 'ac', 'varias', 'cn', 'eear', 'f6e4d115-bc87-4573-838d-5f8ca525927d'];
+  const escolas = ['EsPCEx', 'EEAR', 'EEAR', 'CN', 'EEAR', 'EEAR'];
+  const vinculo = ids.map((id, i) => v(id, escolas[i]!));
+  const items = new Map(ids.map((id) => [id, { subject: 'Matemática', topic: '' }]));
+  const p = (id: string, extra: Record<string, string> = {}) => [id, { id, decisao: 'aceito', linha_edital: 'marinha.csv:2', materia_edital: 'Geometria',
+    topico_edital: 'Triângulos', concordancia: 'a+b', confianca: 'alta', fonte_qc_linha: '', motivo: 'm', ...extra }] as const;
+  const proposta = new Map([p('espcex'), p('ac', { concordancia: 'a+c', confianca: 'média' }), p('varias', { fonte_qc_linha: 'marinha.csv:2;marinha.csv:3' }),
+    p('cn'), p('eear'), p(ids[5]!)]);
+  // Linha corrigida pelo QA aqui é de marinha.csv só para o fixture; no real é aeronautica.csv:1833.
+  const { QA_LINHAS } = await import('./base-reclassificada.js');
+  (QA_LINHAS as Map<string, string>).set(ids[5]!, 'marinha.csv:3');
+  try {
+    const by = new Map(consolidate({ vinculo, items, proposta, qcConfirmed: new Map(), editions: [cn], files }).map((row) => [row.id, row]));
+    assert.deepEqual(ids.map((id) => [by.get(id)!.decisao_topico, by.get(id)!.motivo.slice(0, 25), by.get(id)!.flag_qa ?? '']), [
+      ['revisao_humana', QA_MOTIVO.reprovada.slice(0, 25), ''], ['revisao_humana', QA_MOTIVO.ac.slice(0, 25), ''], ['revisao_humana', QA_MOTIVO.qcVarias, ''],
+      ['aceito', 'm', 'amostra_pequena_qa'], ['aceito', 'm', ''], ['aceito', 'linha corrigida pelo QA v8'.slice(0, 25), ''],
+    ]);
+    assert.equal(by.get(ids[5]!)!.linha_edital_id, 'marinha.csv:3');
+    assert.equal(by.get(ids[5]!)!.topico_proposto, 'Álgebra > Equações');
+    assert.equal(by.get('espcex')!.linha_edital_id, '', 'revisão não leva linha');
+    // QC confirmado: escola reprovada volta mesmo com a linha do QC; amostra pequena leva a flag.
+    const qcConfirmed = new Map([['espcex', { id: 'espcex', materia_qc: 'Matemática', assuntos_qc: 'Triângulos' }], ['cn', { id: 'cn', materia_qc: 'Matemática', assuntos_qc: 'Triângulos' }]]);
+    const byQc = new Map(consolidate({ vinculo, items, proposta, qcConfirmed, editions: [cn], files }).map((row) => [row.id, row]));
+    assert.deepEqual(['espcex', 'cn'].map((id) => [byQc.get(id)!.decisao_topico, byQc.get(id)!.fonte_topico, byQc.get(id)!.motivo.slice(0, 25), byQc.get(id)!.flag_qa ?? '']), [
+      ['revisao_humana', 'qconcursos_confirmado', QA_MOTIVO.reprovada.slice(0, 25), ''], ['aceito', 'qconcursos_confirmado', 'assunto do QC confirmado ', 'amostra_pequena_qa']]);
+    (QA_LINHAS as Map<string, string>).set(ids[5]!, 'marinha.csv:99');
+    assert.throws(() => consolidate({ vinculo, items, proposta, qcConfirmed: new Map(), editions: [cn], files }), /correção do QA fora do programa/);
+  } finally {
+    (QA_LINHAS as Map<string, string>).set(ids[5]!, 'aeronautica.csv:1833');
+  }
+});
+
 test('CFS: Inglês "nível básico (demais especialidades)" entra para prova comum; "intermediário (somente BCT)" só para BCT', async () => {
   const { specialtyMatches } = await import('./counts.js');
   const basic = 'Sargento (CFS): Língua Inglesa, nível básico (candidatos às demais especialidades)';
