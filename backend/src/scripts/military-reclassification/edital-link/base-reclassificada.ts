@@ -243,7 +243,7 @@ async function main() {
   md.push('', '## Diferença total por causa (questões)', '', '| Causa | Questões |', '|---|---:|', ...[...causes].sort((a, b) => b[1] - a[1]).map(([k, n]) => `| ${k} | ${n} |`));
   md.push('', '## Variações entre versões (contadas em questões do banco das linhas em cada estado)', '',
     '- v6 → v7, bate 979 → 957 e sobram 27 → 143: EAGS 2022 Topografia (específica) passou de bate (111) para sobram 1 (116) com 5 itens vinculados pelo QC; são 61 questões distintas para 60 previstas (a 61ª é questão distinta, conferida pelo QA). Entraram em bate EAGS 2022 (outra especialidade, faltam 3 → bate, 61), CFS 2/2020 Língua Inglesa (26, unidade nova) e EAGS 2020 Português comum (64 → 66). Conta: 979 − 111 + 61 + 26 + 2 = 957; 27 + 116 = 143.',
-    '- v7 → v8: CFS 2/2022 Língua Inglesa (Controle de Tráfego Aéreo) passou de faltam para bate (23 → 24 questões) com a evidência QC de todas as escolas; as demais mudanças de estado vêm das edições novas do catálogo v8 (questões que saíram de sem edital).');
+    '- v7 → v8: CFS 2/2022 Língua Inglesa (Controle de Tráfego Aéreo) passou de faltam para bate (23 → 24 questões) e EAGS 2020 Português comum ganhou uma questão (66 → 67), ambos com a evidência QC de todas as escolas: bate 957 + 24 + 1 = 982; as demais mudanças de estado vêm das edições novas do catálogo v8 (questões que saíram de sem edital).');
   md.push('', '## Detalhe escola → ano → prova → matéria', '');
   let last = '';
   for (const r of contaRows) {
