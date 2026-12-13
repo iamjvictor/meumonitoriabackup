@@ -433,7 +433,9 @@ def figures_for(doc, question: Question, next_start: tuple[int, float] | None) -
             x1 = max(r.x1 for r in drawn); y1 = min(bottom, max(r.y1 for r in drawn))
             if keep(x0, y0, x1, y1):
                 figs.append({'pagina': page_index + 1, 'tipo': 'desenho', 'bbox': padded(x0, y0, x1, y1)})
-    return figs
+    # a mesma imagem reaproveitada várias vezes na página (ou rótulos que levam ao mesmo recorte) = um recorte só
+    seen: set[tuple] = set()
+    return [fig for fig in figs if (key := (fig['pagina'], tuple(fig['bbox']))) not in seen and not seen.add(key)]
 
 
 # ---------- registro ----------
@@ -755,7 +757,7 @@ def following(questions: list[Question], q: Question) -> Question | None:
     return questions[index + 1] if index + 1 < len(questions) else None
 
 
-def question_crops(doc, q: Question, mid: float, nxt: Question | None = None) -> list[dict]:
+def question_crops(doc, q: Question, mid: float, nxt: Question | None = None, block_end: bool = False) -> list[dict]:
     """Recorte da faixa da questão em cada página/coluna (PDF escaneado: figura e fórmula só no recorte, para o revisor).
     Alternativa em gráfico/fórmula não vira linha de OCR: o último bloco vai até o início da próxima questão (ou o fim da
     coluna), e a sobra antes da próxima questão numa página/coluna seguinte também entra."""
@@ -771,7 +773,19 @@ def question_crops(doc, q: Question, mid: float, nxt: Question | None = None) ->
     add(q.start[0], col_of(q.lines, q.start[0]), q.start[1], q.start[1] + 10)  # linha "QUESTÃO N"
     for line in q.lines:
         add(line.page, 0 if line.x0 < mid - 15 else 1, line.y0, line.y1)
+    if block_end and nxt is not None and nxt.start[0] > q.start[0]:
+        # última questão da matéria (ex.: EN Mat 22 → Inglês): linhas da página seguinte são o texto-base da próxima
+        # matéria, não sobra da questão. O recorte fica na página da questão e vai até o fim dela (coluna da direita
+        # inteira também: alternativa em desenho não vira linha de OCR)
+        boxes = {key: box for key, box in boxes.items() if key[0] == q.start[0]}
+        page = q.start[0]
+        if (page, 0) in boxes and mid < doc[page].rect.width:
+            boxes[(page, 1)] = [CROP_MARGIN, doc[page].rect.height - CROP_MARGIN]
+        nxt = None
     last = max(boxes)
+    for key, box in boxes.items():  # a questão continua depois deste bloco: ele vai até o fim da coluna
+        if key != last:
+            box[1] = max(box[1], doc[key[0]].rect.height - CROP_MARGIN)
     nxt_at = (nxt.start[0], col_of(nxt.lines, nxt.start[0])) if nxt else None
     if nxt_at == last:
         boxes[last][1] = max(boxes[last][1], nxt.start[1] - 2)
@@ -838,7 +852,8 @@ def extract_en(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
             record['qualidade'] = [f for f in record['qualidade'] if f != 'gabarito_ausente'] + ['gabarito_pendente', 'ocr']
             record['modalidade'] = day
             record['materia_evidencia'] = f"{' + '.join(f'{m} {counts.get(m, 0)}' for m in order)} ({note})"
-            record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]))
+            record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]),
+                                                                                                       block_end=subject_of.get(record['numero']) != subject_of.get(record['numero'] + 1))
             crop_figures(doc, record)
         records += made
         report.append({'arquivo': row['arquivo'], 'materia': f'{day} {color} ({" → ".join(order)})', 'questoes': len(questions),
@@ -1069,7 +1084,8 @@ def extract_efomm(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
             by_num = {q.numero: q for q in questions}
             for record in made:
                 record['qualidade'].append('ocr')
-                record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]))
+                record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]),
+                                                                                                       block_end=subject_of.get(record['numero']) != subject_of.get(record['numero'] + 1))
                 crop_figures(doc, record)
                 record['materia_evidencia'] = 'instruções do caderno: ' + ', '.join(f'{m} {c}' for m, c in EFOMM_DAYS[day])
             records += made

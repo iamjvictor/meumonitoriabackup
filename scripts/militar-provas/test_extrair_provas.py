@@ -201,6 +201,12 @@ class EnTest(unittest.TestCase):
         nxt = E.Question(8, [0], (0, 300), lines=[line('8', 310, 300)])
         crops = E.question_crops([page], E.Question(7, [0], (0, 100), lines=[line('texto', 30, 110)]), 297.5, nxt)
         self.assertEqual([c['bbox'][1::2] for c in crops], [[94, 842 - E.CROP_MARGIN + E.FIG_PAD], [E.CROP_MARGIN - E.FIG_PAD, 298 + E.FIG_PAD]])
+        # fim do bloco da matéria: linhas da página seguinte (texto-base de Inglês) ficam fora; resto da página entra
+        q22 = E.Question(22, [0, 1], (0, 100), lines=[line('texto', 30, 110), E.Line(1, 30, 50, 200, 60, 'texto I')])
+        nxt = E.Question(23, [1], (1, 400), lines=[E.Line(1, 30, 400, 200, 410, '23')])
+        crops = E.question_crops([page, page], q22, 297.5, nxt, block_end=True)
+        self.assertEqual([(c['pagina'], c['bbox'][0]) for c in crops], [(1, 0), (1, 291.5)])
+        self.assertEqual(crops[0]['bbox'][3], 842 - E.CROP_MARGIN + E.FIG_PAD)  # coluna da esquerda até o fim (alternativas D/E em desenho)
 
 
 class ImeEfommEsaTest(unittest.TestCase):
@@ -221,6 +227,19 @@ class ImeEfommEsaTest(unittest.TestCase):
             m = E.ESA_ANSWER.search(text)
             self.assertEqual((m.group(1) or m.group(2)).upper(), letter, text)
         self.assertIsNone(E.ESA_ANSWER.search('Solução da questão'))
+
+
+class FigurasTest(unittest.TestCase):
+    def test_imagem_repetida_vira_um_recorte_e_rotulo_entra(self):
+        class Page:
+            rect = type('R', (), {'width': 595.0, 'height': 842.0})()
+            def get_image_info(self): return [{'bbox': (180, 420, 223, 462)}] * 5  # mesma imagem 5 vezes (IME 2020)
+            def get_drawings(self): return []
+            def get_text(self, kind): return [(225, 430, 240, 440, 'x₁', 0, 0, 0)]  # rótulo encostado à direita
+        q = E.Question(16, [0], (0, 400))
+        figs = E.figures_for([Page()], q, None)
+        self.assertEqual(len(figs), 1)
+        self.assertEqual(figs[0]['bbox'][2], 240 + E.FIG_PAD)
 
 
 class FlagsRevisaoTest(unittest.TestCase):
