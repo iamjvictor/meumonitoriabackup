@@ -32,6 +32,7 @@ export class ProcessPaymentWebhookUseCase {
     private readonly accounts?: PaymentAccountRepository,
     private readonly payments?: PaymentEventRepository,
     private readonly invalidateAccess?: (studentId: string, reason: string) => Promise<void>,
+    private readonly coursePurchases?: { apply(input: { environment: string; eventType: string; payload: unknown; occurredAt: Date }): Promise<{ handled: boolean; exclusive: boolean; state?: string; studentId?: string }> },
   ) {}
 
   private async invalidateStudentAccess(studentId: string | undefined, eventType: string) {
@@ -70,6 +71,17 @@ export class ProcessPaymentWebhookUseCase {
         await this.repository.markProcessed(event.id, 'ACCOUNT_STATUS_APPLIED');
         console.log('Webhook de status marcado como processado', { event: 'payments.webhook_processing_completed', eventId: event.id, state: 'ACCOUNT_STATUS_APPLIED' });
         return { skipped: false, state: 'ACCOUNT_STATUS_APPLIED' };
+      }
+      if (this.coursePurchases && !event.eventType.startsWith('ACCOUNT_STATUS_')) {
+        // Compra de curso/combo (video_course_purchases): curso é aplicado aqui; só-curso encerra o evento, combo segue para o fluxo do monitor.
+        const course = await this.coursePurchases.apply({ environment: event.environment, eventType: event.eventType, payload: event.payload, occurredAt });
+        if (course.handled) {
+          await this.invalidateStudentAccess(course.studentId, event.eventType);
+          if (course.exclusive) {
+            await this.repository.markProcessed(event.id, course.state ?? 'COURSE_PURCHASE_APPLIED');
+            return { skipped: false, state: course.state ?? 'COURSE_PURCHASE_APPLIED' };
+          }
+        }
       }
       if (event.eventType === 'CHECKOUT_CREATED' || event.eventType === 'CHECKOUT_PAID' || event.eventType === 'CHECKOUT_CANCELED' || event.eventType === 'CHECKOUT_EXPIRED') {
         if (!this.payments?.applyCheckoutEvent) {
