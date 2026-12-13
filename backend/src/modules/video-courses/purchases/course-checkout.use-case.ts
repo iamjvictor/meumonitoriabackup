@@ -10,7 +10,8 @@ import type { PricingPolicy } from '../../payments/domain/gross-pricing.js';
 import { resolveCheckoutPayout, CheckoutTeacherPayoutUnavailableError } from '../../payments/domain/checkout-payout.js';
 import { AsaasApiError } from '../../payments/infrastructure/providers/asaas/asaas-http.client.js';
 import type { AsaasEnvironment } from '../../payments/infrastructure/providers/asaas/asaas.config.js';
-import { quoteCoursePurchase, type PurchaseInterval, type PurchaseKind, type PurchaseQuote } from './course-purchase.pricing.js';
+import type { PurchaseInterval, PurchaseKind, PurchaseQuote } from './course-purchase.pricing.js';
+import { evaluateCourseOffer } from './course-offer-eligibility.js';
 import { purchaseFingerprint, PurchaseIdempotencyKeyReusedError } from './course-purchase.service.js';
 
 export { CheckoutTeacherPayoutUnavailableError } from '../../payments/domain/checkout-payout.js';
@@ -76,14 +77,13 @@ export class CreateCourseCheckoutUseCase {
 
     const course = await this.repository.findPurchasableCourse(input.courseId);
     if (!course) throw new CourseCheckoutCourseNotFoundError();
-    if (input.kind === 'COMBO' && (!course.monitor || course.monitor.teacherId !== course.teacherId)) throw new CourseCheckoutComboUnavailableError();
+    // Mesma regra da vitrine (course-offer-eligibility): combo indisponível, depois cotação.
+    const offer = evaluateCourseOffer(course, input.kind, interval, this.policy);
+    if (!offer.eligible && offer.reason === 'COMBO_UNAVAILABLE') throw new CourseCheckoutComboUnavailableError();
     if (await this.repository.hasActiveEnrollment(student.id, course.id)) throw new CourseCheckoutAlreadyEnrolledError();
 
-    const quote = quoteCoursePurchase({
-      kind: input.kind, interval, coursePriceCents: course.priceCents, comboExtraAnnualCents: course.comboExtraAnnualCents,
-      monitor: input.kind === 'COMBO' ? { priceCents: course.monitor!.priceCents, teacherPercentage: course.monitor!.teacherPercentage.toString() } : null,
-      policy: this.policy,
-    });
+    if (!offer.eligible) throw (offer as { error: unknown }).error;
+    const quote = offer.quote;
     // Conta de repasse aprovada é pré-requisito: sem carteira elegível a cobrança não é criada em produção (mesma regra do monitor).
     const payout = resolveCheckoutPayout({ currentPaymentAccount: course.teacher.currentPaymentAccount, teacherPercentage: new Prisma.Decimal(quote.splitPercentage) }, this.environment);
     const purchaseId = randomUUID();
