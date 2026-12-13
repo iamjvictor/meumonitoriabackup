@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { decideQc, parseQcEvidence } from './qconcursos.js';
+import { decideQc, parseQcAllSchools, parseQcEvidence } from './qconcursos.js';
+import { parseProva } from './link.js';
 import { build, normalizationRows, parseEditions, parseProgram, parseStructure, parseTriage, table, type BankItem } from './build.js';
 import type { Link } from './link.js';
 
@@ -15,7 +16,9 @@ const csv = (header: string[], rows: unknown[][]) =>
 /** Base e confiança só para vínculos: caderno oficial e ano do edital = alta; QConcursos (terceiro) = média. */
 const basisLabel = (link: Link) => link.state !== 'vinculado' ? null
   : link.basis === 'qconcursos' ? 'QConcursos (terceiro)' : link.basis === 'caderno' ? 'caderno oficial' : 'ano do edital';
-const confidenceOf = (link: Link) => link.state !== 'vinculado' ? null : link.basis === 'qconcursos' ? 'média' : 'alta';
+/** Confiança do vínculo: QC ou edital de terceiro (espelho) = média; caderno oficial ou ano com edital oficial = alta. */
+const confidenceOf = (link: Link) => link.state !== 'vinculado' ? null
+  : link.basis === 'qconcursos' || link.edition?.source === 'terceiro' ? 'média' : 'alta';
 const count = <T>(values: T[], key: (value: T) => string, weight: (value: T) => number = () => 1) => {
   const result: Record<string, number> = {};
   for (const value of values) result[key(value)] = (result[key(value)] ?? 0) + weight(value);
@@ -26,7 +29,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     entrada: { type: 'string' }, saida: { type: 'string' }, edicoes: { type: 'string' }, estrutura: { type: 'string' },
     programa: { type: 'string', multiple: true }, cadernos: { type: 'string', multiple: true }, 'cadernos-edicao': { type: 'string', multiple: true },
-    qconcursos: { type: 'string' },
+    qconcursos: { type: 'string' }, 'qconcursos-todas': { type: 'string' },
   } });
   if (!values.entrada || !values.saida || !values.edicoes) {
     throw new Error('Uso: --entrada DIR --saida DIR_NOVO --edicoes edicoes-edital.csv [--estrutura CSV] [--programa CSV...] [--cadernos JSONL --cadernos-edicao CSV]');
@@ -74,7 +77,16 @@ async function main() {
   }
 
   // QConcursos (terceiro): só entra se concordar com os cadernos oficiais nas questões que têm os dois.
-  const qcDecision = values.qconcursos ? decideQc(parseQcEvidence(await read(values.qconcursos)), editions, caderno) : null;
+  const qcEear = values.qconcursos ? parseQcEvidence(await read(values.qconcursos)) : [];
+  const qcAll = values['qconcursos-todas'] ? parseQcAllSchools(table(await read(values['qconcursos-todas']))) : { evidence: [], divergences: [] };
+  // Família/escola da prova de cada questão: provas do QC fora da EEAR usam a família do banco (uma edição por ano).
+  const bankFamily = new Map(items.map((item) => {
+    const school = schools.get(`${item.exam_name.trim()}\u0000${(item.board ?? '').trim()}`);
+    const prova = school ? parseProva({ examName: item.exam_name, year: item.exam_year, board: item.board, institution: item.institution, school }) : null;
+    return [item.id, prova ? { family: prova.family, school: prova.school } : undefined] as const;
+  }));
+  const qcEvidence = [...qcEear, ...qcAll.evidence];
+  const qcDecision = qcEvidence.length ? decideQc(qcEvidence, editions, caderno, (id) => bankFamily.get(id)) : null;
   const result = build(items, schools, editions, structure, program, caderno, qcDecision?.usable ? qcDecision.qc : undefined);
   const normalization = normalizationRows(result);
   await mkdir(saida, { recursive: true });
@@ -94,10 +106,20 @@ async function main() {
   const qcById = qcDecision?.qc ?? new Map<string, string[]>();
   const porQuestao = csv(
     ['id', 'escola', 'prova', 'ano', 'banca', 'familia', 'especialidade', 'estado', 'edicao_edital', 'origem_vinculo', 'edicoes_do_caderno', 'criterio',
-      'base_vinculo', 'confianca', 'edicoes_qconcursos'],
-    result.questions.map(({ id, prova, link, origin, cadernoEditions }) => [id, prova.school, prova.examName, prova.year, prova.board,
-      prova.family, prova.specialty, link.state, link.edition?.edition, origin, cadernoEditions.join(' | '), link.criterion,
-      basisLabel(link), confidenceOf(link), (qcById.get(id) ?? []).join(' | ')]),
+      'base_vinculo', 'confianca', 'edicoes_qconcursos', 'escola_edicao', 'materia_banco', 'materia_edital', 'regra_materia', 'estado_contagem'],
+    result.questions.map(({ id, prova, link, origin, cadernoEditions, bankSubject, editalSubject, subjectRule, countState }) => [id, prova.school,
+      prova.examName, prova.year, prova.board, prova.family, prova.specialty, link.state, link.edition?.edition, origin, cadernoEditions.join(' | '),
+      link.criterion, basisLabel(link), confidenceOf(link), (qcById.get(id) ?? []).join(' | '), link.edition?.school, bankSubject, editalSubject,
+      subjectRule, countState]),
+  );
+  const divergenciasAno = csv(
+    ['id', 'escola', 'ano_banco', 'ano_qc', 'diferenca', 'prova_banco', 'prova_qc', 'score', 'estado_vinculo', 'edicao_edital', 'leitura'],
+    [...qcAll.divergences].sort((a, b) => a.escola.localeCompare(b.escola) || a.id.localeCompare(b.id)).map((row) => {
+      const question = result.questions.find((item) => item.id === row.id);
+      return [row.id, row.escola, row.anoBanco, row.anoQc, row.anoQc - row.anoBanco, row.provaBanco, row.provaQc, row.score,
+        question?.link.state, question?.link.edition?.edition,
+        'candidata a erro de ano no banco, questão repetida de outra edição ou convenção diferente; não corrigida automaticamente'];
+    }),
   );
   const conflitosQc = csv(
     ['id', 'escola', 'prova', 'ano', 'estado', 'edicao_vinculo', 'edicoes_do_caderno', 'edicao_qconcursos', 'motivo'],
@@ -134,6 +156,12 @@ async function main() {
       used: qcDecision.usable, convention: qcDecision.convention, decision: qcDecision.reason,
       agreement: qcDecision.byConvention,
       bankIdsWithQc: qcById.size,
+      yearAgreementBySchool: Object.fromEntries([...new Set(qcAll.evidence.map((row) => bankFamily.get(row.id)?.school ?? '?'))].sort().map((school) => {
+        const rows = qcAll.evidence.filter((row) => (bankFamily.get(row.id)?.school ?? '?') === school);
+        const diverging = new Set(qcAll.divergences.map((row) => row.id));
+        return [school, { agree: rows.filter((row) => !diverging.has(row.id)).length, total: rows.length }];
+      })),
+      linkedByQcBySchool: count(result.questions.filter(({ link }) => link.basis === 'qconcursos'), ({ prova }) => prova.school),
       linkedByQc: result.questions.filter(({ link }) => link.basis === 'qconcursos').length,
       conflicts: count(result.qcConflicts, (row) => row.reason.replace(/QC aponta \S+ \S+,/, 'QC aponta edição,')),
     } : null,
@@ -197,6 +225,7 @@ async function main() {
     write('conferencia-contagens.csv', conferencia),
     write('normalizacao-materias.csv', normalizacao),
     ...(qcDecision ? [write('conflitos-qconcursos.csv', conflitosQc)] : []),
+    ...(values['qconcursos-todas'] ? [write('divergencias-ano-qc.csv', divergenciasAno)] : []),
     write('resumo-vinculo-contagens.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
   console.log(JSON.stringify({ items: summary.items, provas: summary.provas, reconciliation: summary.reconciliation,

@@ -34,12 +34,17 @@ export function parseQcProva(ano: number, prova: string) {
   return { year: ano, family, turma: Number.isInteger(turma) ? turma : null };
 }
 
+/** Família/escola da prova do banco, usada para provas do QC fora da EEAR (uma edição por ano na família). */
+export type BankFamily = { family: string; school: string };
+const isEearQc = (prova: string) => / - EEAR - /.test(prova);
+
 /** Edições do catálogo compatíveis com uma prova do QC na convenção de ano informada. */
-export function qcProvaEditions(ano: number, prova: string, editions: Edition[], convention: QcConvention) {
-  const parsed = parseQcProva(ano, prova);
+export function qcProvaEditions(ano: number, prova: string, editions: Edition[], convention: QcConvention, bank?: BankFamily) {
+  const parsed = isEearQc(prova) ? { ...parseQcProva(ano, prova), school: 'EEAR' }
+    : { year: ano, family: bank?.family ?? null, turma: null, school: bank?.school ?? null };
   if (!parsed.family) return [];
   return editions.filter((edition) => {
-    if (edition.family !== parsed.family) return false;
+    if (edition.family !== parsed.family || edition.school !== parsed.school) return false;
     const year = convention === 'aplicacao' ? edition.applicationYear : edition.titleYear;
     if (year !== parsed.year) return false;
     const number = edition.edition.match(/(\d)\/\d{4}$/)?.[1];
@@ -48,12 +53,12 @@ export function qcProvaEditions(ano: number, prova: string, editions: Edition[],
 }
 
 /** Edições apontadas pelo QC para cada questão do banco (união das provas em que o QC lista a questão). */
-export function qcEditionsById(evidence: QcEvidence[], editions: Edition[], convention: QcConvention) {
+export function qcEditionsById(evidence: QcEvidence[], editions: Edition[], convention: QcConvention, bankOf: (id: string) => BankFamily | undefined = () => undefined) {
   const byId = new Map<string, Set<string>>();
   for (const row of evidence) {
     if (!(row.score >= QC_MIN_SCORE)) continue;
     const found = byId.get(row.id) ?? new Set<string>();
-    for (const { ano, prova } of row.provas) for (const name of qcProvaEditions(ano, prova, editions, convention)) found.add(name);
+    for (const { ano, prova } of row.provas) for (const name of qcProvaEditions(ano, prova, editions, convention, bankOf(row.id))) found.add(name);
     byId.set(row.id, found);
   }
   return new Map([...byId].map(([id, found]) => [id, [...found].sort()]));
@@ -80,10 +85,11 @@ export function qcAgreement(qc: ReadonlyMap<string, string[]>, caderno: Readonly
 export type QcDecision = { usable: boolean; convention: QcConvention; byConvention: Record<QcConvention, ReturnType<typeof qcAgreement>>; reason: string };
 
 /** Escolhe a convenção de ano do QC pela concordância e decide se a evidência pode ser usada. */
-export function decideQc(evidence: QcEvidence[], editions: Edition[], caderno: ReadonlyMap<string, string[]>): QcDecision & { qc: Map<string, string[]> } {
+export function decideQc(evidence: QcEvidence[], editions: Edition[], caderno: ReadonlyMap<string, string[]>,
+  bankOf: (id: string) => BankFamily | undefined = () => undefined): QcDecision & { qc: Map<string, string[]> } {
   const byConvention = {
-    aplicacao: qcAgreement(qcEditionsById(evidence, editions, 'aplicacao'), caderno),
-    titulo: qcAgreement(qcEditionsById(evidence, editions, 'titulo'), caderno),
+    aplicacao: qcAgreement(qcEditionsById(evidence, editions, 'aplicacao', bankOf), caderno),
+    titulo: qcAgreement(qcEditionsById(evidence, editions, 'titulo', bankOf), caderno),
   };
   const convention: QcConvention = byConvention.aplicacao.rate >= byConvention.titulo.rate ? 'aplicacao' : 'titulo';
   const best = byConvention[convention];
@@ -91,7 +97,7 @@ export function decideQc(evidence: QcEvidence[], editions: Edition[], caderno: R
   const reason = usable
     ? `concordância ${best.agree}/${best.compared} (${(best.rate * 100).toFixed(1)}%) com ano do QC = ano de ${convention === 'aplicacao' ? 'aplicação' : 'título'}`
     : `QC não usado: concordância ${best.agree}/${best.compared} abaixo do mínimo (${QC_MIN_AGREEMENT * 100}% em ${QC_MIN_COMPARED}+ questões)`;
-  return { usable, convention, byConvention, reason, qc: qcEditionsById(evidence, editions, convention) };
+  return { usable, convention, byConvention, reason, qc: qcEditionsById(evidence, editions, convention, bankOf) };
 }
 
 export function parseQcEvidence(input: string): QcEvidence[] {
@@ -102,4 +108,22 @@ export function parseQcEvidence(input: string): QcEvidence[] {
     if ('txt' in row || 'statement_text' in row) throw new Error('Evidência QC não pode trazer enunciado');
     return row;
   });
+}
+
+/**
+ * qc_evidencia_todas.csv (todas as escolas; uma prova do QC por id; sem enunciado) → evidência no formato JSONL.
+ * Também devolve as divergências de ano banco × QC para listagem à parte (não corrigidas).
+ */
+export function parseQcAllSchools(rows: Array<Record<string, string>>) {
+  const evidence: QcEvidence[] = [];
+  const divergences: Array<{ id: string; escola: string; anoBanco: number; anoQc: number; provaBanco: string; provaQc: string; score: number }> = [];
+  for (const row of rows) {
+    const anoQc = Number(row.ano_qc); const anoBanco = Number(row.ano_banco); const score = Number(row.score);
+    if (!row.id || !Number.isInteger(anoQc) || !Number.isInteger(anoBanco) || !Number.isFinite(score) || !row.prova_qc) {
+      throw new Error(`Linha QC inválida: ${row.id}`);
+    }
+    evidence.push({ id: row.id, q: row.codigo_qc ?? '', score, provas: [{ ano: anoQc, prova: row.prova_qc }] });
+    if (anoQc !== anoBanco) divergences.push({ id: row.id, escola: row.escola!, anoBanco, anoQc, provaBanco: row.prova_banco!, provaQc: row.prova_qc, score });
+  }
+  return { evidence, divergences };
 }

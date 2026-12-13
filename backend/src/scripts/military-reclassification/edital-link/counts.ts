@@ -18,7 +18,7 @@ export const NO_QUANTITY_FAMILIES = new Set(['EAGS', 'CFS']);
 // Inclui as modalidades antigas: Sargento (CFS-B), Estágio (EAGS-B) e Estágio (EAGS-ME-B).
 const common = (value: string) => /^(COMUM|GERAL)|TODAS|^$|^SARGENTO CFS( B)?$|^ESTAGIO EAGS( ME)?( B)?$/.test(fold(value));
 
-function specialtyMatches(edital: string, prova: Prova) {
+export function specialtyMatches(edital: string, prova: Prova) {
   if (common(edital)) return true;
   if (!prova.specialty) return false;
   const a = specialtyKey(edital);

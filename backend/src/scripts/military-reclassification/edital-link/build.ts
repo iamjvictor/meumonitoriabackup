@@ -93,7 +93,8 @@ export type BuildResult = {
   /** Uma linha por prova×edição: a prova inteira ou, nas provas misturadas, cada parte do vínculo por item. */
   provas: Array<{ prova: Prova; link: Link; origin: LinkOrigin; items: number; cadernoItems: number; part: ProvaPart; unit: string; divergence: string | null }>;
   /** Vínculo por questão (id → edição), com o mesmo critério da linha da prova. */
-  questions: Array<{ id: string; prova: Prova; link: Link; origin: LinkOrigin; cadernoEditions: string[] }>;
+  questions: Array<{ id: string; prova: Prova; link: Link; origin: LinkOrigin; cadernoEditions: string[]; bankSubject: string;
+    editalSubject: string | null; subjectRule: string; countState: string }>;
   counts: CountRow[];
   /** Questões em que o QConcursos aponta edição diferente da que prevaleceu (caderno/ano) ou fora da família. */
   qcConflicts: QcConflict[];
@@ -145,8 +146,10 @@ export function build(
    * vão para qcConflicts.
    */
   const withQc = (piece: Piece): Piece[] => {
-    if (!qc) return [piece];
-    const family = new Map(editions.filter((edition) => edition.family === piece.prova.family).map((edition) => [edition.edition, edition]));
+    // QC não cria edital nem resolve divergência de escola: "sem edital do ano" e escola divergente ficam como estão.
+    if (!qc || piece.link.state === 'sem edital do ano' || piece.link.basis === 'escola') return [piece];
+    const family = new Map(editions.filter((edition) => edition.family === piece.prova.family && edition.school === piece.prova.school)
+      .map((edition) => [edition.edition, edition]));
     const parts = new Map<string, { link: Link; items: BankItem[] }>();
     for (const item of piece.group) {
       const found = qc.get(item.id) ?? [];
@@ -195,7 +198,9 @@ export function build(
     return withQc({ prova, link, origin: 'prova inteira', group, subjects: subjectsOf(group) });
   });
   const questions: BuildResult['questions'] = linked.flatMap(({ prova, link, origin, group }) =>
-    group.map((item) => ({ id: item.id, prova, link, origin, cadernoEditions: [...(caderno.get(item.id) ?? [])].sort() })));
+    group.map((item) => ({ id: item.id, prova, link, origin, cadernoEditions: [...(caderno.get(item.id) ?? [])].sort(),
+      bankSubject: item.subject, editalSubject: null, subjectRule: '', countState: '' })));
+  const questionById = new Map(questions.map((question) => [question.id, question]));
   if (questions.length !== items.length || new Set(questions.map((question) => question.id)).size !== items.length) {
     throw new Error(`Vínculo por questão não reconcilia: ${questions.length} ≠ ${items.length}`);
   }
@@ -237,6 +242,14 @@ export function build(
       return { ...row, distinct, state: row.expected === null ? row.state : quantityState(distinct, row.expected),
         normalizationRule: `estado pelas ${distinct} questões distintas (${row.bank - distinct} repetidas) | ${row.normalizationRule}` };
     });
+    // Matéria do edital por questão (mesma normalização da conferência).
+    for (const row of rows) {
+      const rules = new Map(row.parts.map((part) => [part.subject, part.rule]));
+      for (const item of itemsOf(row)) {
+        const question = questionById.get(item.id)!;
+        question.editalSubject = row.editalSubject; question.subjectRule = rules.get(item.subject) ?? row.normalizationRule; question.countState = row.state;
+      }
+    }
     if (first.link.state === 'vinculado' && SHARED_COMMON_FAMILIES.has(first.prova.family)) {
       for (const row of rows) {
         if (row.editalSubject && !editalSubjectKeys(row.editalSubject).includes('*')) {
@@ -258,6 +271,11 @@ export function build(
       bankSubject: [...new Set(parts.map((part) => part.subject))].join(' + ') || null,
       normalizationRule: `parte comum da edição somada entre especialidades; estado pelas ${distinct} questões distintas (${bank - distinct} repetidas entre especialidades) | ${template.normalizationRule}`,
       state, parts });
+  }
+  for (const question of questions) {
+    if (question.link.state === 'vinculado' && question.link.edition!.school !== question.prova.school) {
+      throw new Error(`Vínculo com edital de outra escola: ${question.id} (${question.prova.school} → ${question.link.edition!.edition} da ${question.link.edition!.school})`);
+    }
   }
   const total = counts.reduce((sum, row) => sum + row.bank, 0);
   if (total !== items.length) throw new Error(`Conferência não reconcilia: ${total} ≠ ${items.length}`);

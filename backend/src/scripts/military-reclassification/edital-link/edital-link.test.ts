@@ -63,8 +63,8 @@ test('vínculo exige uma única edição pelas duas leituras do ano ou caderno c
   assert.equal(linkProva({ ...cn, year: 2021 }, marinha).state, 'sem edital do ano');
 
   const ita = [
-    edition({ family: 'ITA', edition: 'ITA 2022', titleYear: 2022, applicationYear: 2021 }),
-    edition({ family: 'ITA', edition: 'ITA 2025', titleYear: 2025, applicationYear: 2024 }),
+    edition({ family: 'ITA', school: 'ITA', edition: 'ITA 2022', titleYear: 2022, applicationYear: 2021 }),
+    edition({ family: 'ITA', school: 'ITA', edition: 'ITA 2025', titleYear: 2025, applicationYear: 2024 }),
   ];
   const itaProva = prova('ITA - ITA - Engenheiro - 2022', 2022, 'ITA');
   const ambiguous = linkProva(itaProva, ita);
@@ -82,8 +82,8 @@ test('vínculo exige uma única edição pelas duas leituras do ano ou caderno c
   assert.throws(() => linkProva(itaProva, [itaRule[0]!, { ...itaRule[1]!, bankYear: 'titulo' }]), /convenções/);
 
   const eags = [
-    edition({ family: 'EAGS', edition: 'EAGS 2022', titleYear: 2022, applicationYear: 2021 }),
-    edition({ family: 'EAGS', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022 }),
+    edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2022', titleYear: 2022, applicationYear: 2021 }),
+    edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022 }),
   ];
   const eagsProva = prova('DIRENS - EEAR - EAGS - Sargento - Especialidade: Obras - 2022', 2022, 'EEAR');
   assert.equal(linkProva(eagsProva, eags).state, 'ambíguo');
@@ -138,7 +138,7 @@ test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edita
   const pending = conferProva(dayOne, linkProva(dayOne, [cnEdition]), new Map([['Matemática', 3]]), [], program);
   assert.deepEqual(pending.map((row) => row.state), ['estrutura pendente']);
 
-  const eagsEdition = edition({ family: 'EAGS', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022, programFile: 'aeronautica.csv',
+  const eagsEdition = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2023', titleYear: 2023, applicationYear: 2022, programFile: 'aeronautica.csv',
     programContest: 'EEAR - EAGS', programEdition: 'EAGS 2023', structureSchool: '', structureEdition: '' });
   const eagsProgram: ProgramRow[] = [
     { file: 'aeronautica.csv', concurso: 'EEAR - EAGS', edicao: 'EAGS 2023 (x)', especialidade: 'Comum (todas)', disciplina: 'Português' },
@@ -155,7 +155,7 @@ test('conferência por matéria: bate, faltam, sobram, fora do edital, sem edita
     { escola: 'EEAR', edicao: 'EAGS 2024 (IE)', modalidade_especialidade: 'Estágio (EAGS)', dia_fase: 'Prova escrita', materia: 'Língua Portuguesa', n_objetivas: null, n_discursivas: 0 },
     { escola: 'EEAR', edicao: 'EAGS 2024 (IE)', modalidade_especialidade: 'Estágio (EAGS)', dia_fase: 'Prova escrita', materia: 'Conhecimentos Especializados', n_objetivas: null, n_discursivas: 0 },
   ];
-  const eags2024 = edition({ family: 'EAGS', edition: 'EAGS 2024', titleYear: 2024, applicationYear: null, structureSchool: 'EEAR', structureEdition: 'EAGS 2024' });
+  const eags2024 = edition({ family: 'EAGS', school: 'EEAR', edition: 'EAGS 2024', titleYear: 2024, applicationYear: null, structureSchool: 'EEAR', structureEdition: 'EAGS 2024' });
   const obras2024 = { ...obras, year: 2024 };
   const unquantified = conferProva(obras2024, linkProva(obras2024, [eags2024], [['EAGS 2024'], ['EAGS 2024'], ['EAGS 2024']]),
     new Map([['Língua Portuguesa', 2], ['Engenharia Civil', 3]]), eearStructure, []);
@@ -577,4 +577,76 @@ test('QConcursos: prova ambígua pelo ano é dividida por item; o resto segue am
     ['por item', 'vinculado', 'EAGS 2019', 2],
   ]);
   assert.equal(result.qcConflicts.length, 0, 'QC com duas edições não decide nem conflita');
+});
+
+test('v8: edição tem de ser da escola da questão; outra escola só sinaliza divergência', () => {
+  const cfs = [edition({ family: 'CFS', school: 'EEAR', edition: 'CFS 2/2021', titleYear: 2021, applicationYear: 2021 })];
+  const epcar = prova('EPCAR - Aeronáutica - Sargento - 2021', 2021, 'EPCAR');
+  assert.equal(epcar.family, 'CFS');
+  const link = linkProva(epcar, cfs);
+  assert.equal(link.state, 'ambíguo', 'nunca vincula a edital de outra escola');
+  assert.equal(link.basis, 'escola');
+  assert.match(link.criterion, /^escola divergente: a prova levaria a CFS 2\/2021 \(escola EEAR\), mas a triagem indica EPCAR/);
+  assert.equal(linkProva({ ...epcar, year: 2015 }, cfs).state, 'sem edital do ano', 'sem edição nem na outra escola: segue sem edital do ano');
+  assert.equal(linkProva(prova('EEAR - Aeronáutica - Sargento - 2021', 2021, 'EEAR'), cfs).state, 'vinculado');
+});
+
+test('v8: QC de todas as escolas lista divergência de ano sem corrigir', async () => {
+  const { parseQcAllSchools } = await import('./qconcursos.js');
+  const { evidence, divergences } = parseQcAllSchools([
+    { id: 'a', escola: 'IME', ano_banco: '2020', ano_qc: '2020', prova_banco: 'IME 2020', prova_qc: 'IME - 2020', score: '0.9', codigo_qc: 'Q1' },
+    { id: 'b', escola: 'AFA', ano_banco: '2019', ano_qc: '2018', prova_banco: 'AFA 2019', prova_qc: 'AFA - 2018', score: '0.8', codigo_qc: 'Q2' },
+  ]);
+  assert.deepEqual(evidence.map((row) => [row.id, row.provas[0]!.ano]), [['a', 2020], ['b', 2018]]);
+  assert.deepEqual(divergences.map((row) => [row.id, row.anoBanco, row.anoQc]), [['b', 2019, 2018]]);
+  assert.throws(() => parseQcAllSchools([{ id: 'c', ano_qc: 'x', ano_banco: '2020', score: '1', prova_qc: 'p' }]), /Linha QC inválida/);
+});
+
+test('E1: matéria proposta, tópico por QC confirmado ou híbrido e asserts da base consolidada', async () => {
+  const { consolidate, proposedSubject, mapQcToLines, qcTerms, programLines } = await import('./base-reclassificada.js');
+  const eagsQ = { estado: 'vinculado', familia: 'EAGS', especialidade: 'Enfermagem', materia_banco: 'Enfermagem', materia_edital: '', regra_materia: 'x' };
+  assert.equal(proposedSubject(eagsQ).materia, 'Específica: Enfermagem');
+  assert.equal(proposedSubject({ ...eagsQ, materia_banco: 'Língua Portuguesa', materia_edital: 'Português' }).materia, 'Português');
+  assert.equal(proposedSubject({ ...eagsQ, estado: 'sem edital do ano' }).materia, '');
+  assert.deepEqual([...qcTerms('Matemática | Geometria Plana: Triângulos')], ['geome', 'plana', 'trian']);
+
+  const cn = edition({});
+  const files = new Map([['marinha.csv', [
+    { concurso: 'Colégio Naval (CPACN)', edicao: 'CPACN 2023', especialidade: 'Comum (todas)', disciplina: 'Matemática', materia: 'Geometria', topico: 'Geometria plana: triângulos', subtopico: '' },
+    { concurso: 'Colégio Naval (CPACN)', edicao: 'CPACN 2023', especialidade: 'Comum (todas)', disciplina: 'Matemática', materia: 'Álgebra', topico: 'Equações do 2º grau', subtopico: '' },
+    { concurso: 'Colégio Naval (CPACN)', edicao: 'CPACN 2022', especialidade: 'Comum (todas)', disciplina: 'Matemática', materia: 'Geometria', topico: 'Geometria plana: triângulos', subtopico: '' },
+  ]]]);
+  const lines = programLines(cn, { family: 'CPACN', specialty: null }, files);
+  assert.deepEqual(lines.map((line) => line.id), ['marinha.csv:2', 'marinha.csv:3'], 'registro = linha de dados + 2, só a edição da prova');
+  assert.equal(mapQcToLines('Matemática', 'Geometria Plana: Triângulos', lines).lines[0]!.id, 'marinha.csv:2');
+  assert.match(mapQcToLines('Matemática', 'Trigonometria', lines).reason, /não cabe/);
+  assert.match(mapQcToLines('Direito Civil', 'Contratos', lines).reason, /sem disciplina/);
+
+  const v = (id: string, estado = 'vinculado') => ({ id, escola: 'CN', escola_edicao: 'CN', prova: 'CN 2023', ano: '2023', estado, criterio: 'c', familia: 'CPACN',
+    especialidade: '', edicao_edital: estado === 'vinculado' ? 'CPACN 2023' : '', confianca: 'alta', materia_banco: 'Matemática', materia_edital: 'Matemática', regra_materia: 'idêntica' });
+  const ids = ['sem', 'amb', 'qc', 'qcFora', 'qcDiv', 'fora', 'mix', 'novo'];
+  const vinculo = [v('sem', 'sem edital do ano'), v('amb', 'ambíguo'), ...ids.slice(2).map((id) => v(id))];
+  const items = new Map(ids.map((id) => [id, { subject: 'Matemática', topic: 'Geometria' }]));
+  const qcConfirmed = new Map([
+    ['qc', { id: 'qc', materia_qc: 'Matemática', assuntos_qc: 'Geometria Plana: Triângulos' }],
+    ['qcFora', { id: 'qcFora', materia_qc: 'Matemática', assuntos_qc: 'Trigonometria' }],
+    ['qcDiv', { id: 'qcDiv', materia_qc: 'Matemática', assuntos_qc: 'Geometria Plana: Triângulos' }],
+  ]);
+  const proposta = new Map([
+    ['qcDiv', { id: 'qcDiv', decisao: 'aceito', linha_edital: 'marinha.csv:3', motivo: 'm' }],
+    ['fora', { id: 'fora', decisao: 'fora_do_programa', linha_edital: '', motivo: 'fora' }],
+    ['mix', { id: 'mix', decisao: 'idioma_misto', linha_edital: '', motivo: 'idioma' }],
+  ]);
+  const rows = consolidate({ vinculo, items, proposta, qcConfirmed, editions: [cn], files });
+  const by = new Map(rows.map((row) => [row.id, row]));
+  assert.deepEqual(ids.map((id) => [id, by.get(id)!.decisao_topico, by.get(id)!.fonte_topico]), [
+    ['sem', 'sem_edital', ''], ['amb', 'revisao_humana', 'vinculo_pendente'], ['qc', 'aceito', 'qconcursos_confirmado'],
+    ['qcFora', 'revisao_humana', 'qconcursos_confirmado'], ['qcDiv', 'revisao_humana', 'qconcursos_confirmado'],
+    ['fora', 'revisao_humana', 'hibrido_v5'], ['mix', 'idioma_misto', 'hibrido_v5'], ['novo', 'nao_processado', ''],
+  ]);
+  assert.equal(by.get('qc')!.linha_edital_id, 'marinha.csv:2');
+  assert.equal(by.get('qc')!.qc_confirmado, 'sim');
+  assert.equal(by.get('novo')!.qc_confirmado, 'nao');
+  assert.throws(() => consolidate({ vinculo: [...vinculo, v('qc')], items, proposta, qcConfirmed, editions: [cn], files }), /id duplicado/);
+  assert.throws(() => consolidate({ vinculo: [v('x')], items, proposta, qcConfirmed, editions: [cn], files }), /fora de itens/);
 });

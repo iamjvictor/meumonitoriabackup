@@ -38,7 +38,7 @@ export type Link = {
   candidates: string[];
   criterion: string;
   /** Base do vínculo: cadernos oficiais conferidos por texto, leitura do ano ou QConcursos (terceiro, confiança média). */
-  basis?: 'caderno' | 'ano' | 'qconcursos';
+  basis?: 'caderno' | 'ano' | 'qconcursos' | 'escola';
 };
 export type LinkOrigin = 'prova inteira' | 'por item';
 
@@ -139,7 +139,17 @@ export function dominantEdition(itemEditions: string[][]) {
 }
 
 export function linkProva(prova: Prova, editions: Edition[], itemEditions: string[][] = []): Link {
-  const family = editions.filter((edition) => edition.family === prova.family);
+  // v8: a edição tem de ser da mesma escola da questão (triagem). Ex.: prova de sargento cadastrada sob EPCAR não vira CFS (EEAR).
+  const sameFamily = editions.filter((edition) => edition.family === prova.family);
+  const family = sameFamily.filter((edition) => edition.school === prova.school);
+  if (sameFamily.length && !family.length) {
+    // Sem edição da escola da questão: só é divergência se a família (em outra escola) teria edição para a prova.
+    const other = linkProva({ ...prova, school: sameFamily[0]!.school }, sameFamily.filter((edition) => edition.school === sameFamily[0]!.school), itemEditions);
+    if (other.state === 'sem edital do ano') return other;
+    const schools = [...new Set(sameFamily.map((edition) => edition.school))].sort().join(' | ');
+    return { state: 'ambíguo', edition: null, candidates: other.candidates, basis: 'escola',
+      criterion: `escola divergente: a prova levaria a ${other.edition?.edition ?? other.candidates.join(' | ')} (escola ${schools}), mas a triagem indica ${prova.school}; revisar a triagem (não vincula a edital de outra escola)` };
+  }
   const byName = new Map(family.map((edition) => [edition.edition, edition]));
   const booklet = dominantEdition(itemEditions);
   if (booklet.matched) {
@@ -198,7 +208,7 @@ export function linkProva(prova: Prova, editions: Edition[], itemEditions: strin
  * Devolve as partes em ordem determinística, com os índices dos itens de cada uma.
  */
 export function splitByItem(prova: Prova, editions: Edition[], itemEditions: string[][]) {
-  const byName = new Map(editions.filter((edition) => edition.family === prova.family).map((edition) => [edition.edition, edition]));
+  const byName = new Map(editions.filter((edition) => edition.family === prova.family && edition.school === prova.school).map((edition) => [edition.edition, edition]));
   const parts = new Map<string, { indexes: number[]; link: Link }>();
   itemEditions.forEach((found, index) => {
     const unique = [...new Set(found)].sort();
