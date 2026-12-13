@@ -1,0 +1,16 @@
+description: Bytes de segmento que ainda passam pela API (proxy GCS). Com R2 ligado deve tender a zero; é o egress pago do GCP.
+filter: resource.type="cloud_run_revision" AND jsonPayload.event="video.proxy_segment"
+valueExtractor: EXTRACT(jsonPayload.bytes)
+labelExtractors:
+  audience: EXTRACT(jsonPayload.audience)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: By
+  labels:
+    - key: audience
+bucketOptions:
+  exponentialBuckets:
+    numFiniteBuckets: 20
+    growthFactor: 2
+    scale: 1024

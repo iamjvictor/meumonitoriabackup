@@ -1,3 +1,9 @@
+/**
+ * Perfil de codificação das videoaulas: escada HLS com 720p e 360p (o player escolhe pela conexão).
+ * Sempre recodifica: a fonte do professor pode vir em 1080p/4K a 8–24 Mb/s, e entregar isso custa banda.
+ * CRF com teto de bitrate (maxrate/bufsize) mantém texto de slide nítido e limita o pior caso.
+ * Nunca aumenta a resolução da fonte; vídeo vertical respeita a proporção (limite aplicado à altura).
+ */
 export type ProbedVideoStream = {
   codec_type?: string;
   codec_name?: string;
@@ -7,68 +13,60 @@ export type ProbedVideoStream = {
   bit_rate?: string | number;
 };
 
-export type VideoEncodingPlan = {
-  reencodeVideo: boolean;
-  videoCodec: 'copy' | 'libx264';
-  preset?: 'fast';
-  crf?: 20;
-  pixelFormat?: 'yuv420p';
-  videoFilters: string[];
-  audioCodec: 'copy' | 'aac';
-  audioBitrate?: '160k';
+export type HlsRendition = {
+  name: '720p' | '360p';
+  maxHeight: number;
+  crf: number;
+  maxrate: string;
+  bufsize: string;
+  audioBitrate: string;
 };
 
-const MAX_WIDTH = 1920;
-const MAX_HEIGHT = 1080;
+export const HLS_LADDER: readonly HlsRendition[] = [
+  { name: '720p', maxHeight: 720, crf: 23, maxrate: '1800k', bufsize: '3600k', audioBitrate: '128k' },
+  { name: '360p', maxHeight: 360, crf: 26, maxrate: '600k', bufsize: '1200k', audioBitrate: '64k' },
+];
 
-export function buildVideoEncodingPlan(streams: ProbedVideoStream[]): VideoEncodingPlan {
+/** Duração alvo de cada segmento: 6 s equilibra início rápido e número de leituras no storage. */
+export const HLS_SEGMENT_SECONDS = 6;
+export const HLS_MASTER_PLAYLIST = 'master.m3u8';
+
+export function assertProbedVideo(streams: ProbedVideoStream[]) {
   const video = streams.find((stream) => stream.codec_type === 'video');
-  const audio = streams.find((stream) => stream.codec_type === 'audio');
   if (!video || !Number.isSafeInteger(video.width) || !Number.isSafeInteger(video.height) || video.width! <= 0 || video.height! <= 0) {
     throw new Error('LOCAL_VIDEO_STREAM_INVALID');
   }
-
-  const width = video.width!;
-  const height = video.height!;
-  const knownBitrate = video.bit_rate === undefined ? undefined : Number(video.bit_rate);
-  const bitrateWithinLectureProfile = knownBitrate === undefined || !Number.isFinite(knownBitrate) || knownBitrate <= (height >= 1080 ? 12_000_000 : 6_000_000);
-  const isCompatible = video.codec_name === 'h264'
-    && video.pix_fmt === 'yuv420p'
-    && width <= MAX_WIDTH
-    && height <= MAX_HEIGHT
-    && (audio === undefined || audio.codec_name === 'aac')
-    && bitrateWithinLectureProfile;
-
-  if (isCompatible) {
-    return { reencodeVideo: false, videoCodec: 'copy', videoFilters: [], audioCodec: 'copy' };
-  }
-
-  const videoFilters = width > MAX_WIDTH || height > MAX_HEIGHT || width % 2 !== 0 || height % 2 !== 0
-    ? [`scale=w='min(${MAX_WIDTH},iw)':h='min(${MAX_HEIGHT},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`]
-    : [];
-
-  return {
-    reencodeVideo: true,
-    videoCodec: 'libx264',
-    preset: 'fast',
-    crf: 20,
-    pixelFormat: 'yuv420p',
-    videoFilters,
-    audioCodec: audio?.codec_name === 'aac' ? 'copy' : 'aac',
-    ...(audio?.codec_name === 'aac' ? {} : { audioBitrate: '160k' as const }),
-  };
+  return { width: video.width!, height: video.height!, hasAudio: streams.some((stream) => stream.codec_type === 'audio') };
 }
 
-export function videoEncodingPlanArgs(plan: VideoEncodingPlan): string[] {
-  const videoArgs = plan.videoCodec === 'copy'
-    ? ['-c:v', 'copy']
-    : [
-      '-c:v', 'libx264', '-preset', plan.preset!, '-crf', String(plan.crf!),
-      '-pix_fmt', plan.pixelFormat!,
-      ...(plan.videoFilters.length > 0 ? ['-vf', plan.videoFilters.join(',')] : []),
-    ];
-  const audioArgs = plan.audioCodec === 'copy'
-    ? ['-c:a', 'copy']
-    : ['-c:a', 'aac', '-b:a', plan.audioBitrate!];
-  return [...videoArgs, ...audioArgs];
+/**
+ * Argumentos do FFmpeg para gerar a escada inteira numa passada, com keyframes alinhados entre as variantes
+ * (necessário para o player trocar de qualidade no meio da aula). Saída: <dir>/master.m3u8, <dir>/<nome>/index.m3u8
+ * e <dir>/<nome>/segment-NNNN.ts.
+ */
+export function hlsLadderArgs(input: { sourcePath: string; outputDir: string; hasAudio: boolean }): string[] {
+  const split = HLS_LADDER.map((_rendition, index) => `[s${index}]`).join('');
+  const scales = HLS_LADDER.map((rendition, index) =>
+    `[s${index}]scale=w=-2:h='trunc(min(${rendition.maxHeight},ih)/2)*2',setsar=1[v${index}]`);
+  const filter = `[0:v:0]split=${HLS_LADDER.length}${split};${scales.join(';')}`;
+  const perRendition = HLS_LADDER.flatMap((rendition, index) => [
+    '-map', `[v${index}]`,
+    ...(input.hasAudio ? ['-map', '0:a:0'] : []),
+    `-c:v:${index}`, 'libx264', `-preset:v:${index}`, 'fast', `-profile:v:${index}`, 'main',
+    `-crf:v:${index}`, String(rendition.crf), `-maxrate:v:${index}`, rendition.maxrate, `-bufsize:v:${index}`, rendition.bufsize,
+    ...(input.hasAudio ? [`-c:a:${index}`, 'aac', `-b:a:${index}`, rendition.audioBitrate, `-ac:a:${index}`, '2'] : []),
+  ]);
+  const streamMap = HLS_LADDER.map((rendition, index) => `v:${index}${input.hasAudio ? `,a:${index}` : ''},name:${rendition.name}`).join(' ');
+  return [
+    '-nostdin', '-v', 'error', '-i', input.sourcePath,
+    '-filter_complex', filter,
+    ...perRendition,
+    '-pix_fmt', 'yuv420p', '-sc_threshold', '0',
+    '-force_key_frames', `expr:gte(t,n_forced*${HLS_SEGMENT_SECONDS})`,
+    '-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECONDS), '-hls_playlist_type', 'vod', '-hls_flags', 'independent_segments',
+    '-hls_segment_filename', `${input.outputDir}/%v/segment-%04d.ts`,
+    '-master_pl_name', HLS_MASTER_PLAYLIST,
+    '-var_stream_map', streamMap,
+    `${input.outputDir}/%v/index.m3u8`,
+  ];
 }

@@ -1,59 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildVideoEncodingPlan, videoEncodingPlanArgs } from '../services/video-encoding-profile.js';
+import { assertProbedVideo, HLS_LADDER, HLS_MASTER_PLAYLIST, HLS_SEGMENT_SECONDS, hlsLadderArgs } from '../services/video-encoding-profile.js';
 
-test('remuxa aula H.264/AAC compatível sem recompressão', () => {
-  const plan = buildVideoEncodingPlan([
-    { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', width: 1280, height: 720, bit_rate: '4500000' },
-    { codec_type: 'audio', codec_name: 'aac' },
-  ]);
-  assert.equal(plan.reencodeVideo, false);
-  assert.equal(plan.videoCodec, 'copy');
-  assert.equal(plan.audioCodec, 'copy');
-  assert.deepEqual(plan.videoFilters, []);
+const valueAfter = (args: string[], flag: string, nth = 0) => args.filter((_, index) => args[index - 1] === flag)[nth];
+
+test('escada fixa 720p + 360p com tetos de bitrate para custo previsível', () => {
+  assert.deepEqual(HLS_LADDER.map((rendition) => rendition.name), ['720p', '360p']);
+  assert.deepEqual(HLS_LADDER.map((rendition) => rendition.maxrate), ['1800k', '600k']);
+  assert.equal(HLS_SEGMENT_SECONDS, 6);
+  assert.equal(HLS_MASTER_PLAYLIST, 'master.m3u8');
 });
 
-test('reencoda 4K de bitrate alto com CRF de qualidade e escala sem upscale', () => {
-  const plan = buildVideoEncodingPlan([
-    { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', width: 3840, height: 2160, bit_rate: '24000000' },
-    { codec_type: 'audio', codec_name: 'aac' },
-  ]);
-  assert.equal(plan.reencodeVideo, true);
-  assert.equal(plan.videoCodec, 'libx264');
-  assert.equal(plan.preset, 'fast');
-  assert.equal(plan.crf, 20);
-  assert.equal(plan.pixelFormat, 'yuv420p');
-  assert.match(plan.videoFilters.join(','), /min\(1920,iw\)/);
-  assert.match(plan.videoFilters.join(','), /min\(1080,ih\)/);
-  assert.equal(plan.audioCodec, 'copy');
+test('gera argumentos ffmpeg de HLS multi-qualidade com áudio', () => {
+  const args = hlsLadderArgs({ sourcePath: '/tmp/in/source', outputDir: '/tmp/out/hls', hasAudio: true });
+  const filter = valueAfter(args, '-filter_complex')!;
+  assert.match(filter, /split=2/);
+  assert.match(filter, /min\(720,ih\)/);
+  assert.match(filter, /min\(360,ih\)/, 'nunca faz upscale');
+  assert.equal(valueAfter(args, '-crf:v:0'), '23');
+  assert.equal(valueAfter(args, '-crf:v:1'), '26');
+  assert.equal(valueAfter(args, '-maxrate:v:0'), '1800k');
+  assert.equal(valueAfter(args, '-maxrate:v:1'), '600k');
+  assert.equal(args.filter((arg) => arg === '0:a:0').length, 2);
+  assert.equal(valueAfter(args, '-hls_time'), '6');
+  assert.equal(valueAfter(args, '-hls_playlist_type'), 'vod');
+  assert.equal(valueAfter(args, '-master_pl_name'), 'master.m3u8');
+  assert.equal(valueAfter(args, '-var_stream_map'), 'v:0,a:0,name:720p v:1,a:1,name:360p');
+  assert.equal(valueAfter(args, '-hls_segment_filename'), '/tmp/out/hls/%v/segment-%04d.ts');
+  assert.equal(args.at(-1), '/tmp/out/hls/%v/index.m3u8');
+  assert.ok(args.includes('-force_key_frames'));
 });
 
-test('converte vídeo incompatível e áudio não AAC sem alterar layout de canais', () => {
-  const plan = buildVideoEncodingPlan([
-    { codec_type: 'video', codec_name: 'vp9', pix_fmt: 'yuv420p', width: 1280, height: 720 },
-    { codec_type: 'audio', codec_name: 'opus' },
-  ]);
-  assert.equal(plan.videoCodec, 'libx264');
-  assert.equal(plan.audioCodec, 'aac');
-  assert.equal(plan.audioBitrate, '160k');
-  assert.ok(!videoEncodingPlanArgs(plan).includes('-ac'), 'conversion must preserve the source channel layout');
-  assert.deepEqual(plan.videoFilters, []);
+test('vídeo sem áudio não mapeia faixa de áudio', () => {
+  const args = hlsLadderArgs({ sourcePath: '/tmp/in/source', outputDir: '/tmp/out/hls', hasAudio: false });
+  assert.ok(!args.includes('0:a:0'));
+  assert.equal(valueAfter(args, '-var_stream_map'), 'v:0,name:720p v:1,name:360p');
 });
 
-test('vídeo H.264 dentro de bitrate razoável não é recompresso apenas por ter bitrate desconhecido', () => {
-  const plan = buildVideoEncodingPlan([
-    { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', width: 1920, height: 1080 },
-    { codec_type: 'audio', codec_name: 'aac' },
-  ]);
-  assert.equal(plan.reencodeVideo, false);
-});
-
-test('normaliza dimensões ímpares quando o formato exige recodificação yuv420p', () => {
-  const plan = buildVideoEncodingPlan([
-    { codec_type: 'video', codec_name: 'vp9', pix_fmt: 'yuv420p', width: 1281, height: 721 },
-    { codec_type: 'audio', codec_name: 'aac' },
-  ]);
-  assert.equal(plan.reencodeVideo, true);
-  assert.equal(plan.videoFilters.length, 1);
-  assert.match(plan.videoFilters[0]!, /force_divisible_by=2/);
+test('valida o probe: exige vídeo e detecta áudio', () => {
+  assert.deepEqual(assertProbedVideo([{ codec_type: 'video', width: 1080, height: 1920 }]), { width: 1080, height: 1920, hasAudio: false });
+  assert.deepEqual(assertProbedVideo([{ codec_type: 'video', width: 1920, height: 1080 }, { codec_type: 'audio' }]), { width: 1920, height: 1080, hasAudio: true });
+  assert.throws(() => assertProbedVideo([{ codec_type: 'audio' }]));
 });

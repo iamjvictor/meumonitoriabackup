@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { studentVideoCoursesRoutes } from '../student-video-courses.routes.js';
+import { createR2VideoDelivery } from '../storage/r2-video-delivery.js';
 
 const courseId = '11111111-1111-4111-8111-111111111111';
 const lessonId = '22222222-2222-4222-8222-222222222222';
@@ -11,7 +12,7 @@ const studentId = '33333333-3333-4333-8333-333333333333';
 
 const storageEnv = { COURSE_VIDEOS_GCS_BUCKET: 'mmia-videoaulas-teste' };
 
-function setup(db: Record<string, any>, user: { id: string; role?: string } | null = { id: 'student-user', role: 'student' }) {
+function setup(db: Record<string, any>, user: { id: string; role?: string } | null = { id: 'student-user', role: 'student' }, extra: Record<string, unknown> = {}) {
   const app = Fastify();
   app.setErrorHandler(createErrorHandler(() => undefined));
   return { app, register: app.register(studentVideoCoursesRoutes, {
@@ -19,6 +20,7 @@ function setup(db: Record<string, any>, user: { id: string; role?: string } | nu
     storageEnv,
     courseVideoStorage: { readStream: (key: string) => Readable.from([key.endsWith('.m3u8') ? '#EXTM3U\n#EXT-X-VERSION:3\nsegments/0001.ts\n' : Buffer.from('segment')]) },
     auth: async (request: any) => { request.user = user; },
+    ...extra,
   }) };
 }
 
@@ -178,5 +180,90 @@ test('detalhe do aluno preserva hierarquia entre módulos', async () => {
     assert.equal(response.statusCode,200,response.body);
     assert.equal(response.json().data.modules[1].parentId,'module');
     assert.equal(response.json().data.modules[0].lessons[0].id,lessonId);
+  } finally { await app.close(); }
+});
+
+const r2 = createR2VideoDelivery({ accountId: '0123456789abcdef0123456789abcdef', bucket: 'videos-test', accessKeyId: 'AKIDTEST', secretAccessKey: 'secret-test' });
+
+test('com R2 ativo, a playlist sai pela API e os segmentos viram URLs assinadas do R2', async () => {
+  const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const { app, register } = setup(baseDb(), undefined, { videoDelivery: r2, now: () => new Date('2026-12-12T10:00:00Z'), telemetry: (event: string, fields: Record<string, unknown>) => events.push({ event, fields }) });
+  await register;
+  try {
+    const child = await app.inject({ method: 'GET', url: `/${courseId}/lessons/${lessonId}/playback/720p/index.m3u8` });
+    assert.equal(child.statusCode, 200, child.body);
+    assert.equal(events[0]!.event, 'video.playback_manifest');
+    assert.equal(events[0]!.fields.delivery, 'r2');
+    assert.equal(events[0]!.fields.segments, 1);
+    assert.ok(!JSON.stringify(events).includes('X-Amz-Signature'), 'URL assinada nunca vai para o log');
+    assert.match(child.body, /^https:\/\/0123456789abcdef0123456789abcdef\.r2\.cloudflarestorage\.com\/videos-test\/video-courses\/v1\/hls\/720p\/segments\/0001\.ts\?.*X-Amz-Signature=[0-9a-f]{64}$/m);
+    assert.ok(!child.body.includes('/api/v1/student'), 'segmento não passa mais pela API');
+    assert.equal(child.headers['cache-control'], 'private, no-store');
+  } finally { await app.close(); }
+});
+
+test('com R2 ativo, a playlist mestra continua apontando as variantes para a API autenticada', async () => {
+  const db = baseDb();
+  const { app, register } = setup(db, undefined, {
+    videoDelivery: r2,
+    courseVideoStorage: { readStream: () => Readable.from(['#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2120800\n720p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=730400\n360p/index.m3u8\n']) },
+  });
+  await register;
+  try {
+    const master = await app.inject({ method: 'GET', url: `/${courseId}/lessons/${lessonId}/playback/master.m3u8` });
+    assert.equal(master.statusCode, 200, master.body);
+    assert.match(master.body, /\/api\/v1\/student\/courses\/.*\/playback\/720p\/index\.m3u8/);
+    assert.match(master.body, /\/api\/v1\/student\/courses\/.*\/playback\/360p\/index\.m3u8/);
+    assert.ok(!master.body.includes('r2.cloudflarestorage.com'));
+  } finally { await app.close(); }
+});
+
+test('sem R2 (rollback), o segmento continua sendo servido pelo proxy da API', async () => {
+  const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const { app, register } = setup(baseDb(), undefined, { videoDelivery: null, telemetry: (event: string, fields: Record<string, unknown>) => events.push({ event, fields }) });
+  await register;
+  try {
+    const segment = await app.inject({ method: 'GET', url: `/${courseId}/lessons/${lessonId}/playback/720p/segment-0000.ts` });
+    assert.equal(segment.statusCode, 200);
+    assert.deepEqual(events.find((item) => item.event === 'video.proxy_segment')?.fields.bytes, 7);
+    assert.equal(segment.headers['content-type'], 'video/mp2t');
+    assert.equal(segment.body, 'segment');
+  } finally { await app.close(); }
+});
+
+test('heartbeat de reprodução valida corpo e matrícula e responde 204', async () => {
+  let allowed = true;
+  const db = baseDb({ videoCourseEnrollment: {
+    async findFirst() { return allowed ? { startsAt: new Date('2026-01-01T00:00:00Z'), endsAt: null, course: { id: courseId, title: 'Curso', modules: [], teacher: null, monitor: null } } : null; },
+    async findMany() { return []; },
+  } });
+  const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const { app, register } = setup(db, undefined, { telemetry: (event: string, fields: Record<string, unknown>) => events.push({ event, fields }) });
+  await register;
+  const url = `/${courseId}/lessons/${lessonId}/playback/heartbeat`;
+  try {
+    const ok = await app.inject({ method: 'POST', url, payload: { positionSeconds: 120.5, watchedSeconds: 60, level: '720p', bufferingMs: 300 } });
+    assert.equal(ok.statusCode, 204, ok.body);
+    assert.deepEqual(events, [{ event: 'video.watch_heartbeat', fields: {
+      studentId, courseId, lessonId, videoId: null, delivery: 'gcs-proxy', positionSeconds: 120.5, watchedSeconds: 60, level: '720p', bufferingMs: 300,
+    } }]);
+    const invalid = await app.inject({ method: 'POST', url, payload: { positionSeconds: -1, watchedSeconds: 60 } });
+    assert.equal(invalid.statusCode, 400);
+    const extra = await app.inject({ method: 'POST', url, payload: { positionSeconds: 1, watchedSeconds: 1, email: 'x' } });
+    assert.equal(extra.statusCode, 400, 'campos extras são recusados');
+    const badLevel = await app.inject({ method: 'POST', url, payload: { positionSeconds: 1, watchedSeconds: 1, level: '1080p' } });
+    assert.equal(badLevel.statusCode, 400);
+    allowed = false;
+    const revoked = await app.inject({ method: 'POST', url, payload: { positionSeconds: 1, watchedSeconds: 1 } });
+    assert.equal(revoked.statusCode, 404);
+  } finally { await app.close(); }
+});
+
+test('heartbeat recusa sessão que não é de aluno', async () => {
+  const { app, register } = setup(baseDb(), { id: 'teacher', role: 'teacher' });
+  await register;
+  try {
+    const response = await app.inject({ method: 'POST', url: `/${courseId}/lessons/${lessonId}/playback/heartbeat`, payload: { positionSeconds: 1, watchedSeconds: 1 } });
+    assert.equal(response.statusCode, 403);
   } finally { await app.close(); }
 });

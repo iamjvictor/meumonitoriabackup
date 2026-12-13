@@ -1,0 +1,12 @@
+description: Playlists HLS servidas pela API (aberturas e trocas de qualidade), por forma de entrega.
+filter: resource.type="cloud_run_revision" AND jsonPayload.event="video.playback_manifest"
+labelExtractors:
+  delivery: EXTRACT(jsonPayload.delivery)
+  audience: EXTRACT(jsonPayload.audience)
+metricDescriptor:
+  metricKind: DELTA
+  valueType: INT64
+  unit: "1"
+  labels:
+    - key: delivery
+    - key: audience
