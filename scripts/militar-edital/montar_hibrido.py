@@ -85,10 +85,11 @@ if __name__ == '__main__':
         aprov = {r['par_id'] for r in csv.DictReader(open(pa, encoding='utf-8-sig'), delimiter=';')}
         qs_, cat_ = carregar(); g_ = pares(qs_); par_map = mapa_aprovado(tabela(g_), g_, cat_, aprov)
     allrows, allfila, res = [], [], {}
-    for p in sorted(glob.glob(os.path.join(d, 'lote-*-bruto.jsonl'))):
+    for p in sorted(glob.glob(os.path.join(d, 'lote-*-bruto.jsonl')), key=lambda x: int(re.search(r'lote-(\d+)-', x).group(1))):
         n = re.search(r'lote-(\d+)-', p).group(1)
         out, fila, ent = build(n, qc=qc, par_map=par_map); write_private(os.path.join(d, f'lote-{n}-hibrido.csv'), out, COLS)
         res[f'lote-{n}'] = metrics(out, ent); allrows += out; allfila += fila
+    allrows = list({r['id']: r for r in allrows}.values()); allfila = list({r['id']: r for r in allfila}.values())  # id repetido (reprocessado): o lote mais novo vence
     write_private(cons, allrows, COLS); write_private(os.path.join(SPEC, 'reclassificacao-fila-revisao.csv'), allfila, FILA)
     ent_all = {}
     for p in glob.glob(os.path.join(d, 'lote-*-entrada.jsonl')):

@@ -12,7 +12,7 @@ LANG_FORCE_EN, LANG_MIXED = 0.95, 0.3
 def _latest_vinculo():
     import glob
     c = [(int(m.group(1)), p) for p in glob.glob(os.path.join(SPEC, 'vinculo-edital-v*', 'vinculo-questao-edital.csv')) if (m := re.search(r'vinculo-edital-v(\d+)', p))]
-    return max(c)[1] if c else os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv')  # v8 do Sênior assume sozinha quando existir
+    return max(c, key=lambda t: (t[0], os.path.basename(os.path.dirname(t[1]))))[1] if c else os.path.join(SPEC, 'vinculo-edital-v5', 'vinculo-questao-edital.csv')  # v8 do Sênior assume sozinha quando existir
 VINCULO_CSV = os.environ.get('MILITAR_VINCULO_CSV') or _latest_vinculo()
 
 def load_vinculo(path=None):
