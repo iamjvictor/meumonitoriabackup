@@ -650,3 +650,16 @@ test('E1: matéria proposta, tópico por QC confirmado ou híbrido e asserts da 
   assert.throws(() => consolidate({ vinculo: [...vinculo, v('qc')], items, proposta, qcConfirmed, editions: [cn], files }), /id duplicado/);
   assert.throws(() => consolidate({ vinculo: [v('x')], items, proposta, qcConfirmed, editions: [cn], files }), /fora de itens/);
 });
+
+test('CFS: Inglês "nível básico (demais especialidades)" entra para prova comum; "intermediário (somente BCT)" só para BCT', async () => {
+  const { specialtyMatches } = await import('./counts.js');
+  const basic = 'Sargento (CFS): Língua Inglesa, nível básico (candidatos às demais especialidades)';
+  const bctOnly = 'Sargento (CFS): Língua Inglesa, nível intermediário (somente candidatos à especialidade Controle de Tráfego Aéreo – BCT)';
+  const comum = { specialty: null } as never;
+  const bct = { specialty: 'Controle de Tráfego Aéreo – BCT' } as never;
+  assert.equal(specialtyMatches(basic, comum), true);
+  assert.equal(specialtyMatches(bctOnly, comum), false);
+  assert.equal(specialtyMatches(bctOnly, bct), true);
+  assert.equal(specialtyMatches(basic, bct), false);
+  assert.equal(specialtyMatches('Sargento (CFS): comum a todas as especialidades', comum), true);
+});

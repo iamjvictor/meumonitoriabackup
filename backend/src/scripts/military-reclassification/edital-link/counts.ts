@@ -20,6 +20,12 @@ const common = (value: string) => /^(COMUM|GERAL)|TODAS|^$|^SARGENTO CFS( B)?$|^
 
 export function specialtyMatches(edital: string, prova: Prova) {
   if (common(edital)) return true;
+  // CFS 2018+ (EEAR): Inglês "nível básico (candidatos às demais especialidades)" vale para toda prova que não é de BCT;
+  // o "nível intermediário (somente … BCT)" só para BCT. Antes, as duas linhas caíam e o Inglês da EEAR ficava sem programa.
+  const foldedSpec = fold(prova.specialty ?? '');
+  const bct = /\bBCT\b|CONTROLE DE TRAFEGO AEREO/.test(foldedSpec);
+  if (/DEMAIS ESPECIALIDADES/.test(fold(edital))) return !bct;
+  if (/SOMENTE CANDIDATOS A ESPECIALIDADE/.test(fold(edital)) && /\bBCT\b/.test(fold(edital))) return bct;
   if (!prova.specialty) return false;
   const a = specialtyKey(edital);
   const b = specialtyKey(prova.specialty);
