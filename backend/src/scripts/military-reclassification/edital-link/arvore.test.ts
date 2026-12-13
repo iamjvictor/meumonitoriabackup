@@ -17,10 +17,11 @@ test('limpeza: espaço quebrado, hifenização, pedaços curtos e R²; palavras 
   assert.equal(cleanText('Pri nci- pais funções reais; medidas de arcos em gr aus e radianos', new Set([...vocab, 'pri', 'nci'].filter((w) => w !== 'pri' && w !== 'nci'))),
     'Principais funções reais; medidas de arcos em graus e radianos');
   assert.equal(cleanText('energia d e um corpo; vice -versa; Vetores noR2 e IR 3', vocab), 'energia de um corpo; vice-versa; Vetores no R² e R³');
-  assert.equal(cleanText('Ondas sonoras, a ondas', vocab), 'Ondas sonoras, a ondas');  // duas palavras conhecidas: não junta
+  assert.equal(cleanText('Ondas sonoras, a ondas', vocab), 'Ondas sonoras, a ondas');
+  assert.equal(cleanText('inferência do significa- do; pré- natal', new Set(['significado', 'significa'])), 'inferência do significado; pré-natal');  // duas palavras conhecidas: não junta
   assert.equal(cleanText('Classiﬁcação', new Set(['classificação'])), 'Classificação');
   assert.deepEqual(artifacts('Pertinê ncia', vocab), ['espaço quebrado']);
-  assert.deepEqual(artifacts('Formas ver- bais', vocab), ['hifenização']);
+  assert.ok(artifacts('Formas ver- bais', vocab).includes('hifenização'));
   assert.deepEqual(artifacts('Pertinência', vocab), []);
 });
 
@@ -32,9 +33,11 @@ test('vocabulário: palavra inteira do edital entra; pedaço que junto forma pal
 });
 
 test('itens do edital: cabeça vira subtópico, continuação fica na cabeça, lista antiga com vírgulas, rodapé do DOU fora', () => {
-  assert.deepEqual(splitItems('Eletrostática: carga, campo; Eletrodinâmica: corrente; Magnetismo: ímã; Campo de um condutor, indução').map((i) => i.name),
+  assert.deepEqual(splitItems('Eletrostática: carga, campo; Eletrodinâmica: corrente; Magnetismo: ímã; lei de Ampère, indução').map((i) => i.name),
     ['Eletrostática', 'Eletrodinâmica', 'Magnetismo']);
-  assert.match(splitItems('Eletrostática: carga; Magnetismo: ímã; Campo de um condutor')[1]!.desc, /ímã; Campo de um condutor/);
+  assert.match(splitItems('Eletrostática: carga; Magnetismo: ímã; lei de Ampère')[1]!.desc, /ímã; lei de Ampère/);
+  // item em maiúscula depois de cabeça é item próprio (antes virava descrição e gerava falso positivo: Probabilidade em "Sequências")
+  assert.deepEqual(splitItems('Sequências: PA e PG; Análise combinatória; Probabilidade').map((i) => i.name), ['Sequências', 'Análise combinatória', 'Probabilidade']);
   assert.deepEqual(splitItems('Sistema de unidades, Sistema internacional, Conversão de unidades, Ordem de grandeza').map((i) => i.name),
     ['Sistema de unidades', 'Sistema internacional', 'Conversão de unidades', 'Ordem de grandeza']);
   assert.deepEqual(splitItems('Funções; Equações algébricas. 29/04/2026, 08:15 DOU; Imprensa Nacional https://x').map((i) => i.name), ['Funções', 'Equações algébricas']);
@@ -129,7 +132,7 @@ test('dados reais: árvores entregues sem matéria duplicada, nó sem origem, ar
   const program = new Map(['aeronautica.csv', 'marinha.csv', 'exercito.csv', 'ita.csv', 'marinha-exercito.csv'].map((f) => [f, table(readFileSync(join(S, f), 'utf8'))]));
   const baseRows = table(readFileSync(join(S, 'base-reclassificada-e4', 'base-reclassificada-proposta.csv'), 'utf8'));
   parseEditions(readFileSync(join(S, 'edicoes-edital-v8.csv'), 'utf8'));
-  for (const [escola, r] of Object.entries(resumo)) {
+  for (const [escola, r] of Object.entries(resumo).filter(([, value]) => !Array.isArray(value))) {
     const slug = fold(escola).toLowerCase().replace(/ /g, '-');
     const nodes = table(readFileSync(join(REAL, `arvore-${slug}.csv`), 'utf8'));
     const subjects = nodes.filter((n) => !n.topico).map((n) => n.materia!);

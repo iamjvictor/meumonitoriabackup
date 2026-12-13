@@ -42,12 +42,20 @@ const editalAliases: Array<[RegExp, string[], string]> = [
   [/^CIENCIAS FISICA E QUIMICA$/, ['FISICA', 'QUIMICA'], 'Ciências (Física e Química)'],
   [/^CIENCIAS$/, ['FISICA', 'QUIMICA', 'BIOLOGIA'], 'Ciências'],
   [/^ESTUDOS SOCIAIS$/, ['HISTORIA', 'GEOGRAFIA'], 'Estudos Sociais'],
+  [/^HISTORIA E GEOGRAFIA( DO BRASIL)?$/, ['HISTORIA', 'GEOGRAFIA'], 'História e Geografia do Brasil'],
   [/^HISTORIA( DO BRASIL)?$/, ['HISTORIA'], 'História'],
   [/^GEOGRAFIA( DO BRASIL)?$/, ['GEOGRAFIA'], 'Geografia'],
   [/^TEORIA MUSICAL$|^PROGRAMA DO EXAME DE HABILITACAO MUSICAL$/, ['MUSICA'], 'Teoria Musical'],
   [/^(CONHECIMENTOS ESPECIFICOS DE )?ENFERMAGEM$|^TECNICO EM ENFERMAGEM$/, ['ENFERMAGEM'], 'Enfermagem'],
   [/^REDACAO$/, ['REDACAO'], 'Redação'],
 ];
+
+/** Nome de exibição do sinônimo do edital (ex.: "Programa do Exame de Habilitação Musical" → "Teoria Musical"); null sem sinônimo. */
+export function editalDisplay(subject: string): string | null {
+  const folded = fold(subject);
+  for (const [pattern, , display] of editalAliases) if (pattern.test(folded)) return display;
+  return null;
+}
 
 /** Chaves canônicas cobertas por uma matéria do edital. '*' = qualquer matéria não comum (parte específica). */
 export function editalSubjectKeys(subject: string): string[] {

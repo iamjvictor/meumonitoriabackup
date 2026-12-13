@@ -23,13 +23,16 @@ async function main() {
   const { values } = parseArgs({ options: {
     base: { type: 'string' }, edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, itens: { type: 'string' },
     'qc-confirmadas': { type: 'string' }, staging: { type: 'string' }, 'qc-dir': { type: 'string' }, correcoes: { type: 'string' },
-    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
+    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
   } });
   for (const name of ['base', 'edicoes', 'itens', 'qc-confirmadas', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   const editions = parseEditions(await readFile(values.edicoes!, 'utf8'));
   const files = new Map(await Promise.all((values.programa ?? []).map(async (path) => [basename(path), table(await readFile(path, 'utf8'))] as const)));
   const base = table(await readFile(values.base!, 'utf8')) as unknown as BaseInput[];
-  const corrections: Correction[] = values.correcoes ? table(await readFile(values.correcoes, 'utf8')).map((row) => ({ de: row.de!, para: row.para! })) : [];
+  // correções da conferência; as marcadas "confirmar" esperam decisão e não entram
+  const correctionRows = values.correcoes ? table(await readFile(values.correcoes, 'utf8')) : [];
+  const corrections: Correction[] = correctionRows.filter((row) => !/confirmar/i.test(row.motivo ?? '')).map((row) => ({ de: row.de!, para: row.para! }));
+  const awaiting = correctionRows.filter((row) => /confirmar/i.test(row.motivo ?? '')).map((row) => `${row.de} → ${row.para}`);
 
   // vocabulário: palavras (≥ 2 ocorrências) de enunciados/alternativas em português; só em memória
   const freq = new Map<string, number>();
@@ -69,6 +72,8 @@ async function main() {
   for (const path of values.proposta ?? []) for (const row of table(await readFile(path, 'utf8'))) {
     lineVotes.set(row.id!, { modelo: row.linha_candidata || undefined, banco: row.fonte_banco_linha || undefined, qc: row.fonte_qc_linha || undefined });
   }
+  // provas catalogadas na escola errada (conferência): saem da árvore da escola, com a escola provável e a evidência
+  const origemProvas = new Map(values['origem-provas'] ? table(await readFile(values['origem-provas'], 'utf8')).map((row) => [row.prova!, row]) : []);
   await mkdir(values.saida!, { recursive: true, mode: 0o700 });
   const write = (name: string, text: string) => writeFile(join(values.saida!, name), text, { mode: 0o600 });
   const schools = values.escola?.length ? values.escola : [...new Set(base.map((row) => row.escola))].sort();
@@ -78,12 +83,20 @@ async function main() {
     const rows = base.filter((row) => row.escola === escola);
     const mapped: Mapped[] = rows.map((row) => {
       const sources: Sources = { qc: qc.get(row.id) || undefined, banco: bankTopic.get(row.id), modelo: model.get(row.id) || undefined };
-      return mapRow(row, tree, sources, lineVotes.get(row.id));
+      const mappedRow = mapRow(row, tree, sources, lineVotes.get(row.id));
+      const wrong = origemProvas.get(row.prova);
+      if (wrong && wrong.escola_catalogada === escola) {
+        return { ...mappedRow, materia: '', topico: '', subtopico: '', estado_materia: 'fora_do_edital' as const, estado_topico: 'pendente' as const,
+          estado_subtopico: 'pendente' as const, fontes: '', motivo: `prova de outra escola: ${wrong.escola_provavel} — ${wrong.evidencia}` };
+      }
+      return mappedRow;
     });
     // matérias fora do edital: agrupadas pela matéria do banco, com a prova e o órgão para explicar
     const outside = new Map<string, { n: number; provas: Map<string, number> }>();
+    // questões de prova sem edital do ano: não são "fora do edital"; uma linha só, com os anos
+    const noEdition = mapped.map((row, index) => [row, rows[index]!] as const).filter(([row, source]) => row.estado_materia !== 'canonica' && !source.edicao_edital);
     for (const [index, row] of mapped.entries()) {
-      if (row.estado_materia === 'canonica') continue;
+      if (row.estado_materia === 'canonica' || !rows[index]!.edicao_edital) continue;
       const source = rows[index]!;
       const key = source.materia_atual || '(sem matéria)';
       const entry = outside.get(key) ?? { n: 0, provas: new Map() };
@@ -95,21 +108,25 @@ async function main() {
     mapped.forEach((row, index) => {
       const source = rows[index]!;
       if (row.estado_materia === 'canonica') inEditalByProva.set(source.prova, (inEditalByProva.get(source.prova) ?? 0) + 1);
-      else outsideByProva.set(source.prova, (outsideByProva.get(source.prova) ?? new Set()).add(source.materia_atual || '(sem matéria)'));
+      else if (source.edicao_edital) outsideByProva.set(source.prova, (outsideByProva.get(source.prova) ?? new Set()).add(source.materia_atual || '(sem matéria)'));
     });
     const orgOf = (prova: string) => prova.split(' - ')[0]!.trim();
     const orgCount = new Map<string, number>();
     for (const row of rows) orgCount.set(orgOf(row.prova), (orgCount.get(orgOf(row.prova)) ?? 0) + 1);
     // prova que concentra 3+ matérias fora do edital: caderno de outro concurso catalogado com o nome da escola.
     // Uma entrada por prova; as questões dessa prova em matéria do edital deixam de ser "aceitas" e pedem conferência.
-    const mixed = new Set([...outsideByProva].filter(([, set]) => set.size >= 3).map(([prova]) => prova));
     const fora: Array<{ materia: string; n: number; motivo: string }> = [];
+    for (const [prova, info] of origemProvas) {
+      const n = rows.filter((row) => row.prova === prova).length;
+      if (info.escola_catalogada === escola && n) fora.push({ materia: `Prova "${prova}"`, n, motivo: `todas as ${n} questões saem da árvore: ${info.escola_provavel} — ${info.evidencia}` });
+    }
+    const mixed = new Set([...outsideByProva].filter(([prova, set]) => set.size >= 3 && !origemProvas.has(prova)).map(([prova]) => prova));
     for (const prova of mixed) {
       const bySubject = new Map<string, number>();
       mapped.forEach((row, index) => {
         const source = rows[index]!;
         if (source.prova !== prova) return;
-        if (row.estado_materia !== 'canonica') { bySubject.set(source.materia_atual || '(sem matéria)', (bySubject.get(source.materia_atual || '(sem matéria)') ?? 0) + 1); return; }
+        if (row.estado_materia !== 'canonica') { if (!source.edicao_edital) return; bySubject.set(source.materia_atual || '(sem matéria)', (bySubject.get(source.materia_atual || '(sem matéria)') ?? 0) + 1); return; }
         const alert = 'conferir a origem da prova (provável caderno de outro concurso)';
         if (row.estado_topico === 'aceito') row.estado_topico = 'sugerido';
         if (row.estado_subtopico === 'aceito') row.estado_subtopico = 'sugerido';
@@ -120,7 +137,7 @@ async function main() {
         + `mais ${inEditalByProva.get(prova) ?? 0} questões de matérias do edital (marcadas para conferir a origem, nenhuma fica aceita): provável caderno de outro concurso catalogado como ${escola}` });
     }
     for (const [materia, entry] of [...outside].sort((a, b) => b[1].n - a[1].n)) {
-      const provas = [...entry.provas].filter(([prova]) => !mixed.has(prova)).sort((a, b) => b[1] - a[1]);
+      const provas = [...entry.provas].filter(([prova]) => !mixed.has(prova) && !origemProvas.has(prova)).sort((a, b) => b[1] - a[1]);
       if (!provas.length) continue;
       const n = provas.reduce((a, [, k]) => a + k, 0);
       const orgs = [...new Set(provas.map(([prova]) => orgOf(prova)))];
@@ -128,6 +145,10 @@ async function main() {
       const reason = rare.length ? `órgão ${rare.join('/')} é minoritário nas provas da escola: provável outro concurso catalogado como ${escola} (conferir origem)`
         : materia === '(sem matéria)' ? 'questão sem matéria no banco' : 'matéria não prevista nos editais da escola';
       fora.push({ materia, n, motivo: `${reason} — provas: ${provas.slice(0, 3).map(([prova, k]) => `${prova} (${k})`).join('; ')}${provas.length > 3 ? ` e +${provas.length - 3}` : ''}` });
+    }
+    if (noEdition.length) {
+      const years = [...new Set(noEdition.map(([, source]) => source.prova.match(/(19|20)\d{2}/g)?.at(-1) ?? 's/ano'))].sort();
+      fora.push({ materia: 'Provas sem edital vinculado', n: noEdition.length, motivo: `sem edital do ano no catálogo (anos: ${years.join(', ')}): ficam fora da árvore até haver edital; não é erro de matéria` });
     }
     const name = slug(escola);
     await write(`${name}.md`, report(tree, mapped, fora));
@@ -138,7 +159,8 @@ async function main() {
       mapped.map((row) => [row.id, row.escola, row.origem, row.edicao, row.materia, row.topico, row.subtopico, row.estado_materia, row.estado_topico, row.estado_subtopico, row.fontes, row.motivo])));
     // entrada do modelo local (Pleno): questões com tópico canônico e subtópico pendente + candidatos do tópico (sem enunciado)
     const entrada = mapped.filter((row) => row.topico && row.estado_subtopico === 'pendente').map((row) => {
-      const topic = tree.nodes.find((node) => node.materia === row.materia && node.topico === row.topico && !node.subtopico)!;
+      const topic = tree.nodes.find((node) => node.materia === row.materia && node.topico === row.topico && !node.subtopico);
+      if (!topic) throw new Error(`tópico sem nó: ${row.materia} > ${row.topico} (${row.id})`);
       const items = tree.nodes.filter((node) => node.subtopico && node.chave.startsWith(`${topic.chave} > `) && (!row.edicao || node.edicoes.includes(row.edicao)));
       return [row.id, row.edicao, row.materia, row.topico, items.map((node) => `${node.chave} :: ${node.subtopico}`).join(' || ')];
     }).filter((line) => line[4]);
@@ -158,7 +180,7 @@ async function main() {
       fora,
     };
   }
-  await write('resumo.json', JSON.stringify(summary, null, 2) + '\n');
+  await write('resumo.json', JSON.stringify({ ...summary, ...(awaiting.length ? { correcoesAguardandoDecisao: awaiting } : {}) }, null, 2) + '\n');
   console.log(JSON.stringify(Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, { ...(v as Record<string, unknown>), fora: undefined }]))));
 }
 
