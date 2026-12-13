@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { grantCourseEnrollment, revokeCourseEnrollment, type EnrollmentDb } from '../enrollments/course-enrollment.service.js';
 import type { PurchaseInterval, PurchaseKind, PurchaseQuote } from './course-purchase.pricing.js';
 
-export type PurchaseEventType = 'PAID' | 'CANCELLED' | 'REFUNDED' | 'SUBSCRIPTION_ENDED';
+export type PurchaseEventType = 'PAID' | 'CANCELLED' | 'REFUNDED' | 'CHARGEBACK_REVERSAL_PENDING' | 'SUBSCRIPTION_ENDED';
 export type PurchaseStatus = 'PENDING' | 'PAID' | 'CANCELLED' | 'REFUNDED' | 'CHECKOUT_CREATION_FAILED';
 
 export interface PurchaseRow {
@@ -108,7 +108,18 @@ export async function applyPurchaseEvent(db: PurchaseDb, input: {
   }
 
   if (input.type === 'PAID') {
-    if (purchase.status === 'REFUNDED') return ignored('IGNORED_TRANSITION');
+    if (purchase.status === 'REFUNDED') {
+      // Chargeback em disputa (AWAITING_CHARGEBACK_REVERSAL) revogou o acesso; se o pagamento chega depois (disputa revertida a favor da loja), restaura — igual ao monitor.
+      const pending = pid ? await db.videoCoursePurchasePayment.findUnique({ where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: pid } } }) : null;
+      if (!pending || pending.status !== 'CHARGEBACK_REVERSAL_PENDING') return ignored('IGNORED_TRANSITION');
+      await db.videoCoursePurchasePayment.update({ where: { id: pending.id }, data: { status: 'CONFIRMED' } });
+      if (pending.periodEnd.getTime() > now.getTime()) {
+        await grantCourseEnrollment(db, { studentId: purchase.studentId, courseId: purchase.courseId, endsAt: pending.periodEnd, now, source: 'PURCHASE', purchaseId: purchase.id });
+        if (purchase.kind === 'COMBO' && purchase.monitorId && input.monitorAccess) await input.monitorAccess.grant(db, { studentId: purchase.studentId, monitorId: purchase.monitorId, purchaseId: purchase.id, endsAt: pending.periodEnd });
+      }
+      await db.videoCoursePurchase.update({ where: { id: purchase.id }, data: { status: 'PAID', refundedAt: null, lastEventAt: input.occurredAt, ...link } });
+      return { ...base, state: 'APPLIED', status: 'PAID' };
+    }
     if (monthly && !pid) return ignored('IGNORED_TRANSITION'); // mensal: só o pagamento libera
     const ledger = pid ? await db.videoCoursePurchasePayment.findUnique({ where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: pid } } }) : null;
     if (ledger) return ignored('DUPLICATE');
@@ -128,15 +139,24 @@ export async function applyPurchaseEvent(db: PurchaseDb, input: {
     return { ...base, state: 'APPLIED', status: 'PAID' };
   }
 
-  // REFUNDED
+  // REFUNDED | CHARGEBACK_REVERSAL_PENDING (chargeback aguardando reversão: revoga agora, mas pode ser restaurado se o pagamento voltar)
+  const pendingReversal = input.type === 'CHARGEBACK_REVERSAL_PENDING';
+  if (purchase.status === 'REFUNDED' && !pendingReversal && pid) { // chargeback/estorno definitivo depois do "aguardando reversão": fecha o lançamento (não restaura mais)
+    const open = await db.videoCoursePurchasePayment.findUnique({ where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: pid } } });
+    if (open?.status === 'CHARGEBACK_REVERSAL_PENDING') { await db.videoCoursePurchasePayment.update({ where: { id: open.id }, data: { status: 'REFUNDED' } }); return { ...base, state: 'APPLIED', status: 'REFUNDED' }; }
+  }
   if (purchase.status === 'REFUNDED') return ignored('DUPLICATE');
   if (purchase.status !== 'PAID') return ignored('IGNORED_TRANSITION');
-  const ledger = pid ? await db.videoCoursePurchasePayment.findUnique({ where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: pid } } }) : null;
+  let ledger = pid ? await db.videoCoursePurchasePayment.findUnique({ where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: pid } } }) : null;
+  if (pendingReversal && pid && !ledger) { // anual sem lançamento do pagamento: registra com o fim atual do acesso, para poder restaurar
+    const current = await db.videoCourseEnrollment.findUnique({ where: { studentId_courseId: { studentId: purchase.studentId, courseId: purchase.courseId } } });
+    ledger = await db.videoCoursePurchasePayment.create({ data: { purchaseId: purchase.id, environment: input.environment, providerPaymentId: pid, periodStart: now, periodEnd: current?.endsAt ?? addMonths(now, purchase.serviceMonths), grantedAccess: false, occurredAt: input.occurredAt } });
+  }
   if (ledger) {
-    if (ledger.status === 'REFUNDED') return ignored('DUPLICATE');
-    await db.videoCoursePurchasePayment.update({ where: { id: ledger.id }, data: { status: 'REFUNDED' } });
+    if (ledger.status === 'REFUNDED' || (ledger.status === 'CHARGEBACK_REVERSAL_PENDING' && pendingReversal)) return ignored('DUPLICATE');
+    await db.videoCoursePurchasePayment.update({ where: { id: ledger.id }, data: { status: pendingReversal ? 'CHARGEBACK_REVERSAL_PENDING' : 'REFUNDED' } });
     const enrollment = await db.videoCourseEnrollment.findUnique({ where: { studentId_courseId: { studentId: purchase.studentId, courseId: purchase.courseId } } });
-    if (ledger.grantedAccess && enrollment?.endsAt && ledger.periodEnd.getTime() < enrollment.endsAt.getTime()) return { ...base, state: 'APPLIED', status: 'PAID' }; // pagamento antigo: o mais recente ainda sustenta o acesso
+    if (!pendingReversal && ledger.grantedAccess && enrollment?.endsAt && ledger.periodEnd.getTime() < enrollment.endsAt.getTime()) return { ...base, state: 'APPLIED', status: 'PAID' }; // pagamento antigo: o mais recente ainda sustenta o acesso
   }
   await revokeCourseEnrollment(db, { studentId: purchase.studentId, courseId: purchase.courseId, now, onlyPurchaseId: purchase.id });
   if (purchase.kind === 'COMBO' && purchase.monitorId && input.monitorAccess) await input.monitorAccess.revoke(db, { studentId: purchase.studentId, monitorId: purchase.monitorId, purchaseId: purchase.id });

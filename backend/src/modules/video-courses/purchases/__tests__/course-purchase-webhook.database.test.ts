@@ -155,3 +155,34 @@ test('B3: mesma chave em chamadas simultâneas cria UM checkout no provedor e to
     } finally { await c.cleanup(); }
   }
 });
+
+test('B6: chargeback aguardando reversão revoga e RESTAURA quando o pagamento volta (curso e combo, como o monitor); chargeback definitivo não restaura', { skip }, async () => {
+  for (const kind of ['COURSE', 'COMBO'] as const) {
+    const c = await setup();
+    try {
+      const intent = await c.buy(kind); const checkoutId = await c.checkoutIdOf(intent.purchaseId);
+      await c.send('CHECKOUT_PAID', { checkout: { id: checkoutId } });
+      const end = (await c.enrollment())!.endsAt!;
+      const pay = paid({ purchaseId: intent.purchaseId, paymentId: `pay_b6_${kind}`, checkoutId, value: intent.amountCents });
+      await c.send('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', pay);
+      assert.equal((await c.enrollment())!.status, 'REVOKED', `${kind}: disputa aberta revoga`);
+      if (kind === 'COMBO') assert.equal((await c.monitorAccess())!.status, 'cancelled');
+      await c.send('PAYMENT_RECEIVED', pay); // disputa revertida a favor da loja: o pagamento volta
+      const back = (await c.enrollment())!;
+      assert.equal(back.status, 'ACTIVE', `${kind}: restaurado`); assert.equal(back.revokedAt, null); assert.ok(Math.abs(back.endsAt!.getTime() - end.getTime()) < 5000, 'mesmo fim de antes');
+      assert.equal(await c.prisma.videoCourseEnrollment.count({ where: { studentId: c.ids.student } }), 1);
+      if (kind === 'COMBO') { const m = (await c.monitorAccess())!; assert.equal(m.status, 'active'); assert.ok(m.expiresAt!.getTime() > Date.now() + 300 * 86400_000, 'monitor também volta (fluxo do monitor)'); }
+      // repetido não muda nada
+      await c.send('PAYMENT_RECEIVED', pay); assert.equal((await c.enrollment())!.status, 'ACTIVE');
+    } finally { await c.cleanup(); }
+  }
+  // chargeback definitivo depois de "aguardando": fica revogado e um pagamento tardio não restaura
+  const c = await setup();
+  try {
+    const intent = await c.buy('COURSE'); const checkoutId = await c.checkoutIdOf(intent.purchaseId);
+    await c.send('CHECKOUT_PAID', { checkout: { id: checkoutId } });
+    const pay = paid({ purchaseId: intent.purchaseId, paymentId: 'pay_b6_final', checkoutId, value: intent.amountCents });
+    await c.send('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', pay); await c.send('PAYMENT_CHARGEBACK_REQUESTED', pay); await c.send('PAYMENT_RECEIVED', pay);
+    assert.equal((await c.enrollment())!.status, 'REVOKED');
+  } finally { await c.cleanup(); }
+});
