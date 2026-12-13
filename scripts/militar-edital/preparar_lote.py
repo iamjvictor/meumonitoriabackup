@@ -11,7 +11,7 @@ def w(name, text):
 import glob, re
 ORDEM = ['EEAR', 'CN', 'Escola Naval', 'ITA', 'EPCAR', 'EsPCEx', 'ESA', 'EAM']
 CAT_PATH = os.path.join(OUT, 'catalogo-escala.json')
-catalog = json.load(open(CAT_PATH)) if os.path.exists(CAT_PATH) else {}
+catalog = {k: v for k, v in (json.load(open(CAT_PATH)).items() if os.path.exists(CAT_PATH) else []) if not k.startswith('aeronautica.csv')}  # mantém programas de lotes anteriores (CSVs conferidos); aeronautica sempre reconstruída dos CSVs ATUAIS (o aeronautica.csv foi alterado por outro agente depois do 1º catálogo; verificar_catalogo confere os demais)
 feitos = {json.loads(l)['id'] for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl')) for l in open(f)}
 inicio = max([int(re.search(r'lote-(\d+)-', f).group(1)) for f in glob.glob(os.path.join(OUT, 'lote-*-entrada.jsonl'))] or [0]) + 1
 csvs = {}; sel = []; vinc = load_vinculo()

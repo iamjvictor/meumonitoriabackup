@@ -2,10 +2,10 @@
 reclassificacao-fila-revisao.csv e metricas-hibrido.json. Tudo 0600, nada de enunciado. Uso: montar_hibrido.py"""
 import collections, csv, glob, json, os, re, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from escala_lib import SPEC
+from escala_lib import SPEC, verificar_catalogo, linha_chave, read_csv
 from hibrido_lib import map_banco, map_qc, concordancia, decidir
 from montar_proposta import read_csv_at, COLS as COLS_V4
-COLS = COLS_V4 + ['fonte_banco_linha', 'fonte_qc_linha', 'concordancia', 'decisao', 'status_qa']
+COLS = COLS_V4 + ['fonte_banco_linha', 'fonte_qc_linha', 'concordancia', 'decisao', 'status_qa', 'linha_chave', 'via_par']
 FILA = ['id', 'lote', 'escola', 'classificacao_atual', 'decisao', 'motivo', 'candidatas_ordenadas', 'fontes_que_concordam', 'assuntos_qc']
 QC_CSV = os.path.join(SPEC, 'qconcursos', 'qc_evidencia_todas.csv')
 
@@ -17,7 +17,7 @@ def write_private(path, rows, cols):
 
 def ref(fname, regs): return ' ; '.join(f'{fname}:{r}' for r in regs)
 
-def build(lote, spec=SPEC, qc=None):
+def build(lote, spec=SPEC, qc=None, par_map=None):
     d = os.path.join(spec, 'escala')
     ent = {json.loads(l)['id']: json.loads(l) for l in open(os.path.join(d, f'lote-{lote}-entrada.jsonl'))}
     raws = [json.loads(l) for l in open(os.path.join(d, f'lote-{lote}-bruto.jsonl'))]
@@ -32,17 +32,18 @@ def build(lote, spec=SPEC, qc=None):
         a = reg if reg and reg == regb and reg in valid else 0
         b_set = map_banco(e['classificacao_atual'], plines)
         q = (qc or {}).get(raw['id'])
+        if par_map and raw['id'] in par_map and par_map[raw['id']][1] in valid: b_set = sorted(set(b_set) | {par_map[raw['id']][1]})  # b' = linha do par aprovado
         c_set = map_qc(q['materia_qc'], q['assuntos_qc'], plines) if q else []
         decisao, motivo = decidir(raw, a, b_set, c_set)
         conc = concordancia(a, b_set, c_set)
         row = dict.fromkeys(COLS, ''); row.update(id=e['id'], classificacao_atual=e['classificacao_atual'], disciplina_modelo=raw.get('disciplina') or '',
               linha_candidata=(f'{fname}:{reg}' if reg else ''), estado='analisado' if decisao == 'aceito' else 'abstencao', motivo=motivo,
               fonte_banco_linha=ref(fname, b_set), fonte_qc_linha=ref(fname, c_set), concordancia=conc, decisao=decisao,
-              status_qa=('' if decisao != 'aceito' else 'medido_qa2_v5' if int(lote) <= 4 else 'pendente_qa'))
+              via_par=(par_map or {}).get(raw['id'], ('',))[0], status_qa=('' if decisao != 'aceito' else 'medido_qa2_v5' if int(lote) <= 4 else 'pendente_qa'))
         if decisao == 'aceito':
             r = rows[a - 2]
             row.update(materia_edital=r['disciplina'], topico_edital=r['topico'], subtopico_edital=r['subtopico'], materia_agrupador_edital=r['materia'],
-                       linha_edital=f'{fname}:{a}', confianca=r['confianca'])
+                       linha_edital=f'{fname}:{a}', confianca=r['confianca'], linha_chave=linha_chave(r))
         out.append(row)
         if decisao == 'revisao_humana':
             cands, why = [], collections.defaultdict(list)
@@ -75,10 +76,18 @@ if __name__ == '__main__':
     cons = os.path.join(SPEC, 'reclassificacao-proposta.csv')
     v4 = os.path.join(d, 'v4-consolidado.csv')
     if os.path.exists(cons) and not os.path.exists(v4): shutil.copy2(cons, v4); os.chmod(v4, 0o600)
+    catalog = json.load(open(os.path.join(d, 'catalogo-escala.json')))
+    bad = verificar_catalogo(catalog, {f: read_csv(f) for f in {k.split('|')[0] for k in catalog}})
+    if bad: sys.exit(f'ABORTA: catálogo defasado em relação aos CSVs do edital ({len(bad)} linhas, ex. {bad[:2]}); rode preparar_lote.py e reclassifique')
+    par_map = None; pa = os.path.join(d, 'pares-aprovados.csv')
+    if os.path.exists(pa):  # pares aprovados pelo QA 2 (coluna par_id): b' entra como fonte (b); aceitos seguem pendente_qa
+        from pares_topico import carregar, pares, tabela, mapa_aprovado
+        aprov = {r['par_id'] for r in csv.DictReader(open(pa, encoding='utf-8-sig'), delimiter=';')}
+        qs_, cat_ = carregar(); g_ = pares(qs_); par_map = mapa_aprovado(tabela(g_), g_, cat_, aprov)
     allrows, allfila, res = [], [], {}
     for p in sorted(glob.glob(os.path.join(d, 'lote-*-bruto.jsonl'))):
         n = re.search(r'lote-(\d+)-', p).group(1)
-        out, fila, ent = build(n, qc=qc); write_private(os.path.join(d, f'lote-{n}-hibrido.csv'), out, COLS)
+        out, fila, ent = build(n, qc=qc, par_map=par_map); write_private(os.path.join(d, f'lote-{n}-hibrido.csv'), out, COLS)
         res[f'lote-{n}'] = metrics(out, ent); allrows += out; allfila += fila
     write_private(cons, allrows, COLS); write_private(os.path.join(SPEC, 'reclassificacao-fila-revisao.csv'), allfila, FILA)
     ent_all = {}

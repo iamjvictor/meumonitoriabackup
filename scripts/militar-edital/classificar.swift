@@ -8,6 +8,8 @@ struct Linha:Decodable {let registro:Int;let texto:String}
 let dir=CommandLine.arguments[1]; let lote=CommandLine.arguments[2]
 let forceEn=Double(CommandLine.arguments[3])!; let mixedLow=Double(CommandLine.arguments[4])! // limiares vêm de escala_lib.py
 let items=try String(contentsOfFile:dir+"/escala/lote-\(lote)-entrada.jsonl",encoding:.utf8).split(separator:"\n").map{try JSONDecoder().decode(Item.self,from:Data($0.utf8))}
+// linhas enormes (ex.: programa inteiro de Português em 1 registro, ~52 mil caracteres) estouravam o contexto de 8192 tokens
+func cut(_ s:String)->String{s.count>400 ? String(s.prefix(400))+"…" : s}
 let catalog=try JSONDecoder().decode([String:[String:[Linha]]].self,from:Data(contentsOf:URL(fileURLWithPath:dir+"/escala/catalogo-escala.json")))
 let out=dir+"/escala/lote-\(lote)-bruto.jsonl";FileManager.default.createFile(atPath:out,contents:nil,attributes:[.posixPermissions:0o600]);let file=try FileHandle(forWritingTo:URL(fileURLWithPath:out))
 let str=DynamicGenerationSchema(type:String.self)
@@ -39,7 +41,7 @@ for it in items {
   let discs=prog.keys.sorted();let dids=discs.indices.map{"D\($0)"}
   let s2=try schema("Etapa2",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"Disc",anyOf:dids+["ABSTER"]))])
   let en=(row["idioma"] as! [String:Double])["en"] ?? 0.0
-  let overview=discs.enumerated().map{(i,d)->[String:Any] in ["id":"D\(i)","disciplina":d,"temas_do_programa":Array(Set(prog[d]!.map{$0.texto.components(separatedBy:" | ").dropFirst().prefix(2).joined(separator:" > ")})).sorted()]}
+  let overview=discs.enumerated().map{(i,d)->[String:Any] in ["id":"D\(i)","disciplina":d,"temas_do_programa":Array(Set(prog[d]!.map{$0.texto.components(separatedBy:" | ").dropFirst().prefix(2).joined(separator:" > ").prefix(160).description})).sorted()]}
   let p2=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"idioma_detectado_en":(en*100).rounded()/100,"disciplinas_do_edital":overview])
   // 2a) REGRA determinística de idioma (sinalizada): texto quase todo em inglês e o edital tem Inglês => disciplina Inglês
   var forcedEnglish:String?=nil
@@ -54,21 +56,21 @@ for it in items {
    let ids=lines.indices.map{"L\($0)"}
    // 3) linha do programa da disciplina
    let s3=try schema("Etapa3",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"Linha",anyOf:ids+["ABSTER"]))])
-   let p3=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":lines.enumerated().map{["id":"L\($0.offset)","item_do_edital":$0.element.texto]}])
+   let p3=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":lines.enumerated().map{["id":"L\($0.offset)","item_do_edital":cut($0.element.texto)]}])
    let c=try await ask(safety+" Escolha UM item do programa somente se o conteúdo cobrado estiver claramente coberto por ele; senão ABSTER.",p3,s3,60)
    let liA=ids.firstIndex(of:c["escolha"] ?? "")
    if let li=liA {row["registro"]=lines[li].registro}
    // 3b) mesma escolha com a ordem das opções invertida, sessão nova: precisa concordar; ABSTER nas duas = fora do programa
    let rev=Array(lines.reversed());let rids=rev.indices.map{"L\($0)"}
    let s3b=try schema("Etapa3b",[.init(name:"escolha",schema:DynamicGenerationSchema(name:"LinhaB",anyOf:rids+["ABSTER"]))])
-   let p3b=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":rev.enumerated().map{["id":"L\($0.offset)","item_do_edital":$0.element.texto]}])
+   let p3b=json(["questao":q,"habilidade":skill,"conteudo_cobrado":content,"programa_da_disciplina":rev.enumerated().map{["id":"L\($0.offset)","item_do_edital":cut($0.element.texto)]}])
    let cb=try await ask(safety+" Escolha UM item do programa somente se o conteúdo cobrado estiver claramente coberto por ele; senão ABSTER.",p3b,s3b,60)
    if let bi=rids.firstIndex(of:cb["escolha"] ?? "") {row["registro_b"]=rev[bi].registro}
    if let li=liA,(row["registro_b"] as? Int) == lines[li].registro {
     let line=lines[li]
     // 4) VERIFICAÇÃO independente da linha escolhida (sessão nova)
     let s4=try schema("Etapa4",[.init(name:"cobra",description:"SIM ou NAO",schema:DynamicGenerationSchema(name:"SimNao",anyOf:["SIM","NAO"])),.init(name:"conteudo_citado",description:"trecho curto do conteúdo cobrado, usando palavras da questão",schema:str),.init(name:"justificativa",description:"por que esse conteúdo pertence a esta linha do programa",schema:str)])
-    let p4=json(["questao":q,"linha_do_programa":line.texto])
+    let p4=json(["questao":q,"linha_do_programa":cut(line.texto)])
     let d=try await ask(safety+" Verifique, de forma independente, se a questão cobra o conteúdo da linha do programa. Responda NAO se a questão for de outro assunto, mesmo que a disciplina seja a mesma. Se SIM, cite o conteúdo concreto cobrado, com palavras da questão, e justifique pela linha.",p4,s4,160)
     row["verificacao"]=d
    }

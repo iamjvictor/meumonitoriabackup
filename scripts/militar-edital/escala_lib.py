@@ -43,6 +43,7 @@ def _aeronautica(row):
     """EEAR/EPCAR/ITA (aeronautica.csv, ita.csv). EAGS: Comum + especialidade da prova ("Específica: <esp>"); CFS: comum a todas.
     Edição sem catálogo => None (fica não processada, nunca inventa programa)."""
     ed, esp = row['edicao_edital'], row.get('especialidade', '')
+    if row['escola'] == 'EPCAR' and _CFS.match(ed): return None  # EPCAR ligada a edital de CFS (EEAR): edital de outra escola; sem programa até o vínculo corrigir
     if _EAGS.match(ed): return dict(csv='aeronautica.csv', edicao=ed, especialidade='Comum (todas)', escola=row['escola'], edicao_edital=ed, esp_prova=esp)
     m = _CFS.match(ed)
     if m: return dict(csv='aeronautica.csv', edicao=f'IE/EA CFS {m.group(1)}/{m.group(2)}', especialidade='Sargento (CFS): comum a todas as especialidades', escola=row['escola'], edicao_edital=ed)
@@ -119,3 +120,19 @@ def decide(raw, entrada, catalog_lines):
     if not cites_program_content(v.get('conteudo_citado', ''), v.get('justificativa', ''), catalog_lines[reg], q):
         return 'abstencao', 'verificação: justificativa não cita o conteúdo cobrado', 0
     return 'analisado', '', reg
+
+def verificar_catalogo(catalog, csv_rows):
+    """Guarda anti-defasagem: o texto de cada linha do catálogo tem de ser igual ao da linha (registro) do CSV ATUAL do edital.
+    csv_rows: {arquivo: linhas de read_csv}. Devolve lista de divergências (vazia = catálogo coerente com os CSVs)."""
+    bad = []
+    for key, discs in catalog.items():
+        f = key.split('|')[0]
+        for disc, lines in discs.items():
+            for x in lines:
+                rows = csv_rows[f]; i = x['registro'] - 2
+                if i >= len(rows) or line_text(rows[i]) != x['texto']: bad.append((key, x['registro']))
+    return bad
+
+def linha_chave(r):
+    """Chave estável da linha do edital (independe do número do registro): edição + disciplina + matéria + tópico + hash do subtópico."""
+    return '|'.join([r['edicao'].strip(), r['disciplina'], r['materia'], r['topico'], hashlib.sha256(r['subtopico'].encode()).hexdigest()[:8]])
