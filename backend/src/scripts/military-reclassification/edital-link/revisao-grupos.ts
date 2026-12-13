@@ -8,12 +8,21 @@ import { parseArgs } from 'node:util';
 import { table } from './build.js';
 
 export type QueueRow = { id: string; origem: string; escola: string; prova: string; materia_proposta: string; materia_atual: string; topico_atual: string;
-  topico_proposto: string; decisao_topico: string; motivo: string; candidata: string };
+  topico_proposto: string; decisao_topico: string; motivo: string; candidata: string; flag_qa?: string };
 export const FILA = new Set(['revisao_humana', 'imagem', 'idioma_misto']);
+/** Padrões de erro do QA 2: aceitos que continuam aceitos, mas entram na planilha para conferir a linha. */
+export const CONFERIR: Record<string, string> = {
+  conferir_linhas_vizinhas: 'linha vizinha na disciplina certa',
+  conferir_texto_gramatica: 'Português: texto × gramática',
+};
+export const conferir = (row: Pick<QueueRow, 'decisao_topico' | 'flag_qa'>) =>
+  row.decisao_topico === 'aceito' ? (row.flag_qa ?? '').split(',').filter((flag) => flag in CONFERIR) : [];
+export const naPlanilha = (row: Pick<QueueRow, 'decisao_topico' | 'flag_qa'>) => FILA.has(row.decisao_topico) || conferir(row).length > 0;
 
 /** Tipo de pendência pelo motivo (o que o revisor precisa decidir). */
 export function pendencia(row: Pick<QueueRow, 'decisao_topico' | 'motivo'>) {
   const m = row.motivo;
+  if (row.decisao_topico === 'aceito') return 'aceito a conferir (padrão do QA)';
   if (row.decisao_topico === 'imagem') return 'figura';
   if (row.decisao_topico === 'idioma_misto') return 'idioma';
   if (/^vínculo|ambíguo|sem edital do ano/.test(m)) return 'vínculo da prova';
@@ -37,9 +46,11 @@ export type Group = { grupo: string; escola: string; materia: string; topico: st
 export function groups(rows: QueueRow[]): Group[] {
   const by = new Map<string, QueueRow[]>();
   for (const row of rows) {
-    if (!FILA.has(row.decisao_topico)) continue;
+    if (!naPlanilha(row)) continue;
     const materia = row.materia_proposta || row.materia_atual || '(sem matéria)';
-    const topico = row.origem === 'staging_e4' ? (row.topico_proposto || '(sem assunto QC)') : (row.topico_atual || '(sem tópico no banco)');
+    const padroes = conferir(row);
+    const topico = padroes.length ? `conferir aceito: ${padroes.map((flag) => CONFERIR[flag]).join(' + ')}`
+      : row.origem === 'staging_e4' ? (row.topico_proposto || '(sem assunto QC)') : (row.topico_atual || '(sem tópico no banco)');
     const key = [row.escola, materia, topico].join('\u0000');
     (by.get(key) ?? by.set(key, []).get(key)!).push(row);
   }
@@ -53,7 +64,9 @@ export function groups(rows: QueueRow[]): Group[] {
     const [candidata, candN] = cands[0] ?? ['', 0];
     const share = candN / list.length;
     let decisao: string, resolve: number;
-    if (main === 'tópico') {
+    if (main === 'aceito a conferir (padrão do QA)') {
+      decisao = 'conferir a linha aceita contra a vizinha/o outro lado (texto × gramática); manter ou trocar uma a uma'; resolve = 0;
+    } else if (main === 'tópico') {
       if (candidata && share >= MAJORITY) { decisao = `aceitar a linha ${candidata} para o grupo`; resolve = candN; }
       else { decisao = 'revisar individualmente (sem linha majoritária)'; resolve = 0; }
     } else { decisao = SUGESTAO[main]!; resolve = kinds[0]![1]; }
@@ -88,20 +101,20 @@ async function main() {
   }
   const rows: QueueRow[] = base.map((r) => ({
     id: r.id!, origem: r.origem!, escola: r.escola!, prova: r.prova!, materia_proposta: r.materia_proposta!, materia_atual: r.materia_atual!,
-    topico_atual: r.topico_atual!, topico_proposto: r.topico_proposto!, decisao_topico: r.decisao_topico!, motivo: r.motivo!,
+    topico_atual: r.topico_atual!, topico_proposto: r.topico_proposto!, decisao_topico: r.decisao_topico!, motivo: r.motivo!, flag_qa: r.flag_qa ?? '',
     // candidata: 1ª linha do híbrido (fila do Pleno) no banco; linha do assunto QC nas novas
-    candidata: r.origem === 'staging_e4' ? (r.topico_proposto ? r.topico_proposto : '') : (fila.get(r.id!)?.candidatas_ordenadas?.split(';')[0]?.trim() ?? ''),
+    candidata: r.decisao_topico === 'aceito' ? r.linha_edital_id! : r.origem === 'staging_e4' ? (r.topico_proposto ? r.topico_proposto : '') : (fila.get(r.id!)?.candidatas_ordenadas?.split(';')[0]?.trim() ?? ''),
   }));
   const list = groups(rows);
   const total = list.reduce((s, g) => s + g.n, 0);
-  const queue = rows.filter((r) => FILA.has(r.decisao_topico)).length;
+  const queue = rows.filter((r) => naPlanilha(r)).length;
   if (total !== queue) throw new Error(`grupos somam ${total}; fila tem ${queue}`);
   const ids = list.flatMap((g) => g.ids);
   if (new Set(ids).size !== ids.length) throw new Error('questão em mais de um grupo');
   const g80 = groupsToCover(list, 0.8);
   // Leitura mais grossa (escola + matéria do edital + tipo de pendência), para comparar o tamanho do trabalho em lote
   const coarse = new Map<string, number>();
-  for (const r of rows.filter((x) => FILA.has(x.decisao_topico))) {
+  for (const r of rows.filter((x) => naPlanilha(x))) {
     const k = [r.escola, r.materia_proposta || r.materia_atual || '(sem matéria)', pendencia(r)].join('|');
     coarse.set(k, (coarse.get(k) ?? 0) + 1);
   }

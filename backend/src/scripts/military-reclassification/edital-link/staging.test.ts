@@ -80,4 +80,10 @@ test('grupos de revisão: chave escola+matéria+tópico, linha majoritária reso
   assert.equal(list.find((g) => g.topico === 'Vozes')!.pendencia, 'figura');
   assert.equal(groupsToCover(list, 0.8), 2);  // 4 + 2 de 7 ≥ 80%
   assert.equal(pendencia({ decisao_topico: 'revisao_humana', motivo: 'vínculo ambíguo: x' }), 'vínculo da prova');
+  // Padrões do QA 2: aceito com flag de conferência entra num grupo próprio, sem sair de aceito; amostra_pequena_qa sozinha não entra.
+  const flagged = [...rows, { ...q('i', 'Crase', 'x:9', 'aceito'), flag_qa: 'amostra_pequena_qa,conferir_linhas_vizinhas' }, { ...q('j', 'Crase', 'x:9', 'aceito'), flag_qa: 'amostra_pequena_qa' }];
+  const withQa = groups(flagged);
+  assert.equal(withQa.reduce((s, g) => s + g.n, 0), 8);
+  const conf = withQa.find((g) => g.pendencia === 'aceito a conferir (padrão do QA)')!;
+  assert.deepEqual([conf.ids, conf.topico, conf.resolve], [['i'], 'conferir aceito: linha vizinha na disciplina certa', 0]);
 });

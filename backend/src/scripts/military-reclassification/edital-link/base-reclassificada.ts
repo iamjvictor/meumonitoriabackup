@@ -97,6 +97,31 @@ export const QA_MOTIVO = {
   ac: 'a+c sem confiança alta (regra do QA v8: a+c só é aceito com confiança alta)',
   qcVarias: 'QC com várias linhas',
 } as const;
+/** Padrões de erro do QA 2 (fp-v6-posv8): aceito fica, mas vai para a planilha de grupos como "conferir a linha aceita". */
+export const PADRAO_QA = { vizinhas: 'conferir_linhas_vizinhas', textoGramatica: 'conferir_texto_gramatica' } as const;
+const TEXTO = /TEXTO|INTERPRETA|COMPREENS|LEITURA/;
+const GRAMATICA = /GRAMATIC|MORFOLOG|SINTAX|CONCORDANCIA|REGENCIA|CRASE|PONTUACAO|ORTOGRAF|CLASSES DE PALAVRAS|FIGURAS? DE LINGUAGEM/;
+const ladoPortugues = (text: string) => { const t = fold(text); return GRAMATICA.test(t) ? 'gramatica' : TEXTO.test(t) ? 'texto' : ''; };
+const lineNumber = (id: string) => Number(id.split(':')[1]);
+/** Linhas vizinhas: o banco devolveu outra linha da mesma disciplina a até 3 registros da aceita.
+ *  Texto × gramática (Português): o banco cobre as duas, ou o rótulo do banco aponta para o lado oposto ao da linha aceita. */
+export function padroesQa(pleno: Record<string, string>, lines: ProgramLine[], topicoBanco: string): string[] {
+  const chosen = lines.find((line) => line.id === pleno.linha_edital);
+  if (pleno.decisao !== 'aceito' || !chosen) return [];
+  const bank = (pleno.fonte_banco_linha ?? '').split(';').map((id) => id.trim()).filter(Boolean)
+    .map((id) => lines.find((line) => line.id === id)).filter((line): line is ProgramLine => !!line && line.discipline === chosen.discipline);
+  const out: string[] = [];
+  if (bank.some((line) => line.id !== chosen.id && line.id.split(':')[0] === chosen.id.split(':')[0] && Math.abs(lineNumber(line.id) - lineNumber(chosen.id)) <= 3)) {
+    out.push(PADRAO_QA.vizinhas);
+  }
+  if (/PORTUGU/.test(fold(chosen.discipline))) {
+    const lado = ladoPortugues(chosen.text);
+    const lados = new Set(bank.map((line) => ladoPortugues(line.text)).filter(Boolean));
+    const banco = ladoPortugues(topicoBanco);
+    if (lado && ((lados.has('texto') && lados.has('gramatica')) || (banco && banco !== lado))) out.push(PADRAO_QA.textoGramatica);
+  }
+  return out;
+}
 /** Regra nova do híbrido aplicada aos aceitos já existentes: devolve o motivo de revisão ou null. */
 export function qaGate(escola: string, pleno: Record<string, string>): string | null {
   if (pleno.decisao !== 'aceito') return null;
@@ -163,7 +188,8 @@ export function consolidate(input: {
       if (gate) return out('revisao_humana', 'hibrido_v5', gate);
       const row = out(decisao, 'hibrido_v5', pleno.motivo ?? '', decisao === 'aceito' ? [pleno.materia_edital, pleno.topico_edital].filter(Boolean).join(' > ') : '',
         decisao === 'aceito' ? pleno.linha_edital ?? '' : '');
-      if (decisao === 'aceito' && QA_AMOSTRA_PEQUENA.has(q.escola!)) row.flag_qa = 'amostra_pequena_qa';
+      const flags = [...(decisao === 'aceito' && QA_AMOSTRA_PEQUENA.has(q.escola!) ? ['amostra_pequena_qa'] : []), ...padroesQa(pleno, lines, item.topic)];
+      if (flags.length) row.flag_qa = flags.join(',');
       return row;
     }
     return out('nao_processado', '', 'questão vinculada ainda não processada pelo híbrido');
@@ -305,7 +331,9 @@ async function main() {
   };
   const gateCount = (motivo: string) => count(rows.filter((row) => row.motivo === motivo), (row) => row.escola);
   const portaoQa = { [QA_MOTIVO.reprovada]: gateCount(QA_MOTIVO.reprovada), [QA_MOTIVO.ac]: gateCount(QA_MOTIVO.ac), [QA_MOTIVO.qcVarias]: gateCount(QA_MOTIVO.qcVarias),
-    amostra_pequena_qa: count(rows.filter((row) => row.flag_qa === 'amostra_pequena_qa'), (row) => row.escola),
+    amostra_pequena_qa: count(rows.filter((row) => row.flag_qa?.includes('amostra_pequena_qa')), (row) => row.escola),
+    [PADRAO_QA.vizinhas]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.vizinhas)), (row) => row.escola),
+    [PADRAO_QA.textoGramatica]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.textoGramatica)), (row) => row.escola),
     linhas_corrigidas: rows.filter((row) => QA_LINHAS.has(row.id)).map((row) => ({ id: row.id, linha: row.linha_edital_id, decisao: row.decisao_topico, fonte: row.fonte_topico })) };
   const summary = { versao: VERSAO, sources, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
     auditado: naoProcessado === 0, porOrigem: { banco: count(rows.filter((r) => origem(r) === 'banco'), (r) => r.decisao_topico), staging_e4: count(rows.filter((r) => origem(r) === 'staging_e4'), (r) => r.decisao_topico) }, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),

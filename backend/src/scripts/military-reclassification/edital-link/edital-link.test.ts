@@ -707,6 +707,21 @@ test('portão do QA v8: escola reprovada, a+c sem confiança alta, QC com vária
   }
 });
 
+test('padrões do QA 2: linha vizinha devolvida pelo banco e Português texto × gramática viram conferência do aceito', async () => {
+  const { padroesQa, PADRAO_QA } = await import('./base-reclassificada.js');
+  const L = (n: number, discipline: string, text: string) => ({ id: `a.csv:${n}`, discipline, materia: '', topico: text, text: `${discipline} | ${text}` });
+  const lines = [L(321, 'Física', 'Ondas'), L(324, 'Física', 'Matéria e radiação'), L(340, 'Física', 'Óptica'), L(1832, 'Língua Portuguesa', '1.1 TEXTO: interpretação'),
+    L(1833, 'Língua Portuguesa', '1.2 GRAMÁTICA: figuras de linguagem'), L(1840, 'Língua Portuguesa', 'Sintaxe'), L(500, 'Matemática', 'Álgebra')];
+  const p = (linha: string, banco: string) => ({ decisao: 'aceito', linha_edital: linha, fonte_banco_linha: banco });
+  assert.deepEqual(padroesQa(p('a.csv:324', 'a.csv:321 ; a.csv:324'), lines, 'Física'), [PADRAO_QA.vizinhas]);
+  assert.deepEqual(padroesQa(p('a.csv:324', 'a.csv:324 ; a.csv:340'), lines, 'Física'), [], 'linha distante não é vizinha');
+  assert.deepEqual(padroesQa(p('a.csv:324', 'a.csv:324 ; a.csv:500'), lines, 'Física'), [], 'outra disciplina não conta');
+  assert.deepEqual(padroesQa(p('a.csv:1832', 'a.csv:1832 ; a.csv:1833'), lines, 'Interpretação de Texto'), [PADRAO_QA.vizinhas, PADRAO_QA.textoGramatica]);
+  assert.deepEqual(padroesQa(p('a.csv:1832', 'a.csv:1832'), lines, 'Sintaxe: conectivos'), [PADRAO_QA.textoGramatica], 'rótulo do banco do outro lado');
+  assert.deepEqual(padroesQa(p('a.csv:1832', 'a.csv:1832'), lines, 'Interpretação de Texto'), []);
+  assert.deepEqual(padroesQa({ ...p('a.csv:324', 'a.csv:321 ; a.csv:324'), decisao: 'revisao_humana' }, lines, ''), []);
+});
+
 test('CFS: Inglês "nível básico (demais especialidades)" entra para prova comum; "intermediário (somente BCT)" só para BCT', async () => {
   const { specialtyMatches } = await import('./counts.js');
   const basic = 'Sargento (CFS): Língua Inglesa, nível básico (candidatos às demais especialidades)';
