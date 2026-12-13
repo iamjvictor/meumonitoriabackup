@@ -4,7 +4,19 @@ import type { HostedCheckoutResult } from '../../payments/domain/ports/payment-p
 import type { AsaasEnvironment } from '../../payments/infrastructure/providers/asaas/asaas.config.js';
 import { purchaseFingerprint } from './course-purchase.service.js';
 import type { CourseCheckoutRepository, CourseIntent, PurchasableCourse } from './course-checkout.use-case.js';
+import type { CoursePurchaseStatusReader } from './course-checkout.routes.js';
 import type { PurchaseKind } from './course-purchase.pricing.js';
+
+export class PrismaCoursePurchaseStatusReader implements CoursePurchaseStatusReader {
+  constructor(private readonly environment: AsaasEnvironment) {}
+  async findOwn(userId: string, purchaseId: string) {
+    const purchase = await prisma.videoCoursePurchase.findFirst({
+      where: { id: purchaseId, environment: this.environment.toUpperCase(), student: { userId } },
+      select: { id: true, courseId: true, kind: true, status: true, payments: { where: { status: 'CONFIRMED', grantedAccess: true, periodEnd: { gt: new Date() } }, select: { id: true }, take: 1 } },
+    });
+    return purchase ? { purchaseId: purchase.id, courseId: purchase.courseId, kind: purchase.kind, status: purchase.status, accessGranted: purchase.status === 'PAID' && purchase.payments.length > 0 } : null;
+  }
+}
 
 export class PrismaCourseCheckoutRepository implements CourseCheckoutRepository {
   private readonly databaseEnvironment: string;

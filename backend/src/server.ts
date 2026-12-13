@@ -46,7 +46,7 @@ import { createPaymentsModule } from './modules/payments/payments.module.js';
 import { paymentsRoutes } from './modules/payments/http/payments.routes.js';
 import { courseCheckoutRoutes } from './modules/video-courses/purchases/course-checkout.routes.js';
 import { CreateCourseCheckoutUseCase } from './modules/video-courses/purchases/course-checkout.use-case.js';
-import { PrismaCourseCheckoutRepository } from './modules/video-courses/purchases/course-checkout.repository.js';
+import { PrismaCourseCheckoutRepository, PrismaCoursePurchaseStatusReader } from './modules/video-courses/purchases/course-checkout.repository.js';
 import { loadGrossPricingPolicy } from './modules/payments/gross-pricing-policy.js';
 import { getAsaasBaseUrl, selectAsaasApiKey } from './modules/payments/infrastructure/providers/asaas/asaas.config.js';
 import { resolveWorkerHealthResponse } from './health/worker-health.js';
@@ -170,7 +170,7 @@ if (env.PAYMENTS_PROVIDER === 'ASAAS') {
   });
   await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController, paymentsModule.monitorClassController), { prefix: '/api/v1' });
   const courseCheckout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository(env.ASAAS_ENV), paymentsModule.checkoutProvider, loadGrossPricingPolicy(env), env.ASAAS_ENV);
-  await app.register(async (courseApp) => courseCheckoutRoutes(courseApp, { useCase: courseCheckout, returnBaseUrl: env.PAYMENTS_RETURN_BASE_URL ?? env.PUBLIC_FRONT_URL ?? 'http://localhost:3000' }), { prefix: '/api/v1' });
+  await app.register(async (courseApp) => courseCheckoutRoutes(courseApp, { useCase: courseCheckout, statusReader: new PrismaCoursePurchaseStatusReader(env.ASAAS_ENV), returnBaseUrl: env.PAYMENTS_RETURN_BASE_URL ?? env.PUBLIC_FRONT_URL ?? 'http://localhost:3000' }), { prefix: '/api/v1' });
 }
 
 
