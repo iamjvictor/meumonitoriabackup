@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, buildTree, longAlerts, pairKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, buildTree, longAlerts, pairKey, remapKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -263,6 +263,25 @@ test('alerta: subtópico longo ou com mais de 3 vírgulas', () => {
   const node = { ...cnTree.nodes[0]!, topico: 'T', historico: false };
   const fixture = { ...cnTree, nodes: [{ ...node, subtopico: 'a, b, c, d, e', chave: 'X > T > A' }, { ...node, subtopico: 'x'.repeat(130), chave: 'X > T > B' }, { ...node, subtopico: 'Curto (a, b, c, d, e)', chave: 'X > T > C' }] };
   assert.deepEqual(longAlerts(fixture).map((a) => a.chave), ['X > T > A', 'X > T > B']);
+});
+
+test('conferência: remanejamento por linha, unir por decisão e subtópico longo mantido', () => {
+  const files = new Map([['marinha.csv', [
+    cnRow('CPAEN 2025 (x)', 'Ciências', 'Física', 'Cinemática; Citologia; Genética'),     // 2: Biologia extraída dentro de Física
+    cnRow('CPAEN 2025 (x)', 'Matemática', 'Álgebra', 'Polinômios; Polinomios e equações'), // 3
+  ]]]);
+  const ed = [edition('CPAEN 2025', 2025, 'CPAEN 2025')];
+  const vocab = buildVocab(new Map(), files.get('marinha.csv')!.map((r) => r.subtopico));
+  const remap = new Map([[remapKey('marinha.csv:2', 'Física', 'Citologia'), { materia: 'Biologia', topico: 'Citologia' }],
+    [remapKey('marinha.csv:2', 'Física', 'Genética'), { materia: 'Biologia', topico: 'Genética' }]]);
+  const t = buildTree('Escola Naval', ed, files, vocab, [], new Map(), new Set([pairKey('Polinômios', 'Polinomios e equações')]), remap);
+  assert.deepEqual(t.nodes.filter((n) => n.materia === 'Biologia' && n.topico && !n.subtopico).map((n) => n.topico).sort(), ['Citologia', 'Genética']);
+  assert.ok(!t.nodes.some((n) => n.materia === 'Física' && /Citologia|Genética/.test(n.topico)));
+  assert.equal(t.remanejados.length, 2);
+  assert.equal(t.nodes.filter((n) => n.topico === 'Álgebra' && n.subtopico).length, 1);   // "unir" da conferência
+  const long = { ...t, nodes: [{ ...t.nodes[0]!, subtopico: 'x'.repeat(130), chave: 'A > B > C', historico: false }] };
+  assert.equal(longAlerts(long).length, 1);
+  assert.equal(longAlerts(long, new Set([fold('x'.repeat(130))])).length, 0);
 });
 
 // ---------- dados reais (só local; pulado sem os arquivos) ----------

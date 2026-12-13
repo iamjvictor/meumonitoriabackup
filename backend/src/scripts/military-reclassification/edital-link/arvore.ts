@@ -238,8 +238,8 @@ export function refineItem(item: Item): Item[] {
 export const ENUM_COMMAS = 3;
 export const LONG_ITEM = 120;
 /** Alerta: subtópico que ainda parece o programa inteiro (mais de 120 caracteres ou mais de 3 vírgulas). */
-export function longAlerts(tree: Tree) {
-  return tree.nodes.filter((node) => node.subtopico && !node.historico
+export function longAlerts(tree: Tree, kept: ReadonlySet<string> = new Set()) {
+  return tree.nodes.filter((node) => node.subtopico && !node.historico && !kept.has(fold(node.subtopico))
     && (node.subtopico.length > LONG_ITEM || (maskParens(node.subtopico).match(/,/g) ?? []).length > ENUM_COMMAS))
     .map((node) => ({ chave: node.chave, subtopico: node.subtopico, tamanho: node.subtopico.length }));
 }
@@ -265,7 +265,10 @@ export type Tree = {
   /** matéria combinada/agrupadora do edital → matérias reais */
   splitSubjects: Map<string, string[]>;
   reparticao: Array<{ de: string; para: string; criterio: string }>;
+  remanejados: Array<{ de: string; para: string; origem: string }>;
 };
+/** Chave do remanejamento: linha do programa + caminho "Matéria > Tópico[ > Subtópico]" (sem acento/caixa). */
+export const remapKey = (origem: string, ...path: string[]) => `${origem}|${path.map((part) => fold(part)).join(' > ')}`;
 const SCHOOL_SUBJECTS = new Set(['FISICA', 'QUIMICA', 'BIOLOGIA', 'HISTORIA', 'GEOGRAFIA', 'INGLES', 'PORTUGUES', 'MATEMATICA', 'ESPANHOL']);
 const FOCUS: Record<string, RegExp> = {
   GEOGRAFIA: /ESPACO|CLIMA|RELEVO|SOLO|HIDROGRAF|BACIA|BIOMA|VEGETA|POPULA|DEMOGRAF|URBAN|AGRICULT|AGROPEC|INDUSTRI|COMERCIO|ENERGI|TRANSPORT|REGIO|MERCADO DE TRABALHO|DESENVOLVIMENTO HUMANO|AMBIENT|RECURSOS|GEOLOG|GEOMORF|ATMOSFER|FUSO|CARTOGRAF|MINERA|FRONTEIRA|GLOBALIZ|TERRITORIO BRASILEIRO|ECONOMICO BRASILEIRO/g,
@@ -331,7 +334,8 @@ type TopicAcc = { acc: Acc; display: string; aliases: Set<string>; items: Map<st
 
 /** Árvore de uma escola: todas as edições do catálogo dessa escola, todas as especialidades. */
 export function buildTree(escola: string, editions: Edition[], files: ReadonlyMap<string, Array<Record<string, string>>>, vocab: Vocab,
-  corrections: Correction[] = [], specialtyFix: ReadonlyMap<string, string> = new Map(), merges: ReadonlySet<string> = new Set()): Tree {
+  corrections: Correction[] = [], specialtyFix: ReadonlyMap<string, string> = new Map(), merges: ReadonlySet<string> = new Set(),
+  remap: ReadonlyMap<string, { materia: string; topico: string }> = new Map()): Tree {
   const mine = editions.filter((edition) => edition.school === escola && edition.programFile);
   const yearOf = new Map(mine.map((edition) => [edition.edition, edition.applicationYear ?? edition.titleYear]));
   const subjects = new Map<string, Acc>();
@@ -339,6 +343,8 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
   const lineTopic = new Map<string, string>();
   const lineSubject = new Map<string, string>();
   const descents: Array<{ materia: string; item: Item; origem: string; edition: string }> = [];
+  const registerMoved: Array<{ materia: string; topico: string; item: Item; origem: string; edition: string }> = [];
+  const moves: Tree['remanejados'] = [];
   const removed = new Set(corrections.filter((c) => c.de && !c.para.trim()).map((c) => fold(c.de)).filter((key) => key.length >= 3));
   const splitSubjects = new Map<string, string[]>();
   const reparticao: Tree['reparticao'] = [];
@@ -452,8 +458,25 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
       if (removed.has(fold(topicRaw))) { excluidas.push({ origem, motivo: `removido na conferência: ${topicRaw.slice(0, 60)}` }); return; }
       items = items.filter((item) => !removed.has(fold(item.name)));
       const topicFix = corrections.find((c) => fold(c.de) === fold(topicRaw) && c.para);
-      const topico = titleCase(topicFix ? topicFix.para : topicRaw);
+      let topico = titleCase(topicFix ? topicFix.para : topicRaw);
       if (!topico || topico.length < 3) return;
+      // remanejamento conferido no PDF (ex.: CPACN 2025, Biologia extraída dentro da linha de Física): nó vai para a matéria/tópico certos
+      const moveTopic = remap.get(remapKey(origem, materia, topico));
+      const fromPath = `${materia} > ${topico}`;
+      if (moveTopic) {
+        const movedItems = items.map((item) => ({ ...item })); const original = { materia, topico };
+        materia = moveTopic.materia; topico = titleCase(moveTopic.topico);
+        lineSubject.set(origem, fold(materia));
+        items = movedItems;
+        moves.push({ de: `${original.materia} > ${original.topico}`, para: `${materia} > ${topico}`, origem });
+      }
+      const movedItems = items.flatMap((item) => {
+        const hit = remap.get(remapKey(origem, ...fromPath.split(' > '), sentenceCase(item.name)));
+        if (!hit || moveTopic) return [];
+        registerMoved.push({ materia: hit.materia, topico: hit.topico, item, origem, edition });
+        return [item];
+      });
+      items = items.filter((item) => !movedItems.includes(item));
       const sAcc = subjects.get(fold(materia)) ?? newAcc(); bump(sAcc.names, materia); sAcc.edicoes.add(edition); sAcc.origens.add(origem); subjects.set(fold(materia), sAcc);
       const topicKey = keyOf(materia, topico);
       const t = topics.get(topicKey) ?? { acc: newAcc(), display: '', aliases: new Set(), items: new Map() };
@@ -484,6 +507,10 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
     const asItem = own.find(([, t]) => [...t.items.values()].some((acc) => [...acc.names.keys()].some((n) => sameItem(n, item.name))));
     if (asItem) { register(materia, best(asItem[1].acc.names), [item], origem, edition, false); continue; }
     register(materia, item.name, item.desc ? splitItems(item.desc) : [], origem, edition, false);
+  }
+  for (const m of registerMoved.splice(0)) {
+    moves.push({ de: m.item.name, para: `${m.materia} > ${m.topico}`, origem: m.origem });
+    register(m.materia, m.topico, [m.item], m.origem, m.edition, false);
   }
   splitCombinedSubjects();
   // 1) itens quase iguais dentro do tópico (redação levemente diferente entre anos) → um nó
@@ -592,7 +619,7 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
     }
   }
   nodes.sort((a, b) => a.chave.localeCompare(b.chave));
-  return { escola, edicoes: sortEd(new Set(mine.map((edition) => edition.edition))), nodes, lineTopic, moved, excluidas, lineSubject, splitSubjects, reparticao };
+  return { escola, edicoes: sortEd(new Set(mine.map((edition) => edition.edition))), nodes, lineTopic, moved, excluidas, lineSubject, splitSubjects, reparticao, remanejados: moves };
 }
 
 const LOOSE_END = /\b(DE|DA|DO|DAS|DOS|E|OU|A|O|EM|NO|NA|COM|POR|PARA)$/;

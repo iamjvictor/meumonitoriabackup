@@ -12,7 +12,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEditions, table } from './build.js';
-import { artifacts, buildTree, cleanText, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
+import { artifacts, buildTree, cleanText, remapKey, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
 import { fold } from './subjects.js';
 
 const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[;"\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
@@ -24,7 +24,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     base: { type: 'string' }, edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, itens: { type: 'string' },
     'qc-confirmadas': { type: 'string' }, staging: { type: 'string' }, 'qc-dir': { type: 'string' }, correcoes: { type: 'string' },
-    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, especialidades: { type: 'string' }, semelhanca: { type: 'string' }, 'duplicatas-confirmadas': { type: 'string' }, 'arquivo-especialidades': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
+    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, especialidades: { type: 'string' }, semelhanca: { type: 'string' }, 'duplicatas-confirmadas': { type: 'string' }, remanejamento: { type: 'string', multiple: true }, 'arquivo-especialidades': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
   } });
   for (const name of ['base', 'edicoes', 'itens', 'qc-confirmadas', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   const editions = parseEditions(await readFile(values.edicoes!, 'utf8'));
@@ -87,6 +87,11 @@ async function main() {
   // decisões da conferência dos alertas de semelhança (escola;topico;a;b;decisao=unir|manter;motivo)
   const similarity = values.semelhanca ? table(await readFile(values.semelhanca, 'utf8')).filter((row) => row.a && row.b && /^(unir|manter)$/i.test(row.decisao ?? '')) : [];
   const pairsFor = (escola: string, decisao: string) => new Set(similarity.filter((row) => row.escola === escola && row.decisao!.toLowerCase() === decisao).map((row) => pairKey(row.a!, row.b!)));
+  // remanejamento por linha do programa (origem;item "Matéria > Tópico[ > Sub]";materia_correta;topico_correto;evidencia)
+  const remap = new Map<string, { materia: string; topico: string }>();
+  for (const path of values.remanejamento ?? []) for (const row of table(await readFile(path, 'utf8'))) {
+    if (row.origem && row.item && row.materia_correta && row.topico_correto) remap.set(remapKey(row.origem, ...row.item.split(' > ')), { materia: row.materia_correta, topico: row.topico_correto });
+  }
   const specialtyFile = values['arquivo-especialidades'] ?? 'aeronautica.csv';
   const specialtyFix = new Map(values.especialidades ? table(await readFile(values.especialidades, 'utf8'))
     .filter((row) => row.linha_csv && row.especialidade_correta).map((row) => [`${specialtyFile}:${row.linha_csv!.trim()}`, row.especialidade_correta!.trim()] as const) : []);
@@ -110,7 +115,7 @@ async function main() {
   const schools = values.escola?.length ? values.escola : [...new Set(base.map((row) => row.escola))].sort();
   const summary: Record<string, unknown> = {};
   for (const escola of schools) {
-    const tree = buildTree(escola, editions, files, vocab, corrections, specialtyFix, pairsFor(escola, 'unir'));
+    const tree = buildTree(escola, editions, files, vocab, corrections, specialtyFix, pairsFor(escola, 'unir'), remap);
     const rows = base.filter((row) => row.escola === escola);
     const mapped: Mapped[] = rows.map((row) => {
       const sources: Sources = { qc: qc.get(row.id) || undefined, banco: bankTopic.get(row.id), modelo: model.get(row.id) || undefined };
@@ -198,7 +203,8 @@ async function main() {
     }
     const name = slug(escola);
     const alerts = similarAlerts(tree, pairsFor(escola, 'manter'));
-    const longs = longAlerts(tree);
+    // "de" = "para" na conferência: subtópico longo conferido e mantido (um assunto só, título de norma)
+    const longs = longAlerts(tree, new Set(correctionRows.filter((row) => row.de && fold(row.de) === fold(row.para ?? '')).map((row) => fold(row.de!))));
     const perSub = new Map<string, number>();
     for (const row of mapped) if (row.subtopico) perSub.set(`${row.materia} > ${row.topico} > ${fold(row.subtopico)}`, (perSub.get(`${row.materia} > ${row.topico} > ${fold(row.subtopico)}`) ?? 0) + 1);
     const used = (topico: string, name: string) => perSub.get(`${topico} > ${fold(name)}`) ?? 0;
@@ -253,7 +259,7 @@ async function main() {
     summary[escola] = {
       questoes: mapped.length, materias: tree.nodes.filter((n) => !n.topico).length, topicos: tree.nodes.filter((n) => n.topico && !n.subtopico).length,
       subtopicos: tree.nodes.filter((n) => n.subtopico).length, linhasExcluidas: tree.excluidas.length, artefatosRestantes: leftovers.length,
-      palavrasSuspeitas: suspects.size, historicos: tree.nodes.filter((n) => n.historico).length, alertasSemelhanca: alerts.length, alertasLongos: longs.length, reparticao: tree.reparticao.length, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
+      palavrasSuspeitas: suspects.size, historicos: tree.nodes.filter((n) => n.historico).length, alertasSemelhanca: alerts.length, alertasLongos: longs.length, reparticao: tree.reparticao.length, remanejados: tree.remanejados.length, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
       reatribuidas: { entrada: movedIn.length, saida: movedOut.length, duplicatas: movedIn.filter((row) => row.estado_materia === 'duplicata').length,
         possiveisDuplicatas: movedIn.filter((row) => /possível duplicata/.test(row.motivo)).length },
       fora,
