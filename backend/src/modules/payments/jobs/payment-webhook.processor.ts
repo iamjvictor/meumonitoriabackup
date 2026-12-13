@@ -6,6 +6,7 @@ import { PaymentEventRepository } from '../infrastructure/persistence/payment-ev
 import { PrismaPaymentWebhookRepository } from '../infrastructure/persistence/prisma-webhook.repository.js';
 import { SponsoredSeatEmailIntents } from '../infrastructure/persistence/sponsored-seat-email-intents.js';
 import { PurchaseEmailIntents } from '../infrastructure/persistence/purchase-email-intents.js';
+import { CoursePurchaseWebhookHandler } from '../../video-courses/purchases/course-purchase.webhook.js';
 import { RedisEntitlementCache } from '../../access/infrastructure/redis-entitlement-cache.js';
 import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
@@ -31,7 +32,7 @@ export function createPaymentWebhookProcessor(redis: Redis, repository = new Pri
   const useCase = new ProcessPaymentWebhookUseCase(repository, new PaymentAccountRepository(), paymentEvents, async (studentId, reason) => {
     await entitlementCache.invalidateOrThrow(studentId);
     console.log('Snapshot de acesso invalidado após webhook', { event: 'access.snapshot_invalidated', studentId, reason });
-  });
+  }, new CoursePurchaseWebhookHandler());
   return { useCase, repository, emailOutboxRepository };
 }
 

@@ -1,5 +1,5 @@
 import { observedPaymentSplitWhere } from './observed-payment-split.js';
-import { findRemainingPaidAccess, lockAccessProjection } from './payment-access-projection.js';
+import { findRemainingPaidAccess, findRemainingSponsoredAccess, lockAccessProjection } from './payment-access-projection.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
 import { enqueueOptionalEmails, transactionWithEmails } from '../../../email/transactional-email.js';
@@ -526,6 +526,15 @@ export class PaymentEventRepository {
               status: 'ACTIVE', startsAt, endsAt: replacement.endsAt,
               paymentSubscriptionItemId: replacement.paymentSubscriptionItemId, subscriptionItemId: replacement.subscriptionItemId,
             } });
+            continue;
+          }
+          const sponsored = isAccessRevoked ? await findRemainingSponsoredAccess(transaction, currentSubscription.studentId, item.monitorId, input.environment, input.occurredAt) : null;
+          if (sponsored) { // vaga patrocinada ainda vale: a projeção volta a ela (sem dono de compra); só o que a compra concedeu é revogado
+            await transaction.studentSubscription.updateMany({ where, data: {
+              status: 'active', startsAt: sponsored.startsAt ?? undefined, expiresAt: sponsored.endsAt, currentPeriodStart: sponsored.startsAt, currentPeriodEnd: sponsored.endsAt,
+              paymentSubscriptionItemId: null, lastPaymentChargeId: null, gatewaySubscriptionId: null, cancelledAt: null, cancelAtPeriodEnd: false,
+            } });
+            await transaction.studentEnrollment.updateMany({ where, data: { status: getStudentEnrollmentStatusForSubscriptionEvent(input.eventType), endsAt: input.occurredAt } });
             continue;
           }
           const expiresAt = isAccessRevoked ? input.occurredAt : end;

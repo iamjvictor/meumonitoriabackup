@@ -1746,6 +1746,7 @@ model Student {
   classMemberships           MonitorClassMember[]
   weeklySimulations          WeeklySimulation[]
   videoCourseEnrollments     VideoCourseEnrollment[]
+  videoCoursePurchases       VideoCoursePurchase[]
 
   @@index([userId])
   @@index([email])
@@ -2224,6 +2225,7 @@ model VideoCourse {
   subject     MonitorSubject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   modules     VideoCourseModule[]
   enrollments VideoCourseEnrollment[]
+  purchases   VideoCoursePurchase[]
   materials   VideoCourseMaterial[]
   transcriptDocuments MonitorDocument[]
 
@@ -2240,9 +2242,16 @@ model VideoCourseEnrollment {
   startsAt  DateTime  @default(now()) @map("starts_at")
   endsAt    DateTime? @map("ends_at")
   revokedAt DateTime? @map("revoked_at")
+  /// MANUAL (concessão do professor/admin) | PURCHASE (compra confirmada). Só PURCHASE é revogada por estorno/cancelamento.
+  source    String    @default("MANUAL")
+  purchaseId String?  @unique @map("purchase_id") @db.Uuid
+  /// Quando uma compra paga ESTENDE uma matrícula ativa que já existia (ex.: manual de 10 dias), guarda o estado anterior para o estorno devolver exatamente isso.
+  baseSource   String?   @map("base_source")
+  baseEndsAt   DateTime? @map("base_ends_at")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
+  purchase VideoCoursePurchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
   student Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   course  VideoCourse @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
@@ -2250,6 +2259,76 @@ model VideoCourseEnrollment {
   @@index([studentId, status])
   @@index([courseId, status])
   @@map("video_course_enrollments")
+}
+
+/// Compra de curso ou combo (curso + monitor) pelo checkout Asaas. Estado avança só por eventos do webhook (idempotente).
+model VideoCoursePurchase {
+  id                  String    @id @default(uuid()) @db.Uuid
+  studentId           String    @map("student_id") @db.Uuid
+  courseId            String    @map("course_id") @db.Uuid
+  /// Combo: monitor liberado junto com o curso (snapshot).
+  monitorId           String?   @map("monitor_id") @db.Uuid
+  teacherId           String    @map("teacher_id") @db.Uuid
+  environment         String    @default("SANDBOX")
+  kind                String    /// COURSE | COMBO
+  billingInterval     String    @map("billing_interval") /// MONTHLY | ANNUAL
+  serviceMonths       Int       @map("service_months")
+  status              String    @default("PENDING") /// PENDING | PAID | CANCELLED | REFUNDED | CHECKOUT_CREATION_FAILED
+  grossCents          Int       @map("gross_cents")
+  teacherCents        Int       @map("teacher_cents")
+  platformCents       Int       @map("platform_cents")
+  splitPercentage     Decimal   @map("split_percentage") @db.Decimal(7, 4)
+  splitWalletId       String?   @map("split_wallet_id")
+  externalReference   String    @map("external_reference")
+  idempotencyKey      String    @map("idempotency_key")
+  requestFingerprint  String    @map("request_fingerprint")
+  providerCheckoutId  String?   @map("provider_checkout_id")
+  checkoutUrl         String?   @map("checkout_url") @db.Text
+  providerPaymentId   String?   @map("provider_payment_id")
+  /// Assinatura recorrente do Asaas (curso mensal no cartão). Cancelamento só impede a próxima renovação.
+  providerSubscriptionId String? @map("provider_subscription_id")
+  cancelAtPeriodEnd   Boolean   @default(false) @map("cancel_at_period_end")
+  /// Combo: pedido do monitor (PaymentOrder) que carrega o acesso ao monitor pelo fluxo existente; curso espelha o período dele.
+  paymentOrderId      String?   @unique @map("payment_order_id") @db.Uuid
+  lastEventAt         DateTime? @map("last_event_at")
+  paidAt              DateTime? @map("paid_at")
+  cancelledAt         DateTime? @map("cancelled_at")
+  refundedAt          DateTime? @map("refunded_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  student    Student                @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course     VideoCourse            @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  enrollment VideoCourseEnrollment?
+  payments   VideoCoursePurchasePayment[]
+
+  @@unique([environment, externalReference])
+  @@unique([studentId, idempotencyKey])
+  @@index([studentId, status])
+  @@index([courseId, status])
+  @@index([providerPaymentId])
+  @@index([providerCheckoutId])
+  @@map("video_course_purchases")
+}
+
+/// Pagamento (cobrança) de uma compra de curso: garante renovação mensal idempotente (um pagamento = no máximo uma extensão).
+model VideoCoursePurchasePayment {
+  id                String   @id @default(uuid()) @db.Uuid
+  purchaseId        String   @map("purchase_id") @db.Uuid
+  environment       String
+  providerPaymentId String   @map("provider_payment_id")
+  status            String   @default("CONFIRMED") /// CONFIRMED | REFUNDED
+  periodStart       DateTime @map("period_start")
+  periodEnd         DateTime @map("period_end")
+  grantedAccess     Boolean  @default(true) @map("granted_access")
+  occurredAt        DateTime @map("occurred_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  purchase          VideoCoursePurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+
+  @@unique([environment, providerPaymentId], map: "vcpp_environment_provider_payment_id_key")
+  @@index([purchaseId], map: "vcpp_purchase_id_idx")
+  @@map("video_course_purchase_payments")
 }
 
 model VideoCourseMaterial {

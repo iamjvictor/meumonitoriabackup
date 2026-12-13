@@ -100,3 +100,18 @@ export async function findRemainingPaidAccess(
   }
   return replacement;
 }
+
+/**
+ * Acesso ao monitor que NÃO veio de compra (vaga patrocinada ativa). Estorno/chargeback de uma compra revoga só o que ela concedeu:
+ * se a vaga continua valendo, a projeção volta ao fim da vaga em vez de ser cancelada. (A vaga em si nunca é alterada aqui.)
+ */
+export async function findRemainingSponsoredAccess(
+  transaction: Prisma.TransactionClient, studentId: string, monitorId: string, environment: string, at: Date,
+) {
+  const seat = await transaction.sponsoredSeat.findFirst({
+    where: { studentId, status: 'ACTIVE', accessRevokedAt: null, endsAt: { gt: at }, batch: { monitorId, environment } },
+    orderBy: { endsAt: 'desc' },
+    select: { startsAt: true, endsAt: true },
+  });
+  return seat?.endsAt ? { startsAt: seat.startsAt, endsAt: seat.endsAt } : null;
+}
