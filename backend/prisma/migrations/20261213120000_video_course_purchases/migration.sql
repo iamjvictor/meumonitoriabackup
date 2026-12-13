@@ -46,3 +46,24 @@ DO $$ BEGIN
     FOREIGN KEY (purchase_id) REFERENCES video_course_purchases(id) ON DELETE SET NULL;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
+
+-- Renovação mensal idempotente + vínculo do combo com o pedido do monitor.
+ALTER TABLE video_course_purchases ADD COLUMN IF NOT EXISTS provider_subscription_id text NULL;
+ALTER TABLE video_course_purchases ADD COLUMN IF NOT EXISTS cancel_at_period_end boolean NOT NULL DEFAULT false;
+ALTER TABLE video_course_purchases ADD COLUMN IF NOT EXISTS payment_order_id uuid NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS video_course_purchases_payment_order_id_key ON video_course_purchases (payment_order_id);
+CREATE TABLE IF NOT EXISTS video_course_purchase_payments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  purchase_id uuid NOT NULL REFERENCES video_course_purchases(id) ON DELETE CASCADE,
+  environment text NOT NULL,
+  provider_payment_id text NOT NULL,
+  status text NOT NULL DEFAULT 'CONFIRMED',
+  period_start timestamp(3) NOT NULL,
+  period_end timestamp(3) NOT NULL,
+  granted_access boolean NOT NULL DEFAULT true,
+  occurred_at timestamp(3) NOT NULL,
+  created_at timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at timestamp(3) NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS vcpp_environment_provider_payment_id_key ON video_course_purchase_payments (environment, provider_payment_id);
+CREATE INDEX IF NOT EXISTS vcpp_purchase_id_idx ON video_course_purchase_payments (purchase_id);

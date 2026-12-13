@@ -64,9 +64,9 @@ test('cancelado/expirado não cria matrícula; evento antigo (fora de ordem) é 
     const { purchase } = await c.intent();
     assert.equal((await ev(c.prisma, c.svc, purchase, 'CANCELLED', '2026-12-13T10:00:00Z')).state, 'APPLIED');
     assert.equal(await c.enrollment(), null);
-    assert.equal((await ev(c.prisma, c.svc, purchase, 'PAID', '2026-12-13T09:00:00Z')).state, 'IGNORED_STALE'); // chegou depois, mas é anterior
+    assert.equal((await ev(c.prisma, c.svc, purchase, 'CANCELLED', '2026-12-13T09:00:00Z')).state, 'DUPLICATE');
     assert.equal(await c.enrollment(), null);
-    assert.equal((await ev(c.prisma, c.svc, purchase, 'PAID', '2026-12-13T10:05:00Z')).state, 'APPLIED');
+    assert.equal((await ev(c.prisma, c.svc, purchase, 'PAID', '2026-12-13T10:05:00Z', { providerPaymentId: 'pay_x' })).state, 'APPLIED'); // pagamento real vence o cancelamento do checkout
     assert.equal((await c.enrollment())!.status, 'ACTIVE');
     assert.equal((await ev(c.prisma, c.svc, { externalReference: randomUUID() }, 'PAID', '2026-12-13T10:06:00Z')).state, 'NOT_FOUND');
   } finally { await c.cleanup(); }
@@ -79,6 +79,43 @@ test('intenção idempotente: mesma chave devolve a mesma compra; chave reusada 
     assert.equal(again.reused, true); assert.equal(again.purchase.id, first.purchase.id);
     await assert.rejects(() => c.intent('COMBO', 'chave-1'), /IDEMPOTENCY_KEY_REUSED/);
     assert.equal(await c.prisma.videoCoursePurchase.count({ where: { courseId: c.ids.course } }), 1);
+  } finally { await c.cleanup(); }
+});
+
+test('mensal: só o pagamento libera; renova +1 mês por pagamento novo; pagamento repetido não renova; cancelar assinatura mantém até o fim; estorno antigo não revoga', { skip }, async () => {
+  const c = await setup();
+  try {
+    const mq = quoteCoursePurchase({ kind: 'COURSE', interval: 'MONTHLY', coursePriceCents: 86304, policy });
+    const { purchase } = await c.svc.createPurchaseIntent(c.prisma as never, { id: randomUUID(), studentId: c.ids.student, courseId: c.ids.course, monitorId: null, teacherId: c.ids.teacher, environment: 'SANDBOX', kind: 'COURSE', interval: 'MONTHLY', quote: mq, splitWalletId: null, idempotencyKey: randomUUID() });
+    const now1 = new Date('2026-12-13T10:00:00Z'), now2 = new Date('2027-01-13T10:00:00Z'), now3 = new Date('2027-02-13T10:00:00Z');
+    const pay = (id: string, when: string, now: Date, type = 'PAID') => c.svc.applyPurchaseEvent(c.prisma as never, { environment: 'SANDBOX', externalReference: purchase.externalReference, providerSubscriptionId: 'sub_1', providerPaymentId: id, type: type as never, occurredAt: new Date(when), now });
+    assert.equal((await pay('', '2026-12-13T09:59:00Z', now1)).state, 'IGNORED_TRANSITION'); // CHECKOUT_PAID sem pagamento não libera mensal
+    assert.equal(await c.enrollment(), null);
+    assert.equal((await pay('pay_m1', '2026-12-13T10:00:00Z', now1)).state, 'APPLIED');
+    assert.equal((await c.enrollment())!.endsAt!.toISOString(), '2027-01-13T10:00:00.000Z');
+    assert.equal((await pay('pay_m1', '2026-12-13T10:00:05Z', now1)).state, 'DUPLICATE'); // webhook repetido não renova
+    assert.equal((await c.enrollment())!.endsAt!.toISOString(), '2027-01-13T10:00:00.000Z');
+    assert.equal((await pay('pay_m2', '2027-01-13T10:00:00Z', now2)).state, 'APPLIED'); // renovação estende o fim
+    assert.equal((await c.enrollment())!.endsAt!.toISOString(), '2027-02-13T10:00:00.000Z');
+    const ended = await c.svc.applyPurchaseEvent(c.prisma as never, { environment: 'SANDBOX', providerSubscriptionId: 'sub_1', type: 'SUBSCRIPTION_ENDED', occurredAt: new Date('2027-01-20T00:00:00Z') });
+    assert.equal(ended.state, 'APPLIED'); assert.equal((await c.enrollment())!.status, 'ACTIVE'); // acesso até o fim do período pago
+    assert.equal((await pay('pay_m1', '2027-02-01T00:00:00Z', now3, 'REFUNDED')).state, 'APPLIED'); // estorno do 1º mês
+    assert.equal((await c.enrollment())!.status, 'ACTIVE'); // o 2º pagamento ainda sustenta
+    assert.equal((await pay('pay_m2', '2027-02-02T00:00:00Z', now3, 'REFUNDED')).state, 'APPLIED'); // estorno do mais recente
+    assert.equal((await c.enrollment())!.status, 'REVOKED');
+  } finally { await c.cleanup(); }
+});
+
+test('anual no cartão parcelado: só o primeiro pagamento libera 12 meses; parcelas seguintes não estendem', { skip }, async () => {
+  const c = await setup();
+  try {
+    const { purchase } = await c.intent();
+    const now = new Date('2026-12-13T10:00:00Z');
+    const ap = (id: string | undefined) => c.svc.applyPurchaseEvent(c.prisma as never, { environment: 'SANDBOX', externalReference: purchase.externalReference, providerPaymentId: id, type: 'PAID', occurredAt: now, now });
+    assert.equal((await ap(undefined)).state, 'APPLIED'); // CHECKOUT_PAID
+    const end = (await c.enrollment())!.endsAt!.toISOString(); assert.equal(end, '2027-12-13T10:00:00.000Z');
+    assert.equal((await ap('inst_1')).state, 'DUPLICATE'); assert.equal((await ap('inst_2')).state, 'DUPLICATE');
+    assert.equal((await c.enrollment())!.endsAt!.toISOString(), end);
   } finally { await c.cleanup(); }
 });
 
