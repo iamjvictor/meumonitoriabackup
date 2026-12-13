@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, buildTree, longAlerts, pairKey, remapKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, inflectionOnly, subitemSignal, nameForKey, buildTree, longAlerts, pairKey, remapKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -103,6 +103,29 @@ test('árvore: todo nó tem origem numa linha do edital e nenhum nome tem artefa
 const base = (over: Partial<BaseInput>): BaseInput => ({ id: 'q1', escola: 'Escola Naval', prova: 'P', edicao_edital: 'CPAEN 2024', materia_atual: 'Matemática',
   materia_proposta: 'Matemática', linha_edital_id: 'marinha.csv:4', decisao_topico: 'aceito', motivo: '', origem: 'banco', ...over });
 
+test('grafia parecida só une flexão; nome exibido segue a chave', () => {
+  assert.equal(inflectionOnly('Transformação de Datum', 'Transformação de Datuns'), true);
+  assert.equal(inflectionOnly('Perfil', 'Perfis'), true);
+  assert.equal(inflectionOnly('Governo Jânio', 'Governo Jango'), false);
+  assert.equal(inflectionOnly('Isótopos', 'Isótonos'), false);
+  assert.equal(inflectionOnly('Conjunto dos números racionais', 'Conjunto dos números naturais'), false);
+  assert.equal(sameItem('Governo Jânio', 'Governo Jango'), false);
+  assert.equal(sameItem('Subconjunto', 'Subconjuntos'), true);
+  const names = new Map([['Concordância nominal', 3], ['Concordância nominal e verbal', 1]]);
+  assert.equal(nameForKey('CONCORDANCIA NOMINAL E VERBAL', names), 'Concordância nominal e verbal');
+  assert.equal(nameForKey('OUTRA', names), 'Concordância nominal', 'sem nome da chave: o mais frequente');
+  for (const node of tree.nodes) assert.equal(fold(node.subtopico || node.topico || node.materia), node.chave.split(' > ').at(-1), node.chave);
+});
+
+test('subitens com cabeçalho em minúscula viram itens; sinal de extração incompleta', () => {
+  assert.deepEqual(splitItems('termometria: conceito de temperatura, escalas, calorimetria: conceito de calor, e termodinâmica: ciclo de Carnot.').map((i) => i.name),
+    ['Termometria', 'Calorimetria', 'Termodinâmica']);
+  assert.deepEqual(splitItems('Funções: domínio, imagem, gráfico').map((i) => i.name), ['Funções']);
+  assert.equal(subitemSignal('a) termometria: x, b) calorimetria: y'), '2 marcadores a) b)');
+  assert.equal(subitemSignal('termometria: x, calorimetria: y'), '2 cabeçalhos "nome:"');
+  assert.equal(subitemSignal('Funções: domínio, imagem'), '');
+});
+
 test('mapeamento: tópico pela linha, subtópico só com concordância; fora do edital e soma por escola', () => {
   const ok = mapRow(base({}), tree, { qc: 'Matemática | Derivadas', banco: 'Derivadas' });
   assert.deepEqual([ok.topico, ok.subtopico, ok.estado_topico, ok.estado_subtopico], ['Cálculo', 'Derivadas', 'aceito', 'aceito']);
@@ -112,8 +135,20 @@ test('mapeamento: tópico pela linha, subtópico só com concordância; fora do 
   const model = mapRow(base({ id: 'q7' }), tree, { banco: 'Derivadas', modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
   assert.deepEqual([model.topico, model.subtopico, model.estado_subtopico, model.fontes], ['Cálculo', 'Derivadas', 'aceito', 'subtópico: banco+modelo']);
   // Voto do modelo com confiança alta: aceito sozinho se for candidato do tópico; fora dos candidatos ou contra outra fonte, fica pendente.
-  const alone = mapRow(base({ id: 'q8' }), tree, { modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
+  // Regra do QA 2: aceito sozinho só com ≥ 2 candidatos e em escola aprovada na medição cega (EEAR); senão, sugerido com motivo.
+  const twoCands = { id: 'q8', edicao_edital: 'CPAEN 2025', linha_edital_id: 'marinha.csv:7' };
+  const alone = mapRow(base({ ...twoCands, escola: 'EEAR' }), tree, { modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
   assert.deepEqual([alone.subtopico, alone.estado_subtopico, alone.fontes], ['Derivadas', 'aceito', 'subtópico: modelo (confiança alta)']);
+  const otherSchool = mapRow(base(twoCands), tree, { modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
+  assert.deepEqual([otherSchool.subtopico, otherSchool.estado_subtopico], ['Derivadas', 'sugerido']);
+  assert.match(otherSchool.motivo, /escola sem aprovação na medição cega/);
+  const oneCand = mapRow(base({ id: 'q11', escola: 'EEAR', edicao_edital: 'CPAEN 2023', materia_proposta: 'Português', linha_edital_id: 'marinha.csv:3' }), tree,
+    { modelo: 'LINGUA PORTUGUESA > GRAMATICA > CLASSES DE PALAVRAS' });
+  assert.deepEqual([oneCand.subtopico, oneCand.estado_subtopico], ['Classes de palavras', 'sugerido']);
+  assert.match(oneCand.motivo, /com 1 candidato \(mínimo 2\)/);
+  const withBank = mapRow(base({ id: 'q12', edicao_edital: 'CPAEN 2023', materia_proposta: 'Português', linha_edital_id: 'marinha.csv:3' }), tree,
+    { banco: 'Classes de palavras', modelo: 'LINGUA PORTUGUESA > GRAMATICA > CLASSES DE PALAVRAS' });
+  assert.equal(withBank.estado_subtopico, 'aceito', 'concordância com banco continua valendo');
   const notCandidate = mapRow(base({ id: 'q9' }), tree, { modelo: 'MATEMATICA > CALCULO > INEXISTENTE' });
   assert.deepEqual([notCandidate.subtopico, notCandidate.estado_subtopico], ['', 'pendente']);
   const against = mapRow(base({ id: 'q10' }), tree, { qc: 'Funções reais', modelo: 'MATEMATICA > CALCULO > DERIVADAS' });

@@ -1,8 +1,9 @@
 /**
  * E5 (fechamento): estrutura final por escola (matéria → tópico → subtópico, com questões aceitas × em revisão) e amostra
  * cega de subtópicos aceitos para o QA 2. Sem enunciado: lê só a base consolidada e os mapeamentos da árvore.
- *   --base base-reclassificada-proposta.csv --arvore <dir com mapeamento-*.csv e arvore-*.csv> --saida <dir> [--amostra 50] [--semente 20261213]
- * Saídas 0600 (não sobrescreve): estrutura-final.md, amostra-subtopico-qa.csv.
+ *   --base base-reclassificada-proposta.csv --arvore <dir com mapeamento-*.csv e arvore-*.csv> --saida <dir> [--semente 20261213]
+ *   [--amostra-arquivo amostra-subtopico-qa-v2.csv --amostra-fora-eear 60 --amostra-eear 20 --excluir amostra-anterior.csv]
+ * Saídas 0600 (não sobrescreve): estrutura-final.md e a amostra cega (sem a resposta do modelo).
  */
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -90,6 +91,19 @@ export function amostra(rows: Linha[], n: number, semente: string) {
   return escolas.flatMap((e) => [...by.get(e)!].sort((a, b) => ordem(a).localeCompare(ordem(b))).slice(0, quota.get(e)));
 }
 
+/** Amostra v2 (TL): N fora da EEAR + M da EEAR, estratificada; tira os ids da amostra anterior quando ainda sobra o bastante (senão usa todos). */
+export function amostraV2(rows: Linha[], fora: number, eear: number, semente: string, excluir: ReadonlySet<string> = new Set()) {
+  let excluidos = 0;
+  const part = (list: Linha[], n: number) => {
+    const fresh = list.filter((row) => !excluir.has(row.id));
+    const pool = fresh.filter((row) => row.estado_subtopico === 'aceito').length >= n ? fresh : list;
+    excluidos += pool === fresh ? list.length - fresh.length : 0;
+    return amostra(pool, n, semente);
+  };
+  const sample = [...part(rows.filter((row) => row.escola !== 'EEAR'), fora), ...part(rows.filter((row) => row.escola === 'EEAR'), eear)];
+  return { sample, excluidos };
+}
+
 const pct = (a: number, b: number) => (b ? `${(Math.round((a / b) * 1000) / 10).toString().replace('.', ',')}%` : '—');
 const cell = (v: unknown) => { const t = v === null || v === undefined ? '' : String(v); return /[;"\n\r]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 
@@ -126,7 +140,8 @@ export function markdown(rows: Linha[]) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { base: { type: 'string' }, arvore: { type: 'string' }, saida: { type: 'string' }, amostra: { type: 'string' }, semente: { type: 'string' } } });
+  const { values } = parseArgs({ options: { base: { type: 'string' }, arvore: { type: 'string' }, saida: { type: 'string' }, semente: { type: 'string' },
+    'amostra-arquivo': { type: 'string' }, 'amostra-fora-eear': { type: 'string' }, 'amostra-eear': { type: 'string' }, excluir: { type: 'string' } } });
   if (!values.base || !values.arvore || !values.saida) throw new Error('Uso: --base CSV --arvore DIR --saida DIR [--amostra 50] [--semente 20261213]');
   const base = new Map(table(await readFile(values.base, 'utf8')).map((r) => [r.id!, r]));
   const rows: Linha[] = [];
@@ -157,14 +172,15 @@ async function main() {
   if (total !== base.size) throw new Error(`estrutura soma ${total}; base tem ${base.size}`);
   const erros = problemas(escolas);
   if (erros.length) throw new Error(`estrutura com ${erros.length} problema(s): ${erros.slice(0, 5).join('; ')}`);
-  const sample = amostra(rows, Number(values.amostra ?? 50), values.semente ?? '20261213');
+  const excluir = values.excluir ? new Set(table(await readFile(values.excluir, 'utf8')).map((r) => r.id!)) : new Set<string>();
+  const { sample, excluidos } = amostraV2(rows, Number(values['amostra-fora-eear'] ?? 60), Number(values['amostra-eear'] ?? 20), values.semente ?? '20261213', excluir);
   const cands = (r: Linha) => [...new Set(candidatos.get([r.escola, r.materia, r.topico, r.edicao].join('\u0000')) ?? candidatos.get([r.escola, r.materia, r.topico].join('\u0000')) ?? [])];
   const write = (name: string, text: string) => writeFile(join(values.saida!, name), text, { mode: 0o600, flag: 'wx' });
   await write('estrutura-final.md', md);
-  await write('amostra-subtopico-qa.csv', '﻿' + [['id', 'escola', 'edicao', 'materia', 'topico', 'candidatos_subtopico'],
+  await write(values['amostra-arquivo'] ?? 'amostra-subtopico-qa-v2.csv', '﻿' + [['id', 'escola', 'edicao', 'materia', 'topico', 'candidatos_subtopico'],
     ...sample.map((r) => [r.id, r.escola, r.edicao, r.materia, r.topico, cands(r).join(' | ')])].map((l) => l.map(cell).join(';')).join('\n') + '\n');
   const porEscola = Object.fromEntries([...resumo(rows)].sort().map(([e, r]) => [e, r]));
-  console.log(JSON.stringify({ questoes: rows.length, base: base.size, amostra: sample.length, amostraPorEscola: sample.reduce((m, r) => ({ ...m, [r.escola]: (m[r.escola] ?? 0) + 1 }), {} as Record<string, number>), porEscola }));
+  console.log(JSON.stringify({ questoes: rows.length, base: base.size, amostra: sample.length, excluidosDaAnterior: excluidos, amostraPorEscola: sample.reduce((m, r) => ({ ...m, [r.escola]: (m[r.escola] ?? 0) + 1 }), {} as Record<string, number>), porEscola }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

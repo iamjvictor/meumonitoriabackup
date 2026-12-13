@@ -195,6 +195,10 @@ export function splitItems(input: string): Item[] {
   const text = maskParens(input.replace(/\s\d{1,2}(\.\d{1,2})*\.?\s+ESPECIALIDADES\b.*$/su, ''));
   let parts = text.split(/;|\.\s+(?=\p{Lu})|\s(?=[a-z]\)\s)|\s[-–•]\s(?=\p{L})|,\s+e\s+(?=\p{Lu})/u);
   parts = parts.flatMap((part) => part.split(/,\s+(?=\p{Lu}[^,:]{2,60}:)/u));
+  // seções com cabeçalho em minúscula ("termometria: …, calorimetria: …, e termodinâmica: …", EFOMM 2021): só quando a parte
+  // começa com cabeçalho e há outro cabeçalho curto depois de vírgula
+  parts = parts.flatMap((part) => (/^\s*\p{L}[\p{L} ]{2,30}:\s/u.test(part) && /,\s+(e\s+)?\p{Ll}[\p{L} ]{2,30}:\s/u.test(part)
+    ? part.split(/,\s+(?:e\s+)?(?=\p{Ll}[\p{L} ]{2,30}:\s)/u) : [part]));
   // "A, B, C" de nomes próprios; "Prismas, Pirâmides, Cone e Esfera (conceitos…)" com lista qualificada no fim fica junto
   if (!text.includes(';')) parts = parts.flatMap((part) => { const segs = part.split(/,\s+(?=\p{Lu})/u); return segs.length >= 3 && !/\uE002?\)\s*\.?$|\)\s*\.?$/u.test(part) ? segs : [part]; });
   // rodapé de cópia do DOU / página impressa ("29/04/2026, 08", "Imprensa Nacional https") não é item
@@ -319,12 +323,34 @@ const prefixOf = (short: string, long: string) => {
   return a.length >= 10 && a.split(' ').length >= 2 && b.length > a.length && b.startsWith(`${a} `) && !/^(E|OU) /.test(b.slice(a.length + 1));
 };
 /** Mesmo item em anos diferentes: mesmas palavras, grafia quase igual ou um é o começo do outro. */
+/** Grafia parecida só une variantes de flexão/grafia: cada palavra que difere tem par no outro nome que só muda numa ponta
+ *  ("Perfil/Perfis", "Cotidiano/Quotidiano": prefixo ou sufixo comum ≥ menor − 1, tamanhos com diferença ≤ 2). Barra "Jânio × Jango", "Isótopos × Isótonos", "racionais × naturais" (QA 2). */
+export function inflectionOnly(a: string, b: string) {
+  const [x, y] = [tokens(a), tokens(b)];
+  const onlyX = [...x].filter((w) => !y.has(w)); const onlyY = [...y].filter((w) => !x.has(w));
+  if (onlyX.length !== onlyY.length) return false;
+  const prefix = (u: string, v: string) => { let i = 0; while (i < u.length && i < v.length && u[i] === v[i]) i++; return i; };
+  const used = new Set<string>();
+  return onlyX.every((u) => {
+    const rev = (t: string) => [...t].reverse().join('');
+    const v = onlyY.find((w) => !used.has(w) && Math.abs(w.length - u.length) <= 2
+      && Math.max(prefix(u, w), prefix(rev(u), rev(w))) >= Math.min(u.length, w.length) - 1);
+    if (v) used.add(v);
+    return !!v;
+  });
+}
 export function sameItem(a: string, b: string) {
   const [x, y] = [tokens(a), tokens(b)].sort((p, q) => p.size - q.size) as [Set<string>, Set<string>];
   // uma palavra a mais na versão nova/antiga ("Sentimentos pessoais, opiniões e experiências")
   const plusOne = x.size >= 3 && y.size === x.size + 1 && [...x].every((word) => y.has(word));
-  return plusOne || jaccard(tokens(a), tokens(b)) >= ITEM_MERGE || (Math.max(a.length, b.length) <= 60 && spelling(a, b) >= ITEM_SPELLING)
+  return plusOne || jaccard(tokens(a), tokens(b)) >= ITEM_MERGE || (Math.max(a.length, b.length) <= 60 && spelling(a, b) >= ITEM_SPELLING && inflectionOnly(a, b))
     || prefixOf(a, b) || prefixOf(b, a);
+}
+/** Nome exibido coerente com a chave (QA 2, EAM "Concordância nominal" × chave "…NOMINAL E VERBAL"): o mais frequente entre os nomes
+ *  cuja forma dobrada é a própria chave; os outros nomes unidos vão para nomes anteriores. */
+export function nameForKey(key: string, names: Map<string, number>) {
+  const own = new Map([...names].filter(([name]) => fold(name) === key));
+  return best(own.size ? own : names);
 }
 export const ITEM_SPELLING = 0.8;
 export const ALERT_TOKENS = 0.5;
@@ -614,8 +640,9 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
     nodes.push({ escola, materia, topico, subtopico: '', chave: tKey, descricao: '', edicoes: sortEd(t.acc.edicoes), origens: [...t.acc.origens].sort(),
       nomesAnteriores: [...t.aliases].filter((a) => fold(a) !== fold(topico)).sort(), historico: old(sKey, t.acc.edicoes) });
     for (const [iKey, acc] of t.items) {
-      nodes.push({ escola, materia, topico, subtopico: best(acc.names), chave: `${tKey} > ${iKey}`, descricao: best(acc.descs), edicoes: sortEd(acc.edicoes),
-        origens: [...acc.origens].sort(), nomesAnteriores: cleanAliases(best(acc.names), acc.aliases), historico: old(sKey, acc.edicoes) });
+      const subtopico = nameForKey(iKey, acc.names);
+      nodes.push({ escola, materia, topico, subtopico, chave: `${tKey} > ${iKey}`, descricao: best(acc.descs), edicoes: sortEd(acc.edicoes),
+        origens: [...acc.origens].sort(), nomesAnteriores: cleanAliases(subtopico, new Set([...acc.aliases, ...acc.names.keys()])), historico: old(sKey, acc.edicoes) });
     }
   }
   nodes.sort((a, b) => a.chave.localeCompare(b.chave));
@@ -727,6 +754,10 @@ export function agreeLines(votes: LineVotes, tree: Tree) {
   return { chave: '', fontes: topicsVoted.map(([name]) => name).join('+') };
 }
 
+/** Voto isolado do modelo (TL, após o QA 2 reprovar 4/41): mínimo de candidatos e escolas aprovadas na medição cega (EEAR 0/24). */
+export const MODEL_MIN_CANDIDATES = 2;
+export const MODEL_ALONE_SCHOOLS: ReadonlySet<string> = new Set(['EEAR']);
+
 export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: LineVotes = {}): Mapped {
   const base = { id: row.id, escola: row.escola, origem: row.origem, edicao: row.edicao_edital };
   const subjects = tree.nodes.filter((node) => !node.topico);
@@ -804,11 +835,16 @@ export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: 
       estado_subtopico: 'nao_se_aplica', fontes: fontesTopico, motivo: pending };
   }
   let vote = agree(sources, items, tree.nodes);
-  // TL (fechamento E5): voto do modelo local com confiança alta (as duas ordens concordam) é aceito sozinho quando é um dos
-  // subtópicos candidatos do tópico e nenhuma outra fonte aponta outro nó único.
+  // TL (fechamento E5): voto do modelo local com confiança alta (as duas ordens concordam) é um dos subtópicos candidatos e nenhuma
+  // outra fonte aponta outro nó único. Só aceita sozinho com ≥ 2 candidatos e em escola aprovada na medição cega (QA 2); senão, sugerido.
+  let modelOnly = '';
   if (!vote.chave && sources.modelo && vote.motivo !== 'fontes discordam') {
     const modelKey = items.find((item) => item.chave === sources.modelo!.trim())?.chave;
-    if (modelKey) vote = { chave: modelKey, sugerido: '', fontes: 'modelo (confiança alta)', motivo: '' };
+    if (modelKey) {
+      vote = { chave: modelKey, sugerido: '', fontes: 'modelo (confiança alta)', motivo: '' };
+      if (items.length < MODEL_MIN_CANDIDATES) modelOnly = `subtópico só do modelo com ${items.length} candidato (mínimo ${MODEL_MIN_CANDIDATES})`;
+      else if (!MODEL_ALONE_SCHOOLS.has(row.escola)) modelOnly = 'subtópico só do modelo em escola sem aprovação na medição cega (QA 2)';
+    }
   }
   const node = vote.chave ? items.find((item) => item.chave === vote.chave)! : undefined;
   // subtópico que migrou de um tópico antigo dividido: o tópico passa a ser o atual que o contém
@@ -816,7 +852,7 @@ export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: 
   const fontes = [fontesTopico, vote.fontes ? `subtópico: ${vote.fontes}` : ''].filter(Boolean).join('; ');
   if (node) {
     return { ...base, materia: subjectNode.materia, topico: finalTopic.topico, subtopico: node.subtopico, estado_materia: 'canonica', estado_topico: estadoTopico,
-      estado_subtopico: topicOk ? 'aceito' : 'sugerido', fontes, motivo: pending };
+      estado_subtopico: topicOk && !modelOnly ? 'aceito' : 'sugerido', fontes, motivo: [pending, modelOnly].filter(Boolean).join('; ') };
   }
   const suggested = vote.sugerido ? items.find((item) => item.chave === vote.sugerido) : undefined;
   return { ...base, materia: subjectNode.materia, topico: topicNode.topico, subtopico: suggested?.subtopico ?? '', estado_materia: 'canonica',
@@ -894,4 +930,11 @@ export function report(tree: Tree, mapped: Mapped[], fora: Array<{ materia: stri
   for (const f of fora) lines.push(`- **${f.materia}** (${f.n}): ${f.motivo}`);
   if (tree.excluidas.length) lines.push('', `Linhas do programa fora da árvore: ${tree.excluidas.length} (referências bibliográficas, não são conteúdo).`);
   return lines.join('\n') + '\n';
+}
+
+/** Sinal de subitens na célula do edital: ≥ 2 marcadores "a) b)" ou ≥ 2 cabeçalhos "nome: …". */
+export function subitemSignal(text: string) {
+  const letters = (text.match(/(^|[\s,;])[a-z]\)\s/gu) ?? []).length;
+  const heads = (text.match(/(^|[,;]\s*(e\s+)?)\p{L}[\p{L} ]{2,30}:\s/gu) ?? []).length;
+  return letters >= 2 ? `${letters} marcadores a) b)` : heads >= 2 ? `${heads} cabeçalhos "nome:"` : '';
 }

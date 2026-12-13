@@ -12,12 +12,13 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEditions, table } from './build.js';
-import { artifacts, buildTree, cleanText, remapKey, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
+import { artifacts, subitemSignal, buildTree, cleanText, remapKey, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
 import { fold } from './subjects.js';
 
 const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[;"\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
 const csv = (header: string[], rows: unknown[][]) => '﻿' + [header, ...rows].map((row) => row.map(cell).join(';')).join('\n') + '\n';
 const slug = (name: string) => fold(name).toLowerCase().replace(/ /g, '-');
+const singleTotal: Record<string, number> = {};
 const ENGLISH = /INGLES|INGLESA/;
 
 async function main() {
@@ -244,6 +245,23 @@ async function main() {
       return [row.id, row.edicao, row.materia, row.topico, items.map((node) => `${node.chave} :: ${node.subtopico}`).join(' || ')];
     }).filter((line) => line[4]);
     await write(`modelo-entrada-${name}.csv`, csv(['id', 'edicao', 'materia', 'topico', 'candidatos'], entrada));
+    // QA 2 (CIAGA Termologia): tópico com 1 candidato numa edição em que a linha do edital mostra subitens → extração incompleta
+    const single = tree.nodes.filter((node) => node.topico && !node.subtopico && !node.historico).flatMap((topic) => {
+      const items = tree.nodes.filter((node) => node.subtopico && node.chave.startsWith(`${topic.chave} > `));
+      const editionsOne = topic.edicoes.filter((ed) => items.filter((item) => item.edicoes.includes(ed)).length === 1);
+      if (!editionsOne.length) return [];
+      const signals = topic.origens.map((origin) => {
+        const [file, line] = origin.split(':');
+        const text = files.get(file!)?.[Number(line) - 2]?.subtopico ?? '';
+        return subitemSignal(text);
+      }).filter(Boolean);
+      if (!signals.length) return [];
+      const n = mapped.filter((row) => row.materia === topic.materia && row.topico === topic.topico).length;
+      const cands = [...new Set(editionsOne.map((ed) => items.find((item) => item.edicoes.includes(ed))!.subtopico))];
+      return [[escola, topic.materia, topic.topico, editionsOne.join(' | '), cands.join(' | '), [...new Set(signals)].join(' | '), topic.origens.slice(0, 4).join(' | '), n]];
+    });
+    singleTotal[escola] = single.length;
+    await write(`candidato-unico-${name}.csv`, csv(['escola', 'materia', 'topico', 'edicoes_com_1_candidato', 'candidato', 'sinal_no_edital', 'origens', 'questoes_no_topico'], single));
     // conferência de texto (Júnior): palavras longas fora do vocabulário nos nomes da árvore
     const suspects = new Map<string, Set<string>>();
     for (const node of tree.nodes) for (const word of unknownWords([node.materia, node.topico, node.subtopico].join(' '), vocab)) {
@@ -262,6 +280,7 @@ async function main() {
       palavrasSuspeitas: suspects.size, historicos: tree.nodes.filter((n) => n.historico).length, alertasSemelhanca: alerts.length, alertasLongos: longs.length, reparticao: tree.reparticao.length, remanejados: tree.remanejados.length, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
       reatribuidas: { entrada: movedIn.length, saida: movedOut.length, duplicatas: movedIn.filter((row) => row.estado_materia === 'duplicata').length,
         possiveisDuplicatas: movedIn.filter((row) => /possível duplicata/.test(row.motivo)).length },
+      candidatoUnicoComSubitens: singleTotal[escola],
       fora,
     };
   }

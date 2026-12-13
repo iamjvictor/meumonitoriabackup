@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { amostra, caminho, estrutura, markdown, problemas, resumo, type Linha } from './estrutura-final.js';
+import { amostra, amostraV2, caminho, estrutura, markdown, problemas, resumo, type Linha } from './estrutura-final.js';
 
 const L = (id: string, over: Partial<Linha> = {}): Linha => ({ id, escola: 'EEAR', edicao: 'E1', materia: 'Física', topico: 'Ondas', subtopico: 'Som',
   estado_materia: 'canonica', estado_topico: 'aceito', estado_subtopico: 'aceito', decisao: 'aceito', ...over });
@@ -40,4 +40,15 @@ test('amostra cega: só subtópicos aceitos, estratificada, ≥ 1 por escola, de
   assert.deepEqual(by, { CFN: 1, EEAR: 16, ESA: 3 });
   assert.deepEqual(amostra(rows, 20, 'x').map((r) => r.id), a.map((r) => r.id));
   assert.equal(amostra(rows.slice(0, 3), 50, 'x').length, 3, 'pool menor que n');
+});
+
+test('amostra v2: N fora da EEAR + M da EEAR; tira a amostra anterior só se sobrar o bastante', () => {
+  const rows = [...Array.from({ length: 30 }, (_, i) => L(`e${i}`)), ...Array.from({ length: 8 }, (_, i) => L(`c${i}`, { escola: 'CIAGA' })),
+    ...Array.from({ length: 4 }, (_, i) => L(`n${i}`, { escola: 'CN' }))];
+  const { sample } = amostraV2(rows, 60, 20, 'x', new Set(['c0', 'e0']));
+  assert.equal(sample.filter((r) => r.escola !== 'EEAR').length, 12, 'menos de 60 fora da EEAR: usa todos, inclusive os já medidos');
+  const eear = sample.filter((r) => r.escola === 'EEAR');
+  assert.equal(eear.length, 20);
+  assert.ok(!eear.some((r) => r.id === 'e0'), 'EEAR com sobra: tira o já medido');
+  assert.equal(new Set(sample.map((r) => r.id)).size, sample.length);
 });
