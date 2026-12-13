@@ -12,8 +12,12 @@ import { table, parseEditions } from './build.js';
 import { specialtyMatches } from './counts.js';
 import type { Edition, Prova } from './link.js';
 import { canonicalBankSubject, fold, mapToEdital } from './subjects.js';
+import { readdir } from 'node:fs/promises';
 
 export const VERSAO = 'E1-v8';
+export const VERSAO_STAGING = 'E4-v8';
+/** Decisões finais (critério de "auditado": toda questão termina numa delas, com motivo legível quando não é aceito). */
+export const FINAIS = new Set<Decisao>(['aceito', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital']);
 export type Decisao = 'aceito' | 'revisao_humana' | 'imagem' | 'idioma_misto' | 'sem_edital' | 'nao_processado';
 const DECISOES = new Set<Decisao>(['aceito', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital', 'nao_processado']);
 
@@ -135,6 +139,16 @@ export function consolidate(input: {
   return rows;
 }
 
+/** Critério de "auditado" (TL): nenhuma questão nao_processado; toda não aceita com motivo_pendencia legível. */
+export function assertAuditado(rows: BaseRow[]) {
+  const pending = rows.filter((row) => !FINAIS.has(row.decisao_topico as Decisao));
+  if (pending.length) throw new Error(`base não auditada: ${pending.length} questão(ões) sem decisão final (ex.: ${pending[0]!.id} = ${pending[0]!.decisao_topico})`);
+  const silent = rows.filter((row) => row.decisao_topico !== 'aceito' && row.motivo.trim().length < 5);
+  if (silent.length) throw new Error(`base não auditada: ${silent.length} pendência(s) sem motivo legível (ex.: ${silent[0]!.id})`);
+}
+export const origem = (row: BaseRow) => (row.id.startsWith('pa-') ? 'staging_e4' : 'banco');
+export const motivoPendencia = (row: BaseRow) => (row.decisao_topico === 'aceito' ? '' : row.motivo);
+
 // ---------- contas por prova ----------
 export type ContaRow = { escola: string; ano: string; prova: string; edicao: string; materia: string; previsto: number | null; banco: number;
   distintas: number; diferenca: number | null; estado: string; causa: string };
@@ -178,10 +192,12 @@ const csv = (header: string[], rows: unknown[][]) => '﻿' + [header, ...rows].m
 
 async function main() {
   const { values } = parseArgs({ options: {
-    entrada: { type: 'string' }, vinculo: { type: 'string' }, proposta: { type: 'string' }, 'qc-confirmadas': { type: 'string' },
+    entrada: { type: 'string' }, vinculo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'qc-confirmadas': { type: 'string' },
+    staging: { type: 'string' }, 'qc-dir': { type: 'string' }, 'exigir-auditado': { type: 'boolean' },
     edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' }, anterior: { type: 'string' },
   } });
   for (const name of ['entrada', 'vinculo', 'proposta', 'qc-confirmadas', 'edicoes', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
+  if (values.staging && !values['qc-dir']) throw new Error('--staging exige --qc-dir (assuntos do QC das questões novas)');
   const sources: Record<string, string> = {};
   const read = async (path: string) => { const text = await readFile(path, 'utf8'); sources[basename(path)] = createHash('sha256').update(text).digest('hex'); return text; };
   const vinculo = table(await read(join(values.vinculo!, 'vinculo-questao-edital.csv')));
@@ -190,13 +206,33 @@ async function main() {
     const row = JSON.parse(line) as { id: string; subject: string; topic?: string | null; subtopic?: string | null };
     return [row.id, { subject: row.subject, topic: [row.topic, row.subtopic].filter(Boolean).join(' > ') }] as const;
   }));
-  const proposta = new Map(table(await read(values.proposta!)).map((row) => [row.id!, row]));
+  // Propostas em ordem: a última vence (ex.: proposta cumulativa do Pleno + CSV de atualização do híbrido nas nao_processado).
+  const proposta = new Map<string, Record<string, string>>();
+  for (const path of values.proposta!) for (const row of table(await read(path))) proposta.set(row.id!, row);
   const qcConfirmed = new Map(table(await read(values['qc-confirmadas']!)).map((row) => [row.id!, row]));
   const editions = parseEditions(await read(values.edicoes!));
   const files = new Map(await Promise.all((values.programa ?? []).map(async (path) => [basename(path), table(await read(path))] as const)));
 
-  const rows = consolidate({ vinculo, items, proposta, qcConfirmed, editions, files });
-  if (rows.length !== items.size) throw new Error(`Base com ${rows.length} linhas; banco tem ${items.size}`);
+  const bankRows = consolidate({ vinculo, items, proposta, qcConfirmed, editions, files });
+  if (bankRows.length !== items.size) throw new Error(`Base com ${bankRows.length} linhas; banco tem ${items.size}`);
+  let stagingCount = 0;
+  if (values.staging) {
+    const { stagingRows } = await import('./staging.js');
+    const records = (await read(values.staging)).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const qc = new Map<string, { disc: string; assuntos: string }>();
+    for (const name of (await readdir(values['qc-dir']!)).filter((n) => /^qc_.*_b\d+\.json$/.test(n)).sort()) {
+      for (const item of JSON.parse(await readFile(join(values['qc-dir']!, name), 'utf8')) as Array<{ q: string; disc?: string; assuntos?: string }>) {
+        qc.set(item.q, { disc: item.disc ?? '', assuntos: String(item.assuntos ?? '').replace(/^\[|\]$/g, '').split(/'\s*,\s*'/).map((a) => a.replace(/^'|'$/g, '')).join(' | ') });
+      }
+    }
+    const staged = stagingRows({ records, editions, files, qc, versao: VERSAO_STAGING });
+    stagingCount = staged.length;
+    bankRows.push(...staged);
+  }
+  const rows = bankRows;
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error('id duplicado entre banco e staging');
+  const naoProcessado = rows.filter((row) => row.decisao_topico === 'nao_processado').length;
+  if (values['exigir-auditado']) assertAuditado(rows);
   const contaRows = contas(conferencia);
   const totalBank = contaRows.reduce((sum, row) => sum + row.banco, 0);
   if (totalBank !== items.size) throw new Error(`Contas somam ${totalBank}; banco tem ${items.size}`);
@@ -206,6 +242,7 @@ async function main() {
   const write = (name: string, text: string) => writeFile(join(saida, name), text, { mode: 0o600, flag: 'wx' });
   const header = ['id', 'escola', 'prova', 'ano', 'edicao_edital', 'confianca_vinculo', 'materia_atual', 'materia_proposta', 'regra_materia', 'topico_atual',
     'topico_proposto', 'linha_edital_id', 'decisao_topico', 'fonte_topico', 'motivo', 'qc_confirmado', 'versao'] as const;
+  const outHeader = ['origem', ...header, 'motivo_pendencia'];
   const count = (list: BaseRow[], key: (row: BaseRow) => string) => {
     const out: Record<string, number> = {};
     for (const row of list) out[key(row)] = (out[key(row)] ?? 0) + 1;
@@ -223,7 +260,8 @@ async function main() {
       distintasComPrevisto: quantified.reduce((s, r) => s + r.distintas, 0), bate: quantified.filter((r) => r.diferenca === 0).length,
       faltam: quantified.filter((r) => r.diferenca! < 0).reduce((s, r) => s - r.diferenca!, 0), sobram: quantified.filter((r) => r.diferenca! > 0).reduce((s, r) => s + r.diferenca!, 0) };
   };
-  const summary = { versao: VERSAO, sources, linhas: rows.length, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),
+  const summary = { versao: VERSAO, sources, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
+    auditado: naoProcessado === 0, porOrigem: { banco: count(rows.filter((r) => origem(r) === 'banco'), (r) => r.decisao_topico), staging_e4: count(rows.filter((r) => origem(r) === 'staging_e4'), (r) => r.decisao_topico) }, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),
     fonte: count(rows, (row) => row.fonte_topico || '(nenhuma)'), contas: { geral: contaTotals(contaRows),
       porEscola: Object.fromEntries([...new Set(contaRows.map((r) => r.escola))].sort().map((s) => [s, contaTotals(contaRows.filter((r) => r.escola === s))])) } };
 
@@ -252,12 +290,12 @@ async function main() {
     md.push(`| ${r.materia.replaceAll('|', '/')} | ${r.previsto ?? '—'} | ${r.banco} | ${r.distintas} | ${r.diferenca ?? '—'} | ${r.estado} |`);
   }
   await Promise.all([
-    write('base-reclassificada-proposta.csv', csv([...header], rows.map((row) => header.map((key) => row[key])))),
+    write('base-reclassificada-proposta.csv', csv(outHeader, rows.map((row) => [origem(row), ...header.map((key) => row[key]), motivoPendencia(row)]))),
     write('contas-por-prova.csv', contaCsv),
     write('contas-por-prova.md', md.join('\n') + '\n'),
     write('resumo-base-reclassificada.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
-  console.log(JSON.stringify({ linhas: rows.length, decisao: summary.decisao, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
+  console.log(JSON.stringify({ linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

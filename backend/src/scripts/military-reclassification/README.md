@@ -73,3 +73,18 @@ node --import tsx src/scripts/military-reclassification/edital-link/base-reclass
 - Tópico: `sem edital do ano` → `sem_edital`; vínculo ambíguo/pendente → `revisao_humana`; questão em `qc_confirmadas` → assunto do QC mapeado à linha do edital (mesma regra do híbrido: stems do assunto mais específico ⊆ linha da disciplina, no máximo 3 empates); uma linha só → `aceito`, senão `revisao_humana`, e diverge do aceito do híbrido → `revisao_humana` (`fonte_topico=qconcursos_confirmado`); demais vinculadas usam a proposta do Pleno (`fora_do_programa` → `revisao_humana`); id sem proposta → `nao_processado`.
 - Asserts: total = banco, ids únicos, `qconcursos_confirmado` só para ids confirmados, `aceito` sempre com linha. Rodar de novo a cada atualização de `reclassificacao-proposta.csv`.
 - `contas-por-prova.md/.csv`: escola → ano → prova → matéria com previsto, banco, distintas, diferença e causa provável (prova parcial quando <50% da prova está no banco; duplicadas; ausentes/anuladas não se distinguem sem gabarito).
+
+### E4 na base: questões novas, critério de "auditado" e revisão em lote
+
+```bash
+node --import tsx src/scripts/military-reclassification/edital-link/base-reclassificada.ts \
+  ... --proposta reclassificacao-proposta.csv [--proposta atualizacao-hibrido.csv] \
+  --staging provas-antigas/extraidas/questoes-staging.jsonl --qc-dir qconcursos [--exigir-auditado] --saida /caminho/novo
+node --import tsx src/scripts/military-reclassification/edital-link/revisao-grupos.ts \
+  --base base-reclassificada-proposta.csv --fila reclassificacao-fila-revisao.csv --programa aeronautica.csv [...] --saida /caminho/novo
+```
+
+- `--staging` (`edital-link/staging.ts`): só as questões novas do E4 (`nova`/`nova_com_qc`, versão canônica do caderno) entram, com `origem=staging_e4` e id = `id_staging`. Edição = nome igual ao do caderno no catálogo v8, senão a única edição da escola (e família, na EEAR) com o mesmo ano de aplicação; sem edição → `sem_edital`. Matéria = do edital (`mapToEdital`; EAGS: matéria da especialidade → `Específica: <especialidade>`). Tópico sugerido = assunto do QC (só `nova_com_qc`) numa única linha do programa. Figura → `imagem`; OCR, fórmula linearizada, alternativas incompletas, gabarito pendente/sem rótulo → `revisao_humana` com o motivo; `aceito` só com extração limpa, QC casado em ≥80% do texto e uma linha do edital. O staging é lido só para metadados (nenhum enunciado na saída).
+- `--proposta` aceita vários arquivos (o último vence por id): proposta cumulativa + CSV de atualização do híbrido.
+- Saída ganha `origem` e `motivo_pendencia` (vazio só no `aceito`). **Auditado** = toda questão (banco + E4) numa decisão final (`aceito`, `revisao_humana`, `imagem`, `idioma_misto`, `sem_edital`), zero `nao_processado` e motivo legível em toda pendência: `assertAuditado` (teste em `staging.test.ts`); `--exigir-auditado` faz a CLI falhar se não for.
+- `revisao-grupos.ts`: fila = `revisao_humana` + `imagem` + `idioma_misto`. Grupo = escola + matéria do edital + tópico do banco (nas novas, o assunto do QC sugerido). Por grupo: tipo de pendência principal, linha sugerida (1ª candidata do híbrido; nas novas, a do QC) e parcela, decisão sugerida e quantas questões ela resolve (linha com ≥70% do grupo, ou pendência do mesmo tipo para o grupo inteiro). `planilha-revisao-grupos.csv` (coluna `aprovar (sim/nao)` para o usuário), `revisao-grupos-ids.csv` (id → grupo) e o resumo com quantos grupos cobrem 80% da fila, também na leitura mais grossa (escola + matéria + tipo de pendência). Asserts: grupos somam a fila e nenhuma questão em dois grupos.
