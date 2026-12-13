@@ -146,3 +146,35 @@ test('combo: pagamento libera curso + monitor pela porta; estorno revoga os dois
     assert.deepEqual(calls, [`grant:${c.ids.monitor}`, `revoke:${c.ids.monitor}`]); assert.equal((await c.enrollment())!.status, 'REVOKED');
   } finally { await c.cleanup(); }
 });
+
+test('A1: manual curta + compra paga => acesso até o fim do pago; estorno devolve a manual; manual nunca encurta o pago', { skip }, async () => {
+  const c = await setup();
+  try {
+    const manualEnd = new Date(Date.now() + 10 * 86400_000);
+    await c.grant.grantCourseEnrollment(c.prisma as never, { studentId: c.ids.student, courseId: c.ids.course, endsAt: manualEnd });
+    const { purchase } = await c.intent();
+    await ev(c.prisma, c.svc, purchase, 'PAID', new Date().toISOString(), { providerPaymentId: 'pay_a1' });
+    const paid = (await c.enrollment())!;
+    assert.ok(paid.endsAt!.getTime() > Date.now() + 360 * 86400_000, 'pagou 12 meses, tem 12 meses'); assert.equal(paid.purchaseId, purchase.id); assert.equal(paid.baseSource, 'MANUAL');
+    // nova concessão manual MAIS CURTA não encurta o pago
+    await c.grant.grantCourseEnrollment(c.prisma as never, { studentId: c.ids.student, courseId: c.ids.course, endsAt: new Date(Date.now() + 5 * 86400_000) });
+    assert.ok((await c.enrollment())!.endsAt!.getTime() > Date.now() + 360 * 86400_000);
+    await ev(c.prisma, c.svc, purchase, 'REFUNDED', new Date(Date.now() + 1000).toISOString());
+    const back = (await c.enrollment())!;
+    assert.equal(back.status, 'ACTIVE'); assert.equal(back.source, 'MANUAL'); assert.equal(back.purchaseId, null); assert.equal(back.baseSource, null);
+    assert.equal(back.endsAt!.getTime(), manualEnd.getTime()); // exatamente o acesso manual de antes
+  } finally { await c.cleanup(); }
+});
+
+test('A2: manual vencida (ACTIVE com fim no passado) + compra paga => reativa a partir de agora; estorno revoga', { skip }, async () => {
+  const c = await setup();
+  try {
+    await c.prisma.videoCourseEnrollment.create({ data: { studentId: c.ids.student, courseId: c.ids.course, status: 'ACTIVE', startsAt: new Date(Date.now() - 60 * 86400_000), endsAt: new Date(Date.now() - 86400_000), source: 'MANUAL' } });
+    const { purchase } = await c.intent();
+    await ev(c.prisma, c.svc, purchase, 'PAID', new Date().toISOString(), { providerPaymentId: 'pay_a2' });
+    const e = (await c.enrollment())!;
+    assert.equal(e.status, 'ACTIVE'); assert.equal(e.source, 'PURCHASE'); assert.ok(e.endsAt!.getTime() > Date.now() + 360 * 86400_000); assert.ok(e.startsAt.getTime() > Date.now() - 60_000);
+    await ev(c.prisma, c.svc, purchase, 'REFUNDED', new Date(Date.now() + 1000).toISOString());
+    assert.equal((await c.enrollment())!.status, 'REVOKED'); // vencida não volta
+  } finally { await c.cleanup(); }
+});

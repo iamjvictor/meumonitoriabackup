@@ -2245,6 +2245,9 @@ model VideoCourseEnrollment {
   /// MANUAL (concessão do professor/admin) | PURCHASE (compra confirmada). Só PURCHASE é revogada por estorno/cancelamento.
   source    String    @default("MANUAL")
   purchaseId String?  @unique @map("purchase_id") @db.Uuid
+  /// Quando uma compra paga ESTENDE uma matrícula ativa que já existia (ex.: manual de 10 dias), guarda o estado anterior para o estorno devolver exatamente isso.
+  baseSource   String?   @map("base_source")
+  baseEndsAt   DateTime? @map("base_ends_at")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
