@@ -7,12 +7,15 @@ from __future__ import annotations
 DPI = 200  # 300 dpi fica ~50x mais lento no Vision sem ganho visível
 
 
-def ocr_page_lines(page, page_index: int, line_cls, normalize, languages=('pt-BR', 'en-US')):
+def ocr_page_lines(page, page_index: int, line_cls, normalize, languages=('pt-BR', 'en-US'), clip=None):
+    """`clip` (x0, y0, x1, y1 em pt) lê só um pedaço da página, ex.: uma coluna — o Vision junta linhas de colunas vizinhas."""
     import Quartz  # noqa: F401  (carrega CoreGraphics)
     import Vision
     from Foundation import NSData
 
-    pix = page.get_pixmap(dpi=DPI)
+    import fitz  # type: ignore
+    rect = fitz.Rect(*clip) if clip else page.rect
+    pix = page.get_pixmap(dpi=DPI, clip=rect)
     png = pix.tobytes('png')
     data = NSData.dataWithBytes_length_(png, len(png))
     handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(data, None)
@@ -23,7 +26,7 @@ def ocr_page_lines(page, page_index: int, line_cls, normalize, languages=('pt-BR
     ok, error = handler.performRequests_error_([request], None)
     if not ok:
         raise RuntimeError(f'OCR falhou na página {page_index + 1}: {error}')
-    width, height = page.rect.width, page.rect.height
+    width, height = rect.width, rect.height
     out = []
     for obs in request.results() or []:
         candidate = obs.topCandidates_(1)
@@ -33,9 +36,9 @@ def ocr_page_lines(page, page_index: int, line_cls, normalize, languages=('pt-BR
         if not text:
             continue
         box = obs.boundingBox()  # normalizado, origem embaixo à esquerda
-        x0 = box.origin.x * width
-        x1 = (box.origin.x + box.size.width) * width
-        y1 = (1 - box.origin.y) * height
+        x0 = rect.x0 + box.origin.x * width
+        x1 = rect.x0 + (box.origin.x + box.size.width) * width
+        y1 = rect.y0 + (1 - box.origin.y) * height
         y0 = y1 - box.size.height * height
         # posição de cada caractere aproximada pela largura média (suficiente para achar marcadores de alternativa)
         step = (x1 - x0) / max(1, len(text))

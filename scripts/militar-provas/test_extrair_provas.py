@@ -158,6 +158,66 @@ class EearTest(unittest.TestCase):
         self.assertEqual(counts['repetida_no_staging'], 1)
 
 
+class EnTest(unittest.TestCase):
+    class FakeOcr:
+        DPI = 200
+
+    def test_marcador_ocr_e_completa_marcador_perdido_na_coluna(self):
+        en = E.PROFILES['en_ocr']
+        self.assertEqual(E.split_alternatives('(D} 30', en.alternative), [('D', '30')])
+        self.assertEqual(E.split_alternatives('(В) 10,7/4', en.alternative), [('B', '10,7/4')])  # B cirílico do OCR
+        self.assertEqual(E.split_alternatives('Açúcar (A) e do morro', en.alternative), [(None, 'Açúcar (A) e do morro')])
+        full = [line('(A)', 26, 111), line('27', 46, 113), line('(B)', 26, 125), line('(C)', 26, 135), line('29', 46, 136)]
+        cols = [line('(A) 27', 26, 113), line('(B) 28', 26, 124), line('29', 46, 136)]
+
+        class Page:
+            rect = type('R', (), {'width': 595.0, 'height': 842.0})()
+
+        original = E.ocr_page_lines_cached
+        E.ocr_page_lines_cached = lambda ocr, doc, index, clip=None: list(full if clip is None else (cols if clip[0] == 0 else []))
+        try:
+            got = [l.text for l in E.ocr_columns(self.FakeOcr, [Page()], 0, 297.5)]
+        finally:
+            E.ocr_page_lines_cached = original
+        self.assertEqual(got, ['(A) 27', '(B) 28', '(C) 29'])
+
+    def test_estrutura_do_edital_e_recorte_da_questao(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = os.path.join(tmp, 'provas-antigas')
+            os.makedirs(raiz)
+            with open(os.path.join(tmp, 'estrutura-provas-edital.csv'), 'w', encoding='utf-8') as handle:
+                handle.write('escola;edicao;modalidade_especialidade;dia_fase;materia;n_objetivas;n_discursivas;url;localizador;confianca\n'
+                             'Escola Naval;CPAEN 2025;Comum;1º dia;Matemática;22;0;u;l;alta\nEscola Naval;CPAEN 2025;Comum;1º dia;Inglês;18;0;u;l;alta\n')
+            got, note = E.edital_structure(raiz, 'Escola Naval', 'CPAEN 2026')
+            self.assertEqual(got, {'1º dia': [('Matemática', 22), ('Inglês', 18)]})
+            self.assertIn('CPAEN 2026 sem estrutura', note)
+            self.assertEqual(E.edital_structure(raiz, 'Escola Naval', 'CPAEN 2025')[1], 'estrutura do edital CPAEN 2025')
+        page = type('P', (), {'rect': type('R', (), {'width': 595.0, 'height': 842.0})()})()
+        q = E.Question(7, [0], (0, 700), lines=[line('texto', 30, 720), line('(A) 1', 30, 760), line('(B) 2', 310, 40)])
+        crops = E.question_crops([page], q, 297.5)
+        self.assertEqual([(c['pagina'], c['bbox'][0]) for c in crops], [(1, 0), (1, 297.5)])
+
+
+class ImeEfommEsaTest(unittest.TestCase):
+    def test_gabarito_por_pares_e_cloze_lado_a_lado(self):
+        words = [(100, 50, 110, 60, '1'), (150, 50, 160, 60, 'B'), (300, 50, 310, 60, '16'), (350, 51, 360, 61, 'ANULADA'), (100, 70, 110, 80, '2')]
+        self.assertEqual(E.pair_answers(words), {1: 'B', 16: 'anulada'})
+        ime = E.PROFILES['ime']
+        lines = [line('21ª QUESTÃO', 30, 100), line('22ª QUESTÃO', 200, 100), line('(A) Ahead', 30, 120), line('(A) passionless', 200, 120),
+                 line('(B) Meanwhile', 30, 132), line('(B) struck', 200, 132), line('23ª QUESTÃO', 30, 300)]
+        order = [l.text for l in E.grid_reorder(lines, ime)]
+        self.assertEqual(order, ['21ª QUESTÃO', '(A) Ahead', '(B) Meanwhile', '22ª QUESTÃO', '(A) passionless', '(B) struck', '23ª QUESTÃO'])
+        self.assertEqual(E.question_start(line('42 Questão', 30, 10), E.PROFILES['efomm_ocr'], 4)[0], 4)  # "4ª" lido como "42"
+        self.assertIsNone(E.question_start(line('42 Questão', 30, 10), E.PROFILES['efomm_ocr'], 5))
+
+    def test_resposta_da_solucao_oficial_esa(self):
+        for text, letter in [('Solução da questão : alternativa (C).', 'C'), ('Justificativa da solução da questão (D).', 'D'),
+                             ('Alternativa: ( B )', 'B'), ('Logo, a resposta é a letra E.', 'E')]:
+            m = E.ESA_ANSWER.search(text)
+            self.assertEqual((m.group(1) or m.group(2)).upper(), letter, text)
+        self.assertIsNone(E.ESA_ANSWER.search('Solução da questão'))
+
+
 PILOT = os.path.expanduser('~/OpenBot/Shared/Specs/militar-20261212/provas-antigas')
 
 
