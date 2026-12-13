@@ -16,15 +16,25 @@ def _linhas(v):
 
 def _manual(csvname, prefixo, esp, escola, rotulo):
     """Edições que o program_for não cobre (ex.: CFOAV 2027, CPCAR 2025): resolve pelo prefixo real do título no CSV."""
-    from escala_lib import _first
-    p = _first([csvname], [prefixo], [esp])
+    from escala_lib import _first, _edicoes
+    esps = [esp] if esp else _geral_esps(csvname, prefixo)
+    p = _first([csvname], [prefixo], esps)
     return dict(p, escola=escola, edicao_edital=rotulo) if p else None
+
+def _geral_esps(csvname, prefixo):
+    """Especialidade comum/geral da edição (título começa por `prefixo`): nunca Música/Saúde/especialidades técnicas."""
+    from escala_lib import _edicoes
+    cand = [b for a, b in _edicoes(csvname) if a.startswith(prefixo)]
+    ok = [b for b in cand if re.search(r'comum|geral|mesmo exame', b, re.I) and not re.search(r'm[uú]sic|sa[uú]de|enferm', b, re.I)]
+    return ok or cand
 
 # família -> (escola, gerador do rótulo de edição por ano, especialidade, extras manuais [(ano, csv, prefixo, esp, rotulo)])
 FAMILIAS = {
-    'CFOAV': ('AFA', lambda y: f'CFOAV {y}', '', [(2027, 'aeronautica.csv', '2027 (IE 2027', 'Aviador/Intendente/Infantaria (mesmo exame)', 'CFOAV 2027')]),
+    'CFOAV': ('AFA', lambda y: f'CFOAV {y}', '', [(2027, 'aeronautica.csv', '2027 (IE 2027', 'Aviador/Intendente/Infantaria (mesmo exame)', 'CFOAV 2027')]
+              + [(y, 'aeronautica.csv', f'CFOAV {y} ', None, f'CFOAV {y}') for y in range(2016, 2023)]),   # 2016–2022: edições novas do Júnior (títulos próprios)
     'CPCAR': ('EPCAR', lambda y: f'CPCAR {y}', '', [(2025, 'aeronautica.csv', '2025 (referência', 'Cadetes do Ar (CPCAR)', 'CPCAR 2025')]),
-    'CFGS': ('ESA', lambda y: f'CA {y} (CFGS {y + 1})', 'Geral', []),
+    'CFGS': ('ESA', lambda y: f'CA {y} (CFGS {y + 1})', 'Geral',
+             [(y, 'exercito.csv', pref, None, f'CA {y} (CFGS {y + 1})') for y, pref in ((2019, 'CFGS 2020-2021 (CA 2019'), (2020, 'CFGS 2021-2022 (CA 2020'), (2023, 'CFGS 2024-2025 (CA 2023'), (2025, 'CFGS 2026-2027 (CA 2025'))]),
     'ESPCEX': ('EsPCEx', lambda y: f'CA EsPCEx {y}/{(y + 1) % 100:02d}', '', []),
     'IME': ('IME', lambda y: f'CA CFG IME {y}/{(y + 1) % 100:02d}', '', []),
     'ITA': ('ITA', lambda y: f'ITA {y}', '', []),
@@ -34,11 +44,23 @@ FAMILIAS = {
 }
 ESCOLA_FAMILIA = {'AFA': 'CFOAV', 'EPCAR': 'CPCAR', 'ESA': 'CFGS', 'EsPCEx': 'ESPCEX', 'IME': 'IME', 'ITA': 'ITA', 'CFN': 'CFSDFN', 'CIAGA': 'EFOMM'}
 
-_cache = {}
+_cache = {}; _building = False
+def programa_real(row):
+    """program_for das edições novas (rodada 4: CFOAV 2016–22, ESA CA 2019/20/23/25 …): mesmo rótulo de edição das famílias do proxy. None se não há."""
+    if _building or row.get('estado') != 'vinculado': return None
+    ed, esc = row['edicao_edital'], row['escola']
+    for fam, (escola, fmt, esp, extras) in FAMILIAS.items():
+        if escola != esc: continue
+        if esc == 'ESA' and row.get('especialidade', '') not in ('Geral', ''): continue
+        for y, v, _ in edicoes(fam):
+            if fmt(y) == ed: return dict(v, escola=esc, edicao_edital=ed)
+    return None
+
 def edicoes(familia):
     """[(ano, v, catálogo {disc:[{registro,texto}]})] das edições disponíveis da família, em ordem de ano."""
+    global _building
     if familia in _cache: return _cache[familia]
-    escola, fmt, esp, extras = FAMILIAS[familia]; out = {}
+    escola, fmt, esp, extras = FAMILIAS[familia]; out = {}; _building = True
     for y in ANOS:
         v = program_for(_synth(escola, fmt(y), esp))
         if v:
@@ -49,6 +71,7 @@ def edicoes(familia):
         if v and y not in out:
             prog, n = _linhas(v)
             if n: out[y] = (y, v, prog)
+    _building = False
     _cache[familia] = [out[y] for y in sorted(out)]
     return _cache[familia]
 

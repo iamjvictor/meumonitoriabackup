@@ -48,7 +48,7 @@ class Entrega(unittest.TestCase):
         self.assertEqual(set(ids), {r['id'] for r in self.base}); self.assertEqual(len(ids), 3257)
     def test_todas_com_decisao_e_motivo(self):
         for r in self.rows:
-            self.assertIn(r['decisao'], ('aceito_proxy', 'revisao_humana')); self.assertTrue(r['motivo'].strip(), r['id']); self.assertEqual(r['fonte'], 'edital_proxy')
+            self.assertIn(r['decisao'], ('aceito_proxy', 'revisao_humana')); self.assertTrue(r['motivo'].strip(), r['id']); self.assertIn(r['fonte'], ('edital_proxy', 'edital_real_pendente'))
             if r['decisao'] == 'aceito_proxy':
                 self.assertEqual(r['confianca'], 'média'); self.assertTrue(r['edicao_proxy'] and r['distancia_anos'] != '' and r['topico'])
     def test_amostra_cega_do_qa(self):

@@ -33,11 +33,12 @@ def prepare(size=200):
         texto = ((d.get('texto_base') or '').strip() + '\n' + (d['enunciado'] or '')).strip()
         itens[d['id_staging']] = dict(id=d['id_staging'], statement_text=texto, alternatives=[{'text': str(v)} for v in (alts.values() if isinstance(alts, dict) else alts)],
                                       image_count=len(imgs or []), exam_year=d['ano_aplicacao'], subject=d.get('materia'), topic=None, subtopic=None)
-    mapa, catalog, sel, sem = {}, {}, [], {}
+    mapa, catalog, sel, sem, real = {}, {}, [], {}, {}
     for r in sem_edital():
         row = vinc.get(r['id'], {})
         esc, why = pl.escolher(r['escola'], r['ano'], r['prova'], row.get('especialidade', ''), row.get('familia', ''))
         if not esc: sem[r['id']] = why; continue
+        if esc['distancia'] == 0: real[r['id']] = dict(familia=esc['familia'], edicao_real=esc['v']['edicao'].strip()); continue  # já tem edital real (rodada 4): o híbrido roda contra o programa real, não contra proxy
         key = program_key(esc['v'])
         if key not in catalog: catalog[key] = build_program(read_csv(esc['v']['csv']), esc['v'])
         mapa[r['id']] = dict(familia=esc['familia'], edicao_proxy=esc['v']['edicao'].strip(), edicao_ano=esc['edicao_ano'], distancia=esc['distancia'], programa=key)
@@ -53,13 +54,13 @@ def prepare(size=200):
                 f.write(json.dumps({'id': d['id'], 'programa': key, 'escola': escola, 'ano': int(d['exam_year']),
                     'classificacao_atual': ' > '.join(p for p in (d.get('subject'), d.get('topic'), d.get('subtopic')) if p and p != 'None'),
                     'enunciado': d['statement_text'], 'alternativas': [a['text'] for a in d['alternatives']], 'possui_imagem': d['image_count'] > 0}, ensure_ascii=False, sort_keys=True) + '\n')
-    for name, obj in (('catalogo-escala.json', catalog), ('../mapa.json', dict(mapa=mapa, sem_proxy=sem))):
+    for name, obj in (('catalogo-escala.json', catalog), ('../mapa.json', dict(mapa=mapa, sem_proxy=sem, edital_real=real))):
         fd = os.open(os.path.join(PESC, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w') as f: json.dump(obj, f, ensure_ascii=False, indent=1, sort_keys=True)
     return len(sel), n_lotes, len(sem)
 
 def finalize():
-    base = {r['id']: r for r in sem_edital()}; M = json.load(open(MAPA)); mapa, sem = M['mapa'], M['sem_proxy']
+    base = {r['id']: r for r in sem_edital()}; M = json.load(open(MAPA)); mapa, sem, real = M['mapa'], M['sem_proxy'], M.get('edital_real', {})
     qc = load_qc(); decididos = {}
     for p in sorted(glob.glob(os.path.join(PESC, 'lote-*-bruto.jsonl')), key=lambda x: int(re.search(r'lote-(\d+)-', x).group(1))):
         n = re.search(r'lote-(\d+)-', p).group(1)
@@ -70,6 +71,7 @@ def finalize():
     for i, b in base.items():
         base_row = dict.fromkeys(COLS, ''); base_row.update(id=i, escola=b['escola'], ano=b['ano'], fonte='edital_proxy')
         if i in sem: rows.append(dict(base_row, decisao='revisao_humana', motivo=sem[i])); continue
+        if i in real: rows.append(dict(base_row, edicao_proxy=real[i]['edicao_real'], distancia_anos=0, familia=real[i]['familia'], decisao='revisao_humana', motivo='edital real do ano disponível (rodada 4): classificar pelo vínculo real, não por proxy', fonte='edital_real_pendente')); continue
         m = mapa[i]; base_row.update(edicao_proxy=m['edicao_proxy'], distancia_anos=m['distancia'], familia=m['familia'], aviso_distancia='sim' if m['distancia'] > pl.LONGE else '')
         d = decididos.get(i)
         if d is None: rows.append(dict(base_row, decisao='revisao_humana', motivo='aguardando classificação do modelo local')); continue

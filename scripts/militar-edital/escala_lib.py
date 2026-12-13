@@ -44,6 +44,13 @@ _CA_ESA = re.compile(r'^CA (\d{4}) \(CFGS (\d{4})\)$')
 _CFN = re.compile(r'^(C-FSD-FN|C-FSG-MU-CFN) (\d{4})$')
 _CPCAR = re.compile(r'^CPCAR (\d{4})$')
 def program_for(row):
+    """Programa pelo mapeamento original; se não houver, pelas edições da rodada 4 (proxy_lib.programa_real: mesmos rótulos das famílias)."""
+    v = _program_for_base(row)
+    if v: return v
+    import proxy_lib
+    return proxy_lib.programa_real(row)
+
+def _program_for_base(row):
     """Linha do vínculo -> seletor do programa nos CSVs de edital, ou None (estado != vinculado, ou edição sem catálogo: nunca inventa).
     A edição do vínculo (convenção do Sênior) é ligada ao título do CSV; o ano de aplicação/ingresso pode diferir do ano do título."""
     if row.get('estado') != 'vinculado': return None
@@ -87,7 +94,7 @@ def program_for(row):
     m = _CPCAR.match(ed)
     if m:
         p = _first(['aeronautica.csv'], [f'IE/EA CPCAR {m.group(1)}', f'CPCAR {m.group(1)} '], ['Cadetes do Ar (CPCAR)', 'Comum (todas)'])
-        return dict(p, **base) if p else None
+        if p: return dict(p, **base)
     if ed == 'CFOAV 2023':
         p = _first(['aeronautica.csv'], ['CFOAV 2023'], ['Comum (todas)'])
         return dict(p, **base) if p else None
