@@ -199,8 +199,8 @@ export function splitItems(input: string): Item[] {
   // rodapé de cópia do DOU / página impressa ("29/04/2026, 08", "Imprensa Nacional https") não é item
   // "E identificação…"/"E A Marinha": conjunção de quebra de frase sai; ". 41" no fim é número de página
   const clean = parts.map(unmask).map((part) => stripNumbering(part.replace(/\s*\d{2}\/\d{2}\/\d{4}.*$/u, '').replace(/\s*=+\s*P[AÁ]GINA\s*\d+\s*=+.*$/iu, '')
-    .replace(/\.\s*\d{1,3}\s*$/u, '')).replace(/^(E|Ou|e|ou)\s+(?=\p{L})/u, '').replace(/[,;]?\s+(e|ou)\s*$/iu, ''))
-    .filter((part) => part.length >= 3 && /\p{L}{3}/u.test(part) && !/https?:|www\.|Imprensa Nacional|Diário Oficial|^(Os|O) candidatos? (devem|deve|deverão|deverá)/iu.test(part));
+    .replace(/\s+\d+(\.\d+){2,}\.?\s*$/u, '').replace(/\.\s*\d{1,3}\s*$/u, '')).replace(/^(E|Ou|e|ou)\s+(?=[\p{L}“"'(•])/u, '').replace(/^[•·]\s*/u, '').replace(/[,;]?\s+(e|ou)\s*$/iu, ''))
+    .filter((part) => part.length >= 3 && /\p{L}{3}/u.test(part) && !/https?:|www\.|Imprensa Nacional|Diário Oficial|^(Os|O) candidatos? (devem|deve|deverão|deverá)|nota zero|Banca Examinadora|serão aplicad|provas? dissertativ|(primeira|segunda) fase|\(\p{L}+\) questões de|corretor(es)?\b|^\s*E?\s*\d+(\.\d+){2,}\s|respectivos originais|documentos informados|no item \d+(\.\d+)+/iu.test(part));
   const headed = clean.filter((part) => HEAD.test(part) && part.match(HEAD)![1]!.split(' ').length <= 7).length;
   const out: Item[] = [];
   for (const part of clean) {
@@ -312,9 +312,16 @@ export function buildTree(escola: string, editions: Edition[], files: ReadonlyMa
         const head = rest.match(HEAD);
         items = [...splitItems(head && fold(head[1]!) === fold(mat) ? head[2]! : rest), ...splitItems(sub)];
       }
-      topicRaw = stripNumbering(topicRaw).replace(/[,;]?\s+(e|ou)\s*$/iu, ''); // texto cortado na fonte ("…, com Sustenidos e")
+      topicRaw = stripNumbering(topicRaw).replace(/[,;]?\s+(e|ou)\s*$/iu, '').replace(/\.\s*\d{1,3}\s*$/u, ''); // texto cortado na fonte ("…, com Sustenidos e")
       const head = topicRaw.match(HEAD);
       if (head && head[1]!.split(' ').length <= 7) { items = [...splitItems(head[2]!), ...items]; topicRaw = stripNumbering(head[1]!); }
+      // linha sem nível de tópico (ITA/IME: "Campo Magnético. Ímãs. Lei de Ampère. …"): 1ª frase vira o tópico, as outras, subtópicos
+      // tópico truncado na fonte que é o começo do subtópico (ITA: "Campo magnético. Ímãs. Campo magnético produzido por uma co")
+      // só quando o corte caiu no meio de uma palavra (o tópico completo do edital termina em palavra inteira)
+      const whole = fold(topicRaw); const subFold = fold(sub);
+      if (sub && topicRaw.length >= 40 && subFold.length > whole.length && subFold.startsWith(whole) && /[A-Z0-9]/.test(subFold[whole.length]!)) { topicRaw = sub; items = []; }
+      const sentences = topicRaw.split(/\.\s+(?=\p{Lu})/u);
+      if (sentences.length >= 3 && topicRaw.length > 60) { items = [...splitItems(sentences.slice(1).join('. ')), ...items]; topicRaw = sentences[0]!.trim(); }
       if (!topicRaw || NOT_CONTENT.test(fold(topicRaw)) || NOT_CONTENT.test(fold(mat))) { excluidas.push({ origem, motivo: 'referência bibliográfica, não é conteúdo' }); return; }
       const topicFix = corrections.find((c) => fold(c.de) === fold(topicRaw) && c.para);
       const topico = titleCase(topicFix ? topicFix.para : topicRaw);
@@ -481,11 +488,37 @@ export type BaseInput = Record<'id' | 'escola' | 'prova' | 'edicao_edital' | 'ma
 export type Sources = { qc?: string | undefined; banco?: string | undefined; modelo?: string | undefined };
 export type Mapped = {
   id: string; escola: string; origem: string; edicao: string; materia: string; topico: string; subtopico: string;
-  estado_materia: 'canonica' | 'fora_do_edital' | 'sem_materia';
+  estado_materia: 'canonica' | 'fora_do_edital' | 'sem_materia' | 'duplicata';
   estado_topico: 'aceito' | 'sugerido' | 'pendente';
   estado_subtopico: 'aceito' | 'sugerido' | 'pendente' | 'nao_se_aplica';
   fontes: string; motivo: string;
+  /** prova reatribuída a outra escola (decisão registrada em origem-provas.csv) */
+  origem_reatribuida?: string; escola_original?: string;
+  /** id canônico da mesma questão já presente na escola de destino */
+  duplicata_de?: string;
 };
+
+/** Mesma questão: fim do enunciado (a pergunta; textos-base longos se repetem entre questões) e alternativas quase iguais. */
+export type QuestionText = { enunciado: string; alternativas: string };
+export const DUPLICATE = 0.98;
+export const POSSIBLE_DUPLICATE = 0.85;
+export function questionSimilarity(a: QuestionText, b: QuestionText) {
+  const x = fold(a.enunciado); const y = fold(b.enunciado);
+  if (!x || !y || Math.abs(x.length - y.length) > 0.2 * Math.max(x.length, y.length)) return 0;
+  return Math.min(spelling(x.slice(-500), y.slice(-500)), spelling(fold(a.alternativas).slice(0, 500), fold(b.alternativas).slice(0, 500)));
+}
+/** Para cada questão nova, a mais parecida entre as que já existem (cada existente casa com uma só). */
+export function matchDuplicates(incoming: ReadonlyMap<string, QuestionText>, existing: ReadonlyMap<string, QuestionText>) {
+  const pairs: Array<{ id: string; de: string; score: number }> = [];
+  for (const [id, q] of incoming) for (const [other, e] of existing) {
+    const score = questionSimilarity(q, e);
+    if (score >= POSSIBLE_DUPLICATE) pairs.push({ id, de: other, score });
+  }
+  pairs.sort((a, b) => b.score - a.score);
+  const out = new Map<string, { de: string; score: number }>(); const taken = new Set<string>();
+  for (const pair of pairs) if (!out.has(pair.id) && !taken.has(pair.de)) { out.set(pair.id, { de: pair.de, score: pair.score }); taken.add(pair.de); }
+  return out;
+}
 
 // subtópico: só o nome (a descrição junta vários conteúdos e gerava falso positivo, ex.: probabilidade em "Sequências")
 const nodeText = (node: Node, all: Node[]) => node.subtopico ? node.subtopico
@@ -621,10 +654,10 @@ export function counts(mapped: Mapped[]) {
 
 /** Reconciliação: matérias canônicas + fora do edital + sem matéria = total da escola. */
 export function reconcile(mapped: Mapped[]) {
-  const parts = { canonica: 0, fora_do_edital: 0, sem_materia: 0 };
+  const parts = { canonica: 0, fora_do_edital: 0, sem_materia: 0, duplicata: 0 };
   for (const row of mapped) parts[row.estado_materia]++;
   const total = mapped.length;
-  if (parts.canonica + parts.fora_do_edital + parts.sem_materia !== total) throw new Error('soma por escola não bate com o total');
+  if (parts.canonica + parts.fora_do_edital + parts.sem_materia + parts.duplicata !== total) throw new Error('soma por escola não bate com o total');
   return { total, ...parts };
 }
 
@@ -640,7 +673,8 @@ export function report(tree: Tree, mapped: Mapped[], fora: Array<{ materia: stri
   const fmt = (key: string) => { const x = c.get(key); return x ? `${x.classificadas} classificadas, ${x.pendentes} pendentes` : '0 questões'; };
   const lines = [`# Árvore canônica — ${tree.escola}`, '',
     `Edições do edital: ${tree.edicoes.join(', ')}.`, '',
-    `Questões da escola: ${r.total} = ${r.canonica} em matéria do edital + ${r.fora_do_edital} em matéria fora do edital + ${r.sem_materia} sem matéria/edital (detalhe no fim).`, '',
+    `Questões da escola: ${r.total} = ${r.canonica} em matéria do edital + ${r.fora_do_edital} em matéria fora do edital + ${r.sem_materia} sem matéria/edital`
+      + `${r.duplicata ? ` + ${r.duplicata} duplicatas de questões que já estão na escola (não contam em dobro)` : ''} (detalhe no fim).`, '',
     'Contagens: "classificadas" = aceitas naquele nível; "pendentes" = sugeridas ou na fila de revisão. Subtópico só é aceito quando duas fontes concordam.', ''];
   for (const subject of tree.nodes.filter((node) => !node.topico)) {
     const all = mapped.filter((row) => row.estado_materia === 'canonica' && row.materia === subject.materia);

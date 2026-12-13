@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, buildTree, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, buildTree, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -119,7 +119,7 @@ test('mapeamento: tópico pela linha, subtópico só com concordância; fora do 
   assert.equal(out.estado_materia, 'sem_materia');
   const pt = mapRow(base({ id: 'q6', materia_proposta: 'Português', linha_edital_id: 'marinha.csv:5' }), tree, {});
   assert.equal(pt.materia, 'Língua Portuguesa');
-  assert.deepEqual(reconcile([ok, one, clash, queue, out, pt]), { total: 6, canonica: 5, fora_do_edital: 0, sem_materia: 1 });
+  assert.deepEqual(reconcile([ok, one, clash, queue, out, pt]), { total: 6, canonica: 5, fora_do_edital: 0, sem_materia: 1, duplicata: 0 });
   assert.equal(agree({ qc: 'Trigonometria' }, []).motivo, 'assunto das fontes não cabe num nó único');
   assert.equal(agree({ qc: 'x' }, []).motivo, 'sem fonte com assunto específico (QC/banco/modelo)');
 });
@@ -142,7 +142,7 @@ test('itens: menor unidade com sentido, sem "E …" solto, sem nº de página, p
   const names = (text: string) => splitItems(text).map((item) => item.name);
   assert.deepEqual(names('Cotidiano; Trabalho e empregos, e A Marinha. 41'), ['Cotidiano', 'Trabalho e empregos', 'A Marinha']);
   assert.deepEqual(names('Inferência do significado; e identificação do caráter emocional'), ['Inferência do significado', 'identificação do caráter emocional']);
-  assert.deepEqual(names('E Conectivos; Ou Pronomes'), ['Conectivos', 'Pronomes']);
+  assert.deepEqual(names('E Conectivos; Ou Pronomes; E “so/too”'), ['Conectivos', 'Pronomes', '“so/too”']);
   assert.deepEqual(names('Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia); Vírus'), ['Classificação em cinco Reinos (Monera, Protista, Fungi, Plantae e Animalia)', 'Vírus']);
   assert.deepEqual(names('Crase; Regência 2 ESPECIALIDADES 2.1 ADMINISTRAÇÃO – SAD Contabilidade; Orçamento'), ['Crase', 'Regência']);
   assert.deepEqual(names('Escalas maiores e menores, com sustenidos e'), ['Escalas maiores e menores, com sustenidos']);
@@ -170,19 +170,19 @@ const enFiles = new Map([['marinha.csv', [
 ]]]);
 const enEditions = [edition('CPAEN 2017', 2017, 'CPAEN 2017'), edition('CPAEN 2024', 2024, 'CPAEN 2024'), edition('CPAEN 2025', 2025, 'CPAEN 2025')];
 const enTree = buildTree('Escola Naval', enEditions, enFiles, buildVocab(new Map(), enFiles.get('marinha.csv')!.map((r) => r.subtopico)),
-  [{ de: 'Tópicos', para: 'Vocabulário temático' }]);
+  [{ de: 'Tópicos', para: 'Temas de vocabulário' }]);
 const sub = (topico: string) => enTree.nodes.filter((n) => n.subtopico && n.topico === topico);
 
 test('árvore EN: une pelo conceito guardando nomes antigos, divide composto nas partes, recolhe histórico, tópico com nome útil', () => {
-  const temas = enTree.nodes.find((n) => n.topico && !n.subtopico && n.topico === 'Vocabulário Temático')!;
+  const temas = enTree.nodes.find((n) => n.topico && !n.subtopico && n.topico === 'Temas de Vocabulário')!;
   assert.ok(temas, 'tópico "Tópicos" renomeado');
   assert.ok(temas.nomesAnteriores.some((name) => /^Tópicos/.test(name)));
-  const names = sub('Vocabulário Temático').map((n) => n.subtopico).sort();
+  const names = sub('Temas de Vocabulário').map((n) => n.subtopico).sort();
   assert.deepEqual(names, ['A Marinha', 'Cotidiano', 'Esporte', 'Sentimentos, opiniões e experiências', 'Trabalho e empregos']);
-  const cotidiano = sub('Vocabulário Temático').find((n) => n.subtopico === 'Cotidiano')!;
+  const cotidiano = sub('Temas de Vocabulário').find((n) => n.subtopico === 'Cotidiano')!;
   assert.deepEqual(cotidiano.nomesAnteriores, ['Quotidiano']);
   assert.deepEqual(cotidiano.edicoes, ['CPAEN 2017', 'CPAEN 2024', 'CPAEN 2025']);
-  assert.ok(sub('Vocabulário Temático').find((n) => n.subtopico === 'A Marinha')!.edicoes.includes('CPAEN 2017'));  // veio de "…, e A Marinha"
+  assert.ok(sub('Temas de Vocabulário').find((n) => n.subtopico === 'A Marinha')!.edicoes.includes('CPAEN 2017'));  // veio de "…, e A Marinha"
   // composto antigo da Leitura: partes herdam a edição e guardam o nome composto; o composto não vira nó
   const leitura = sub('Leitura');
   assert.ok(!leitura.some((n) => /,.*,/.test(n.subtopico)), 'item composto não fica como nó');
@@ -192,7 +192,7 @@ test('árvore EN: une pelo conceito guardando nomes antigos, divide composto nas
   // Funções comunicativas (só 2017): histórico recolhido, fora da árvore atual
   const funcoes = enTree.nodes.filter((n) => /Funções, Noções/.test(n.topico));
   assert.ok(funcoes.length && funcoes.every((n) => n.historico));
-  assert.ok(enTree.nodes.filter((n) => n.topico === 'Vocabulário Temático').every((n) => !n.historico));
+  assert.ok(enTree.nodes.filter((n) => n.topico === 'Temas de Vocabulário').every((n) => !n.historico));
   for (const node of enTree.nodes.filter((n) => n.subtopico)) assert.ok(!/^(E|Ou)\s/u.test(node.subtopico), node.subtopico);
 });
 
@@ -236,11 +236,49 @@ test('dados reais: árvores entregues sem matéria duplicada, nó sem origem, ar
       }
     }
     assert.equal(r.artefatosRestantes, 0, `${escola}: artefatos`);
-    const total = baseRows.filter((b) => b.escola === escola).length;
+    // prova reatribuída (origem-provas.csv, decisao=reatribuir): sai da escola catalogada e entra na de destino
+    const moves = table(readFileSync(join(REAL, 'origem-provas.csv'), 'utf8')).filter((m) => /^reatribu/i.test(m.decisao ?? ''));
+    const out = baseRows.filter((b) => moves.some((m) => m.prova === b.prova && m.escola_catalogada === escola && b.escola === escola)).length;
+    const into = baseRows.filter((b) => moves.some((m) => m.prova === b.prova && m.escola_destino === escola && b.escola === m.escola_catalogada)).length;
+    const total = baseRows.filter((b) => b.escola === escola).length - out + into;
     assert.equal(r.questoes, total, `${escola}: total`);
     assert.equal(Object.values(r.estadoMateria).reduce((a, b) => a + b, 0), total, `${escola}: soma por escola`);
     const mapping = table(readFileSync(join(REAL, `mapeamento-${slug}.csv`), 'utf8'));
     assert.equal(mapping.length, total, `${escola}: mapeamento por id`);
     assert.equal(new Set(mapping.map((m) => m.id)).size, total, `${escola}: id repetido`);
+    for (const m of mapping.filter((row) => row.estado_materia === 'duplicata')) {
+      assert.ok(mapping.some((row) => row.id === m.duplicata_de && row.estado_materia !== 'duplicata'), `${escola}: duplicata ${m.id} sem id canônico na escola`);
+    }
   }
+});
+
+// enunciados só em memória; o teste mostra apenas ids
+test('dados reais: nenhuma questão do CN 2020 aparece duas vezes depois da reatribuição', { skip: !existsSync(join(REAL, 'mapeamento-cn.csv')) || !existsSync(join(S, 'itens.jsonl')) }, () => {
+  const mapping = table(readFileSync(join(REAL, 'mapeamento-cn.csv'), 'utf8')).filter((row) => row.edicao === 'CPACN 2020' && row.estado_materia !== 'duplicata');
+  const ids = new Set(mapping.map((row) => row.id));
+  const texts = new Map<string, { enunciado: string; alternativas: string }>();
+  for (const line of readFileSync(join(S, 'itens.jsonl'), 'utf8').split('\n')) {
+    if (!line) continue;
+    const item = JSON.parse(line) as { id: string; statement_text?: string; alternatives?: unknown };
+    if (ids.has(item.id)) texts.set(item.id, { enunciado: item.statement_text ?? '', alternativas: JSON.stringify(item.alternatives ?? '') });
+  }
+  assert.ok(mapping.some((row) => row.origem_reatribuida === 'sim'), 'reatribuição aplicada');
+  const list = [...texts];
+  const repeated: string[] = [];
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    if (questionSimilarity(list[i]![1], list[j]![1]) >= DUPLICATE) repeated.push(`${list[i]![0]} = ${list[j]![0]}`);
+  }
+  assert.deepEqual(repeated, []);
+});
+
+test('duplicata: mesma pergunta e alternativas casa; mesmo texto-base com outra pergunta não casa; cada existente casa uma vez', () => {
+  const passage = 'Leia o texto a seguir sobre a navegação costeira e responda. '.repeat(20);
+  const q = (pergunta: string, alts: string[]) => ({ enunciado: `${passage}${pergunta}`, alternativas: JSON.stringify(alts) });
+  const a = q('Qual é a ideia principal do texto?', ['A', 'B', 'C', 'D', 'E'].map((x) => `alternativa ${x} da questão um`));
+  const b = q('Qual é o sentido da palavra "rumo" no segundo parágrafo?', ['A', 'B', 'C', 'D', 'E'].map((x) => `opção ${x} sobre o sentido de rumo`));
+  assert.ok(questionSimilarity(a, { ...a }) >= DUPLICATE);
+  assert.ok(questionSimilarity(a, b) < 0.85);
+  const match = matchDuplicates(new Map([['novo1', a], ['novo2', { ...a }]]), new Map([['cn1', a], ['cn2', b]]));
+  assert.deepEqual([...match.keys()], ['novo1']);              // cn1 só serve de canônico para uma questão
+  assert.equal(match.get('novo1')!.de, 'cn1');
 });

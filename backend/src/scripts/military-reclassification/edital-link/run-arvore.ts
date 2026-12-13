@@ -12,7 +12,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEditions, table } from './build.js';
-import { artifacts, buildTree, cleanText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
+import { artifacts, buildTree, cleanText, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
 import { fold } from './subjects.js';
 
 const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[;"\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
@@ -35,6 +35,14 @@ async function main() {
   const corrections: Correction[] = correctionRows.filter((row) => !/confirmar/i.test(row.motivo ?? '')).map((row) => ({ de: row.de!, para: row.para! }));
   const awaiting = correctionRows.filter((row) => /confirmar/i.test(row.motivo ?? '')).map((row) => `${row.de} → ${row.para}`);
 
+  // provas catalogadas na escola errada (conferência): decisao=reatribuir leva a prova para a escola/edição de destino;
+  // sem decisão, a prova sai da árvore com a escola provável e a evidência
+  const origemProvas = new Map(values['origem-provas'] ? table(await readFile(values['origem-provas'], 'utf8')).map((row) => [row.prova!, row]) : []);
+  const reassign = [...origemProvas.values()].filter((info) => /^reatribu/i.test(info.decisao ?? '') && info.escola_destino && info.edicao_destino);
+  const destinationRows = (info: Record<string, string | undefined>) => base.filter((row) => row.escola === info.escola_destino && row.edicao_edital === info.edicao_destino && row.prova !== info.prova);
+  const needText = new Set(reassign.flatMap((info) => [...base.filter((row) => row.prova === info.prova), ...destinationRows(info)].map((row) => row.id)));
+  const texts = new Map<string, QuestionText>();  // só em memória, para deduplicar; nada é gravado
+
   // vocabulário: palavras (≥ 2 ocorrências) de enunciados/alternativas em português; só em memória
   const freq = new Map<string, number>();
   const bankTopic = new Map<string, string>();
@@ -43,6 +51,7 @@ async function main() {
     const item = JSON.parse(line) as { id: string; subject?: string; topic?: string; subtopic?: string; subsubtopic?: string; statement_text?: string; alternatives?: unknown };
     const specific = [item.subsubtopic, item.subtopic, item.topic].find((value) => value && String(value).trim());
     if (specific) bankTopic.set(item.id, String(specific));
+    if (needText.has(item.id)) texts.set(item.id, { enunciado: item.statement_text ?? '', alternativas: JSON.stringify(item.alternatives ?? '') });
     if (ENGLISH.test(fold(item.subject ?? ''))) continue;
     const text = `${item.statement_text ?? ''} ${JSON.stringify(item.alternatives ?? '')}`;
     for (const word of text.normalize('NFC').toLowerCase().match(/\p{L}+/gu) ?? []) freq.set(word, (freq.get(word) ?? 0) + 1);
@@ -78,7 +87,18 @@ async function main() {
   const specialtyFile = values['arquivo-especialidades'] ?? 'aeronautica.csv';
   const specialtyFix = new Map(values.especialidades ? table(await readFile(values.especialidades, 'utf8'))
     .filter((row) => row.linha_csv && row.especialidade_correta).map((row) => [`${specialtyFile}:${row.linha_csv!.trim()}`, row.especialidade_correta!.trim()] as const) : []);
-  const origemProvas = new Map(values['origem-provas'] ? table(await readFile(values['origem-provas'], 'utf8')).map((row) => [row.prova!, row]) : []);
+  // reatribuição: a questão muda de escola/edição; a linha do edital antigo não vale mais; duplicata da destino não entra em dobro
+  const reassigned = new Map<string, { info: Record<string, string | undefined>; escolaOriginal: string; match?: { de: string; score: number } }>();
+  for (const info of reassign) {
+    const moving = base.filter((row) => row.prova === info.prova && row.escola === info.escola_catalogada);
+    const pick = (rows: BaseInput[]) => new Map(rows.filter((row) => texts.has(row.id)).map((row) => [row.id, texts.get(row.id)!]));
+    const matches = matchDuplicates(pick(moving), pick(destinationRows(info)));
+    for (const row of moving) {
+      reassigned.set(row.id, { info, escolaOriginal: row.escola, match: matches.get(row.id) });
+      Object.assign(row, { escola: info.escola_destino!, edicao_edital: info.edicao_destino!, linha_edital_id: '' });
+      lineVotes.delete(row.id);
+    }
+  }
   await mkdir(values.saida!, { recursive: true, mode: 0o700 });
   const write = (name: string, text: string) => writeFile(join(values.saida!, name), text, { mode: 0o600 });
   const schools = values.escola?.length ? values.escola : [...new Set(base.map((row) => row.escola))].sort();
@@ -89,8 +109,23 @@ async function main() {
     const mapped: Mapped[] = rows.map((row) => {
       const sources: Sources = { qc: qc.get(row.id) || undefined, banco: bankTopic.get(row.id), modelo: model.get(row.id) || undefined };
       const mappedRow = mapRow(row, tree, sources, lineVotes.get(row.id));
+      const moved = reassigned.get(row.id);
+      if (moved) {
+        const tag = { origem_reatribuida: 'sim', escola_original: moved.escolaOriginal };
+        const why = `prova reatribuída de ${moved.escolaOriginal} para ${moved.info.escola_destino} (${moved.info.edicao_destino}) — ${moved.info.evidencia}`;
+        if (moved.match && moved.match.score >= DUPLICATE) {
+          return { ...mappedRow, ...tag, materia: '', topico: '', subtopico: '', estado_materia: 'duplicata' as const, estado_topico: 'pendente' as const,
+            estado_subtopico: 'pendente' as const, fontes: '', duplicata_de: moved.match.de,
+            motivo: `duplicata de ${moved.match.de} (fim do enunciado e alternativas iguais, semelhança ${moved.match.score.toFixed(2)}): não entra em dobro; ${why}` };
+        }
+        const possible = moved.match ? `possível duplicata de ${moved.match.de} (semelhança ${moved.match.score.toFixed(2)}): conferir` : '';
+        return { ...mappedRow, ...tag, duplicata_de: '',
+          estado_topico: mappedRow.estado_topico === 'aceito' && possible ? 'sugerido' as const : mappedRow.estado_topico,
+          estado_subtopico: mappedRow.estado_subtopico === 'aceito' && possible ? 'sugerido' as const : mappedRow.estado_subtopico,
+          motivo: [possible, why, mappedRow.motivo].filter(Boolean).join('; ') };
+      }
       const wrong = origemProvas.get(row.prova);
-      if (wrong && wrong.escola_catalogada === escola) {
+      if (wrong && wrong.escola_catalogada === escola && !/^reatribu/i.test(wrong.decisao ?? '')) {
         return { ...mappedRow, materia: '', topico: '', subtopico: '', estado_materia: 'fora_do_edital' as const, estado_topico: 'pendente' as const,
           estado_subtopico: 'pendente' as const, fontes: '', motivo: `prova de outra escola: ${wrong.escola_provavel} — ${wrong.evidencia}` };
       }
@@ -123,7 +158,7 @@ async function main() {
     const fora: Array<{ materia: string; n: number; motivo: string }> = [];
     for (const [prova, info] of origemProvas) {
       const n = rows.filter((row) => row.prova === prova).length;
-      if (info.escola_catalogada === escola && n) fora.push({ materia: `Prova "${prova}"`, n, motivo: `todas as ${n} questões saem da árvore: ${info.escola_provavel} — ${info.evidencia}` });
+      if (info.escola_catalogada === escola && n && !/^reatribu/i.test(info.decisao ?? '')) fora.push({ materia: `Prova "${prova}"`, n, motivo: `todas as ${n} questões saem da árvore: ${info.escola_provavel} — ${info.evidencia}` });
     }
     const mixed = new Set([...outsideByProva].filter(([prova, set]) => set.size >= 3 && !origemProvas.has(prova)).map(([prova]) => prova));
     for (const prova of mixed) {
@@ -159,12 +194,23 @@ async function main() {
     const alerts = similarAlerts(tree);
     const alertLines = alerts.length ? ['', '## Alertas de subtópicos parecidos no mesmo tópico (conferir: unir ou manter)', '',
       ...alerts.map((a) => `- ${a.topico}: "${a.a}" × "${a.b}" (palavras ${a.palavras}, grafia ${a.grafia})`)] : [];
-    await write(`${name}.md`, report(tree, mapped, fora) + alertLines.join('\n') + (alertLines.length ? '\n' : ''));
+    const movedIn = mapped.filter((row) => row.origem_reatribuida === 'sim');
+    const movedOut = [...reassigned.values()].filter((entry) => entry.escolaOriginal === escola);
+    const reassignLines = movedIn.length || movedOut.length ? ['', '## Provas reatribuídas (decisão registrada em origem-provas.csv)', '',
+      ...reassign.filter((info) => info.escola_catalogada === escola || info.escola_destino === escola).map((info) => {
+        const rowsOf = [...reassigned.values()].filter((entry) => entry.info === info);
+        const dup = rowsOf.filter((entry) => entry.match && entry.match.score >= DUPLICATE).length;
+        const possible = rowsOf.filter((entry) => entry.match && entry.match.score < DUPLICATE).length;
+        return `- "${info.prova}": ${rowsOf.length} questões de ${info.escola_catalogada} → ${info.escola_destino} (${info.edicao_destino}); ${dup} duplicatas de questões já na escola (não entram em dobro), `
+          + `${possible} possíveis duplicatas para conferir, ${rowsOf.length - dup - possible} novas no fluxo de vínculo. Evidência: ${info.evidencia}`;
+      })] : [];
+    await write(`${name}.md`, report(tree, mapped, fora) + [...reassignLines, ...alertLines].join('\n') + (reassignLines.length || alertLines.length ? '\n' : ''));
     await write(`arvore-${name}.csv`, csv(['escola', 'materia', 'topico', 'subtopico', 'descricao', 'chave', 'nomes_anteriores', 'edicoes', 'n_edicoes', 'so_uma_edicao', 'historico', 'origens'],
       tree.nodes.map((node) => [node.escola, node.materia, node.topico, node.subtopico, node.descricao, node.chave, node.nomesAnteriores.join(' | '), node.edicoes.join(' | '),
         node.edicoes.length, node.edicoes.length === 1 && tree.edicoes.length > 1 ? 'sim' : 'nao', node.historico ? 'sim' : 'nao', node.origens.join(' | ')])));
-    await write(`mapeamento-${name}.csv`, csv(['id', 'escola', 'origem', 'edicao', 'materia', 'topico', 'subtopico', 'estado_materia', 'estado_topico', 'estado_subtopico', 'fontes', 'motivo'],
-      mapped.map((row) => [row.id, row.escola, row.origem, row.edicao, row.materia, row.topico, row.subtopico, row.estado_materia, row.estado_topico, row.estado_subtopico, row.fontes, row.motivo])));
+    await write(`mapeamento-${name}.csv`, csv(['id', 'escola', 'origem', 'edicao', 'materia', 'topico', 'subtopico', 'estado_materia', 'estado_topico', 'estado_subtopico', 'fontes', 'motivo', 'origem_reatribuida', 'escola_original', 'duplicata_de'],
+      mapped.map((row) => [row.id, row.escola, row.origem, row.edicao, row.materia, row.topico, row.subtopico, row.estado_materia, row.estado_topico, row.estado_subtopico, row.fontes, row.motivo,
+        row.origem_reatribuida ?? '', row.escola_original ?? '', row.duplicata_de ?? ''])));
     // entrada do modelo local (Pleno): questões com tópico canônico e subtópico pendente + candidatos do tópico (sem enunciado)
     const entrada = mapped.filter((row) => row.topico && row.estado_subtopico === 'pendente').map((row) => {
       const topic = tree.nodes.find((node) => node.materia === row.materia && node.topico === row.topico && !node.subtopico);
@@ -189,6 +235,8 @@ async function main() {
       questoes: mapped.length, materias: tree.nodes.filter((n) => !n.topico).length, topicos: tree.nodes.filter((n) => n.topico && !n.subtopico).length,
       subtopicos: tree.nodes.filter((n) => n.subtopico).length, linhasExcluidas: tree.excluidas.length, artefatosRestantes: leftovers.length,
       palavrasSuspeitas: suspects.size, historicos: tree.nodes.filter((n) => n.historico).length, alertasSemelhanca: alerts.length, estadoMateria: states('estado_materia'), estadoTopico: states('estado_topico'), estadoSubtopico: states('estado_subtopico'),
+      reatribuidas: { entrada: movedIn.length, saida: movedOut.length, duplicatas: movedIn.filter((row) => row.estado_materia === 'duplicata').length,
+        possiveisDuplicatas: movedIn.filter((row) => /possível duplicata/.test(row.motivo)).length },
       fora,
     };
   }
