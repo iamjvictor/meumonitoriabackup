@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { safeUrlForLog } from '../core/logging/safe-url.js';
 import { getSignupLogData, getSignupRequestLogData, signupSchema } from '../models/auth.model.js';
 import { AuthRepositoryError } from '../repositories/auth.repository.js';
 import { AuthService } from '../services/auth.service.js';
@@ -14,7 +15,7 @@ export class AuthController {
       event: 'auth.signup.request_received',
       requestId: request.id,
       method: request.method,
-      url: request.url,
+      url: safeUrlForLog(request.url),
       contentType: request.headers['content-type'],
       ...getSignupRequestLogData(request.body),
     });

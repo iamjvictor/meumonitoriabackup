@@ -1,3 +1,4 @@
+import { redactPlaybackToken } from '../../modules/video-courses/services/playback-token.js';
 import { AppError } from './app-error.js';
 
 export interface SafeErrorLogEntry {
@@ -57,7 +58,7 @@ export function logSafeError(
     event: 'http.error',
     requestId: context.requestId,
     method: context.method,
-    url: context.url,
+    url: redactPlaybackToken(context.url),
     code: sanitizeCode(rawCode, response.code),
     name: sanitizeName(name),
     ...(rawSafeMessage === undefined ? {} : { message: sanitizeMessage(rawSafeMessage) }),

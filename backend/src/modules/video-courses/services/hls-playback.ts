@@ -35,9 +35,9 @@ export async function readHlsManifest(stream: Readable) {
 /**
  * Reescreve as referências de uma playlist HLS. Playlists (.m3u8) sempre voltam para a API autenticada;
  * os demais arquivos (segmentos, chaves) usam `segmentUrl` quando informado (ex.: URL assinada do R2),
- * recebendo o caminho do arquivo relativo à pasta HLS do vídeo.
+ * recebendo o caminho do arquivo relativo à pasta HLS do vídeo. `apiQuery` (ex.: `?pt=…`) é anexada às URLs que voltam para a API.
  */
-export function rewriteHlsManifest(manifest: string, apiPath: string, manifestPath = 'index.m3u8', segmentUrl?: (assetPath: string) => string) {
+export function rewriteHlsManifest(manifest: string, apiPath: string, manifestPath = 'index.m3u8', segmentUrl?: (assetPath: string) => string, apiQuery = '') {
   const parent = playbackAssetPath(manifestPath).split('/').slice(0, -1).join('/');
   if (/\bURI=(?!")/i.test(manifest)) throw new AppError({ code: 'VIDEO_MANIFEST_INVALID', statusCode: 502, publicMessage: 'A lista de reprodução contém uma referência inválida.' });
   const route = (reference: string) => {
@@ -46,7 +46,7 @@ export function rewriteHlsManifest(manifest: string, apiPath: string, manifestPa
     }
     const safe = playbackAssetPath(parent ? `${parent}/${reference}` : reference);
     if (segmentUrl && !safe.toLowerCase().endsWith('.m3u8')) return segmentUrl(safe);
-    return `${apiPath}/${safe.split('/').map(encodeURIComponent).join('/')}`;
+    return `${apiPath}/${safe.split('/').map(encodeURIComponent).join('/')}${apiQuery}`;
   };
   return manifest
     .replace(/URI="([^"]+)"/g, (_match, uri: string) => `URI="${route(uri)}"`)

@@ -1,4 +1,5 @@
 import { grossPricingRoutes } from './modules/payments/http/gross-pricing.routes.js';
+import { logRequestReceived } from './core/logging/request-received-log.js';
 import { videoCoursesRoutes } from './modules/video-courses/video-courses.routes.js';
 import { courseEnrollmentRoutes } from './modules/video-courses/enrollments/course-enrollments.routes.js';
 import { studentVideoCoursesRoutes } from './modules/video-courses/student-video-courses.routes.js';
@@ -10,7 +11,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { corsAllowedHeaders, env, isCorsOriginAllowed } from './config/env.js';
-import { createCorsOptions, createCorsOriginGuard, safeCorsOriginForLog } from './config/cors-options.js';
+import { createCorsOptions, createCorsOriginGuard } from './config/cors-options.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { protectedRoutes } from './routes/protected.routes.js';
 import { teacherRoutes } from './routes/teacher.routes.js';
@@ -67,18 +68,7 @@ const app = Fastify({
   bodyLimit: 10 * 1024 * 1024, // 10MB limit for uploading base64 avatars
 });
 
-app.addHook('onRequest', async (request) => {
-  console.log('Requisicao HTTP recebida', {
-    event: 'http.request_received',
-    requestId: request.id,
-    method: request.method,
-    url: request.url,
-    origin: request.headers.origin ? safeCorsOriginForLog(request.headers.origin) : undefined,
-    accessControlRequestMethod: request.headers['access-control-request-method'],
-    hasAuthorization: Boolean(request.headers.authorization),
-    hasCookies: Boolean(request.headers.cookie),
-  });
-});
+app.addHook('onRequest', async (request) => { logRequestReceived(request); });
 app.addHook('onRequest', createCorsOriginGuard(isCorsOriginAllowed));
 
 await app.register(helmet);

@@ -12,9 +12,11 @@ import { courseMaterialContentDisposition } from './services/course-material-val
 import { countHlsSegments, countingStream, playbackAssetPath, playbackDeliveryFromEnv, readHlsManifest, rewriteHlsManifest } from './services/hls-playback.js';
 import type { VideoDelivery } from './storage/r2-video-delivery.js';
 import { consoleVideoTelemetry, type VideoTelemetry } from './services/video-telemetry.js';
+import { absoluteApiUrl } from './services/public-api-url.js';
+import { PLAYBACK_TOKEN_PARAM, PlaybackTokenError, playbackTokenConfigFromEnv, signPlaybackToken, verifyPlaybackToken } from './services/playback-token.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry };
+type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry; publicApiUrl?: string | null };
 
 const uuid = z.string().uuid();
 const heartbeatSchema = z.object({
@@ -52,12 +54,6 @@ function courseVideoStorageError(error: unknown): never {
   fail('VIDEO_PLAYBACK_UNAVAILABLE', 502, 'O vídeo processado não está disponível no armazenamento.');
 }
 
-function absoluteApiUrl(request: { protocol: string; headers: { host?: string } }, path: string) {
-  const host = request.headers.host;
-  if (!host || !/^[A-Za-z0-9.:[\]-]+$/.test(host)) fail('PLAYBACK_HOST_INVALID', 500, 'Não foi possível preparar a reprodução.');
-  return `${request.protocol}://${host}${path}`;
-}
-
 export async function studentVideoCoursesRoutes(app: FastifyInstance, dependencies: Dependencies = {}) {
   const db = dependencies.db ?? prisma;
   const storageEnv = dependencies.storageEnv ?? process.env;
@@ -74,7 +70,31 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     if (lastHeartbeatAt.size >= HEARTBEAT_STATE_MAX_ENTRIES) lastHeartbeatAt.clear();
   }
 
-  app.addHook('onRequest', dependencies.auth ?? authMiddleware);
+  const publicApiUrl = dependencies.publicApiUrl !== undefined ? dependencies.publicApiUrl : storageEnv.PUBLIC_API_URL;
+  const tokenConfig = playbackTokenConfigFromEnv(storageEnv);
+  const baseAuth = dependencies.auth ?? authMiddleware;
+  const tokenAuthenticated = new WeakSet<object>();
+
+  /**
+   * HLS nativo (iOS) não envia Authorization: GET de playlist/segmento aceita `?pt=` (token curto, de uma aula e um aluno).
+   * Qualquer outra rota, método ou ausência do parâmetro segue a autenticação normal.
+   */
+  app.addHook('onRequest', async (request) => {
+    const queryToken = (request.query as Record<string, unknown> | undefined)?.[PLAYBACK_TOKEN_PARAM];
+    const isPlaybackAsset = request.method === 'GET' && request.routeOptions.url?.endsWith('/lessons/:lessonId/playback/*');
+    if (!tokenConfig || !isPlaybackAsset || typeof queryToken !== 'string') return baseAuth(request);
+    const { courseId, lessonId } = request.params as { courseId: string; lessonId: string };
+    let claims;
+    try { claims = verifyPlaybackToken(tokenConfig.secret, queryToken, now()); }
+    catch (error) {
+      if (error instanceof PlaybackTokenError) fail('VIDEO_PLAYBACK_TOKEN_INVALID', 401, 'O link de reprodução expirou ou é inválido.');
+      throw error;
+    }
+    if (claims.courseId !== courseId || claims.lessonId !== lessonId) fail('FORBIDDEN', 403, 'Este link de reprodução não vale para esta aula.');
+    request.user = { id: claims.userId, role: 'student', emailVerified: true };
+    tokenAuthenticated.add(request);
+  });
+  const nativeToken = (userId: string, courseId: string, lessonId: string) => tokenConfig ? signPlaybackToken(tokenConfig, { userId, courseId, lessonId }, now()) : null;
 
   async function studentIdFor(user: { id: string; role?: string } | null) {
     if (!user) fail('UNAUTHENTICATED', 401, 'Sessão de aluno obrigatória.');
@@ -257,7 +277,14 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     if (!video || video.processingStatus !== 'READY' || !video.outputKey) fail('VIDEO_NOT_READY', 404, 'A aula ainda não está disponível para reprodução.');
     const apiPath = `/api/v1/student/courses/${enrollment.course.id}/lessons/${lesson.id}/playback`;
     const manifestName = video.outputKey.split('/').slice(-1)[0] ?? 'index.m3u8';
-    return { data: { playbackUrl: absoluteApiUrl(request, `${apiPath}/${encodeURIComponent(manifestName)}`), captions: [] } };
+    const manifestPath = `${apiPath}/${encodeURIComponent(manifestName)}`;
+    const token = nativeToken(request.user!.id, enrollment.course.id, lesson.id);
+    return { data: {
+      playbackUrl: absoluteApiUrl(request, manifestPath, publicApiUrl),
+      // só para HLS nativo (iOS/Safari), que não envia Authorization; o hls.js continua usando playbackUrl + Authorization
+      ...(token ? { nativePlaybackUrl: absoluteApiUrl(request, `${manifestPath}?${PLAYBACK_TOKEN_PARAM}=${token}`, publicApiUrl) } : {}),
+      captions: [],
+    } };
   });
 
   /** Telemetria de consumo: o player envia um pulso a cada ~60 s e ao pausar/sair. Só registra log estruturado. */
@@ -315,11 +342,14 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     if (isManifest) {
       if (!video.outputKey.toLowerCase().endsWith('.m3u8')) fail('VIDEO_MANIFEST_INVALID', 502, 'O processador não retornou uma lista HLS válida.');
       const apiPath = `/api/v1/student/courses/${enrollment.course.id}/lessons/${lesson.id}/playback`;
+      // pedido por token: as playlists-filhas (e segmentos do proxy) herdam um token novo, renovado a cada playlist; segmentos do R2 vão sem credencial
+      const renewed = tokenAuthenticated.has(request) ? nativeToken(request.user!.id, enrollment.course.id, lesson.id) : null;
       const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath,
-        videoDelivery ? (asset) => videoDelivery.presignGet(`${outputPrefix}${asset}`, now()) : undefined);
+        videoDelivery ? (asset) => videoDelivery.presignGet(`${outputPrefix}${asset}`, now()) : undefined,
+        renewed ? `?${PLAYBACK_TOKEN_PARAM}=${renewed}` : '');
       telemetry('video.playback_manifest', { audience: 'student', studentId, courseId: enrollment.course.id, lessonId: lesson.id,
         videoId: video.id, playlist: assetPath, segments: countHlsSegments(text), delivery: videoDelivery?.provider ?? 'gcs-proxy' });
-      return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'private, no-store').header('Cross-Origin-Resource-Policy', 'cross-origin').send(text);
+      return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'private, no-store').header('Referrer-Policy', 'no-referrer').header('Cross-Origin-Resource-Policy', 'cross-origin').send(text);
     }
     const counted = countingStream(objectStream!, (bytes, aborted) => telemetry('video.proxy_segment', { audience: 'student', videoId: video.id, bytes, aborted }));
     const contentType = assetPath.endsWith('.m4s') ? 'video/iso.segment' : assetPath.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream';

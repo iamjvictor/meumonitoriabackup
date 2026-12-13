@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { absoluteApiUrl } from './services/public-api-url.js';
 import { validateCourseModuleTree } from './course-module-tree.js';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
@@ -75,12 +76,6 @@ function courseVideoStorageError(error: unknown): never {
   if (message.startsWith('COURSE_VIDEO_OBJECT_INVALID_SIZE')) fail('VIDEO_UPLOAD_INVALID', 422, 'O vídeo enviado está vazio ou inválido.');
   if (message.includes('Not Found') || message.includes('No such object') || message.includes('404')) fail('VIDEO_UPLOAD_NOT_FOUND', 422, 'O vídeo não foi encontrado no armazenamento.');
   fail('VIDEO_STORAGE_FAILED', 502, 'Não foi possível acessar o armazenamento privado de vídeos.');
-}
-
-function absoluteApiUrl(request: { protocol: string; headers: { host?: string } }, path: string) {
-  const host = request.headers.host;
-  if (!host || !/^[A-Za-z0-9.:[\]-]+$/.test(host)) fail('PLAYBACK_HOST_INVALID', 500, 'Não foi possível preparar a reprodução.');
-  return `${request.protocol}://${host}${path}`;
 }
 
 const courseMaterialFields = { id: true, title: true, fileName: true, mimeType: true, kind: true, sizeBytes: true, createdAt: true, storageKey: true } as const;
@@ -515,7 +510,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (!video || video.processingStatus !== 'READY' || !video.outputKey) fail('VIDEO_NOT_READY', 409, 'A prévia estará disponível quando o processamento terminar.');
     const apiPath = `/api/v1/teachers/me/courses/${courseId}/lessons/${lessonId}/playback`;
     const manifestName = video.outputKey.split('/').slice(-1)[0] ?? 'index.m3u8';
-    return { data: { playbackUrl: absoluteApiUrl(request, `${apiPath}/${encodeURIComponent(manifestName)}`), captions: [] } };
+    return { data: { playbackUrl: absoluteApiUrl(request, `${apiPath}/${encodeURIComponent(manifestName)}`, storageEnv.PUBLIC_API_URL), captions: [] } };
   });
 
   app.get<{ Params: { courseId: string; lessonId: string; '*': string } }>('/:courseId/lessons/:lessonId/playback/*', async (request, reply) => {

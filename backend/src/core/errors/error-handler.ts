@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import { safeUrlForLog } from '../logging/safe-url.js';
 import { ZodError } from 'zod';
 import { AppError } from './app-error.js';
 import { logSafeError, type SafeErrorLogEntry } from './safe-error-logger.js';
@@ -69,7 +70,7 @@ function resolveError(error: unknown): ResolvedError {
 export function createErrorHandler(write: (entry: SafeErrorLogEntry) => void = (entry) => console.error(entry)) {
   return function errorHandler(error: unknown, request: Pick<FastifyRequest, 'id' | 'method' | 'url'>, reply: ErrorReply) {
     const resolved = resolveError(error);
-    logSafeError(write, error, { requestId: request.id, method: request.method, url: request.url }, resolved);
+    logSafeError(write, error, { requestId: request.id, method: request.method, url: safeUrlForLog(request.url) }, resolved);
     if (resolved.statusCode === 429 && resolved.retryAfterSeconds && reply.header && !reply.getHeader?.('retry-after')) {
       reply.header('retry-after', resolved.retryAfterSeconds);
     }

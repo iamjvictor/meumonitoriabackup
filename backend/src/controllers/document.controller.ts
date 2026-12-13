@@ -1,4 +1,5 @@
 import { AppError } from '../core/errors/app-error.js';
+import { safeUrlForLog } from '../core/logging/safe-url.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createDirectUploadSchema, confirmDirectUploadSchema, type DirectUploadService } from '../modules/documents/direct-upload.service.js';
 import { DOCUMENT_MULTIPART_MAX_BYTES, documentMultipartTooLargeBody } from '../config/document-upload-limits.js';
@@ -73,7 +74,7 @@ export class DocumentController {
       userId: request.user.id,
       monitorId: request.params.monitorId,
       method: request.method,
-      url: request.url,
+      url: safeUrlForLog(request.url),
       contentType: request.headers['content-type'],
     });
 
