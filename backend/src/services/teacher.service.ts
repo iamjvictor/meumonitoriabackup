@@ -7,10 +7,18 @@ import {
   type PublicCourseItem,
   type PublicCourseRow,
 } from '../modules/video-courses/public-course-catalog.js';
+import { z } from 'zod';
+import { loadGrossPricingPolicy, pricingPolicyEnvFields } from '../modules/payments/gross-pricing-policy.js';
+import type { PricingPolicy } from '../modules/payments/domain/gross-pricing.js';
 import { calculateAnnualPriceCents } from '../modules/payments/domain/annual-plan-price.js';
 
+function toPublicCourseRow(row: any): PublicCourseRow {
+  const monitor = row.monitor;
+  return { ...row, monitor: monitor ? { name: monitor.name, priceCents: monitor.priceCents, teacherPercentage: monitor.teacher?.teacherPercentage } : null };
+}
+
 export class TeacherService {
-  constructor(private readonly repository: TeacherRepository, private readonly publicProfileCache?: PublicTeacherProfileCache) {}
+  constructor(private readonly repository: TeacherRepository, private readonly publicProfileCache?: PublicTeacherProfileCache, private readonly pricingPolicy?: PricingPolicy) {}
 
   async findMyProfile(userId: string) {
     console.log('Buscando perfil do professor', {
@@ -72,9 +80,10 @@ export class TeacherService {
     try {
       const rows = await this.repository.findPublicCoursesByPageSlug(pageSlug);
       const now = new Date();
+      const policy = this.pricingPolicy ?? loadGrossPricingPolicy(z.object(pricingPolicyEnvFields).parse(process.env));
       return rows
         .filter((row) => row.priceCents > 0)
-        .map((row) => buildPublicCourseItem(row as PublicCourseRow, publicCourseCoverUrl(row.coverKey, process.env, now)));
+        .map((row) => buildPublicCourseItem(toPublicCourseRow(row), publicCourseCoverUrl(row.coverKey, process.env, now), policy));
     } catch (error) {
       console.warn('Falha ao buscar cursos públicos do professor', {
         event: 'teacher.public_courses_lookup_failed',

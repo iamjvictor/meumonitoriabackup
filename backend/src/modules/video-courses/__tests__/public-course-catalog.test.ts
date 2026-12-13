@@ -46,7 +46,9 @@ test('curso sem extra de combo devolve combo null e purchasable false', () => {
 
 test('combo = curso + extra quando a coluna tem valor', () => {
   const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 19200 }), 'https://x');
-  assert.deepEqual(item.combo, { annualPriceCents: 105504, monthlyReferenceCents: 10990 });
+  assert.equal(item.combo!.annualPriceCents, 105504);
+  assert.equal(item.combo!.monthlyReferenceCents, 10990);
+  assert.equal(item.combo!.purchasable, false); // sem política não há cotação
   assert.equal(item.coverUrl, 'https://x');
 });
 

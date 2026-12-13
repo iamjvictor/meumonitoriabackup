@@ -31,14 +31,16 @@ test('allowlist vazia: resposta idêntica à atual, sem chave courses', async ()
   assert.equal(calls.courses, 0);
 });
 
-test('professor listado vê os cursos publicados com combo e purchasable false', async () => {
+test('professor listado vê os cursos publicados com combo e purchasable quando a cotação é válida', async () => {
   process.env.PUBLIC_COURSES_ENABLED_TEACHERS = 'joao';
   const { service } = makeService({ courses: [courseRow('a'), courseRow('b', { comboExtraAnnualCents: null })] });
   const result = await service.findPublicProfile('joao-professor') as any;
   assert.equal(result.courses.length, 2);
-  assert.deepEqual(result.courses[0].combo, { annualPriceCents: 105504, monthlyReferenceCents: 10990 });
+  assert.equal(result.courses[0].combo.annualPriceCents, 105504);
+  assert.equal(result.courses[0].combo.monthlyReferenceCents, 10990);
+  assert.equal(typeof result.courses[0].combo.monthlyPriceCents, 'number');
   assert.equal(result.courses[1].combo, null);
-  assert.ok(result.courses.every((course: any) => course.purchasable === false));
+  assert.ok(result.courses.every((course: any) => course.purchasable === true));
   delete process.env.PUBLIC_COURSES_ENABLED_TEACHERS;
 });
 

@@ -14,7 +14,21 @@ export const courseCheckoutBodySchema = z.object({
 }).strict();
 
 /** POST /payments/course-checkout (aluno). O valor nunca vem do cliente: é recalculado do catálogo. */
-export async function courseCheckoutRoutes(app: FastifyInstance, deps: { useCase: Pick<CreateCourseCheckoutUseCase, 'execute'>; returnBaseUrl: string; auth?: preHandlerHookHandler }) {
+export type CoursePurchaseStatus = { purchaseId: string; courseId: string; kind: string; status: string; accessGranted: boolean };
+/** Estado de uma compra do próprio aluno (para a página de retorno, inclusive em outro dispositivo). */
+export interface CoursePurchaseStatusReader { findOwn(userId: string, purchaseId: string): Promise<CoursePurchaseStatus | null> }
+
+export async function courseCheckoutRoutes(app: FastifyInstance, deps: { useCase: Pick<CreateCourseCheckoutUseCase, 'execute'>; returnBaseUrl: string; auth?: preHandlerHookHandler; statusReader?: CoursePurchaseStatusReader }) {
+  /** GET /payments/course-checkout/:purchaseId (aluno, só a própria compra). Não expõe valores nem dados de repasse. */
+  app.get<{ Params: { purchaseId: string } }>('/payments/course-checkout/:purchaseId', { onRequest: deps.auth ?? authMiddleware }, async (request, reply) => {
+    if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de aluno obrigatória.' });
+    if (request.user.role?.toLowerCase() !== 'student') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Somente alunos podem consultar compras de cursos.' });
+    const id = z.string().uuid().safeParse(request.params.purchaseId);
+    const found = id.success && deps.statusReader ? await deps.statusReader.findOwn(request.user.id, id.data) : null;
+    if (!found) throw new AppError({ code: 'PURCHASE_NOT_FOUND', statusCode: 404, publicMessage: 'Compra não encontrada.' });
+    return reply.code(200).send({ data: { ...found, orderId: found.purchaseId } });
+  });
+
   app.post('/payments/course-checkout', { onRequest: deps.auth ?? authMiddleware }, async (request: FastifyRequest, reply) => {
     if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de aluno obrigatória.' });
     if (request.user.role?.toLowerCase() !== 'student') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Somente alunos podem comprar cursos.' });

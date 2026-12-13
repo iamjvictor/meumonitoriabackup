@@ -15,7 +15,7 @@ import { courseCheckoutRoutes } from '../course-checkout.routes.js';
 const policy = loadGrossPricingPolicy({});
 const approved = { walletId: 'wallet-prof', status: 'APPROVED', generalStatus: 'APPROVED' };
 const course = (over: Partial<PurchasableCourse> = {}): PurchasableCourse => ({
-  id: '11111111-1111-4111-8111-111111111111', title: 'Curso X', priceCents: 86304, comboExtraAnnualCents: null, teacherId: 't1',
+  id: '11111111-1111-4111-8111-111111111111', title: 'Curso X', priceCents: 86304, comboExtraAnnualCents: 19200, teacherId: 't1',
   teacher: { id: 't1', currentPaymentAccount: approved }, monitor: { id: 'm1', name: 'Monitor X', priceCents: 5990, teacherId: 't1', teacherPercentage: new Prisma.Decimal(50) }, ...over,
 });
 
@@ -73,6 +73,12 @@ test('combo soma o monitor, mantém o professor do curso no split e exige monito
   assert.ok(combo.amountCents > solo.amountCents); assert.equal(repo.created[0]!.kind, 'COMBO');
   await assert.rejects(() => run(fake({ course: course({ monitor: null }) }), provider()).execute('u1', { ...base, kind: 'COMBO', idempotencyKey: 'k' }), CourseCheckoutComboUnavailableError);
   await assert.rejects(() => run(fake({ course: course({ monitor: { id: 'm', name: 'M', priceCents: 5990, teacherId: 'outro', teacherPercentage: new Prisma.Decimal(50) } }) }), provider()).execute('u1', { ...base, kind: 'COMBO', idempotencyKey: 'k' }), CourseCheckoutComboUnavailableError);
+});
+
+test('B4: combo sem acréscimo cadastrado é recusado no checkout (mesma regra da vitrine, que não mostra o combo)', async () => {
+  await assert.rejects(() => run(fake({ course: course({ comboExtraAnnualCents: null }) }), provider()).execute('u1', { ...base, kind: 'COMBO', idempotencyKey: 'k' }), CourseCheckoutComboUnavailableError);
+  const solo = await run(fake({ course: course({ comboExtraAnnualCents: null }) }), provider()).execute('u1', { ...base, kind: 'COURSE', idempotencyKey: 'k2' });
+  assert.ok(solo.checkoutUrl);
 });
 
 test('conta de repasse não aprovada: produção recusa e não cria nada; sandbox cria sem split', async () => {
