@@ -376,6 +376,33 @@ def parse_answer_grid(words: list[tuple], header_pattern: re.Pattern) -> dict[st
 FIG_PAD = 6  # pt de folga no recorte (rótulos encostados na figura)
 
 
+LABEL_GAP = 14.0  # pt: rótulo (eixo, vértice, legenda curta) encostado na figura
+LABEL_REACH = 36.0  # pt: o recorte cresce no máximo isso para cada lado
+LABEL_MAX = 8  # caracteres de um rótulo; palavra maior é texto corrido, fica fora
+
+
+def grow_labels(page, box: tuple[float, float, float, float], top: float, bottom: float) -> tuple[float, float, float, float]:
+    """Rótulos da figura são texto, não desenho: o recorte cresce até cobrir as palavras curtas encostadas nela (e os
+    traços vizinhos), sem sair da faixa da questão. Corrige recorte cortado (conferência EsPCEx 2022 / EPCAR)."""
+    x0, y0, x1, y1 = box
+    items = [w[:4] for w in page.get_text('words') if len(w[4]) <= LABEL_MAX]
+    items += [tuple(d['rect']) for d in page.get_drawings() if d['rect'].width * d['rect'].height < 0.3 * page.rect.width * page.rect.height]
+    # só perto da figura original: palavras curtas do enunciado encadeadas não puxam o recorte para o texto todo
+    items = [r for r in items if r[1] >= top - 2 and r[3] <= bottom + 2 and r[0] >= box[0] - LABEL_REACH and r[2] <= box[2] + LABEL_REACH
+             and r[1] >= box[1] - LABEL_REACH and r[3] <= box[3] + LABEL_REACH]
+    for _ in range(6):
+        grown = False
+        for a0, b0, a1, b1 in items:
+            near = a0 <= x1 + LABEL_GAP and a1 >= x0 - LABEL_GAP and b0 <= y1 + LABEL_GAP and b1 >= y0 - LABEL_GAP
+            inside = a0 >= x0 and b0 >= y0 and a1 <= x1 and b1 <= y1
+            if near and not inside:
+                x0, y0, x1, y1 = min(x0, a0), min(y0, b0), max(x1, a1), max(y1, b1)
+                grown = True
+        if not grown:
+            break
+    return x0, y0, x1, y1
+
+
 def figures_for(doc, question: Question, next_start: tuple[int, float] | None) -> list[dict]:
     """Figuras na faixa da questão: imagens raster e grupos de desenho vetorial. Descarta molduras (desenho que cobre a
     maior parte da página ou da coluna — caixas/linhas do layout) e recortes minúsculos."""
@@ -391,6 +418,7 @@ def figures_for(doc, question: Question, next_start: tuple[int, float] | None) -
             return w >= 12 and h >= 12 and w * h <= 0.45 * page_area and h <= 0.8 * page.rect.height
 
         def padded(x0, y0, x1, y1):
+            x0, y0, x1, y1 = grow_labels(page, (x0, y0, x1, y1), top, bottom)
             return [round(v, 1) for v in (max(0, x0 - FIG_PAD), max(0, y0 - FIG_PAD), min(page.rect.width, x1 + FIG_PAD), min(page.rect.height, y1 + FIG_PAD))]
         for info in page.get_image_info():
             x0, y0, x1, y1 = info['bbox']
@@ -503,6 +531,14 @@ def emit(doc, questions: list[Question], meta: dict, subject, answers: dict[int,
             continue  # discursiva: fica só na contagem do relatório
         nxt = questions[index + 1].start if index + 1 < len(questions) else None
         record = to_record(q, meta, subject(q.numero), answers.get(q.numero), figures_for(doc, q, nxt))
+        if not record['materia']:
+            record['qualidade'].append('materia_ausente')  # matéria não lida do gabarito/estrutura: revisor define
+        if any(len(text) > ALT_MAX for text in record['alternativas'].values()):
+            record['qualidade'].append('alternativa_longa')  # texto-base/coluna vizinha colado na alternativa (conferência E4)
+        if meta.get('escola') == 'eear' and not meta.get('ano_evidencia'):
+            record['qualidade'].append('ano_a_conferir')  # capa da EEAR só traz o curso (ex.: CFS 2/2023), não a data da prova
+        if record['imagens'] and q.lines:  # figura: recorte da questão inteira também (alternativa em gráfico, legenda longe)
+            record['imagens'] += question_crops(doc, q, doc[q.start[0]].rect.width, questions[index + 1] if index + 1 < len(questions) else None)
         record['cobertura_texto'] = coverage(record, region_words(doc, q, nxt, profile))
         if record['cobertura_texto'] < 0.9:
             record['qualidade'].append('cobertura_baixa')
@@ -710,21 +746,45 @@ def ocr_columns(ocr_local, doc, index: int, mid: float) -> list[Line]:
     return column_order(merge_row_fragments(lines, mid), 2 * mid)
 
 
-def question_crops(doc, q: Question, mid: float) -> list[dict]:
-    """Recorte da faixa da questão em cada página/coluna (PDF escaneado: figura e fórmula só no recorte, para o revisor)."""
+ALT_MAX = 300  # caracteres; acima disso a alternativa quase sempre trouxe texto de fora
+CROP_MARGIN = 40.0  # rodapé/cabeçalho da página fora do recorte
+
+
+def following(questions: list[Question], q: Question) -> Question | None:
+    index = next(i for i, item in enumerate(questions) if item is q)
+    return questions[index + 1] if index + 1 < len(questions) else None
+
+
+def question_crops(doc, q: Question, mid: float, nxt: Question | None = None) -> list[dict]:
+    """Recorte da faixa da questão em cada página/coluna (PDF escaneado: figura e fórmula só no recorte, para o revisor).
+    Alternativa em gráfico/fórmula não vira linha de OCR: o último bloco vai até o início da próxima questão (ou o fim da
+    coluna), e a sobra antes da próxima questão numa página/coluna seguinte também entra."""
     boxes: dict[tuple[int, int], list[float]] = {}
+
+    def col_of(lines: list[Line], page: int) -> int:
+        first = next((l for l in lines if l.page == page), None)
+        return 0 if not first or first.x0 < mid - 15 else 1
 
     def add(page: int, col: int, y0: float, y1: float) -> None:
         box = boxes.setdefault((page, col), [y0, y1])
         box[0] = min(box[0], y0); box[1] = max(box[1], y1)
-    first = next((l for l in q.lines if l.page == q.start[0]), None)
-    add(q.start[0], 0 if not first or first.x0 < mid - 15 else 1, q.start[1], q.start[1] + 10)  # linha "QUESTÃO N"
+    add(q.start[0], col_of(q.lines, q.start[0]), q.start[1], q.start[1] + 10)  # linha "QUESTÃO N"
     for line in q.lines:
         add(line.page, 0 if line.x0 < mid - 15 else 1, line.y0, line.y1)
+    last = max(boxes)
+    nxt_at = (nxt.start[0], col_of(nxt.lines, nxt.start[0])) if nxt else None
+    if nxt_at == last:
+        boxes[last][1] = max(boxes[last][1], nxt.start[1] - 2)
+    else:
+        boxes[last][1] = max(boxes[last][1], doc[last[0]].rect.height - CROP_MARGIN)
+        if nxt_at and nxt_at > last and nxt.start[1] - CROP_MARGIN > 20:  # continua na coluna/página seguinte antes da próxima
+            following_slot = (last[0], 1) if last[1] == 0 and mid < doc[last[0]].rect.width else (last[0] + 1, 0)
+            if following_slot == nxt_at:
+                add(nxt_at[0], nxt_at[1], CROP_MARGIN, nxt.start[1] - 2)
     out = []
     for (page_index, col), (y0, y1) in sorted(boxes.items()):
         width = doc[page_index].rect.width
-        x0, x1 = (0, mid) if col == 0 else (mid, width)
+        x0, x1 = (0, min(width, mid + FIG_PAD)) if col == 0 else (max(0, mid - FIG_PAD), width)  # sobra contra corte lateral
         out.append({'pagina': page_index + 1, 'tipo': 'recorte_questao', 'bbox': [round(x0, 1), round(max(0, y0 - FIG_PAD), 1), round(x1, 1), round(y1 + FIG_PAD, 1)]})
     return out
 
@@ -778,7 +838,7 @@ def extract_en(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
             record['qualidade'] = [f for f in record['qualidade'] if f != 'gabarito_ausente'] + ['gabarito_pendente', 'ocr']
             record['modalidade'] = day
             record['materia_evidencia'] = f"{' + '.join(f'{m} {counts.get(m, 0)}' for m in order)} ({note})"
-            record['imagens'] += question_crops(doc, by_num[record['numero']], mid)
+            record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]))
             crop_figures(doc, record)
         records += made
         report.append({'arquivo': row['arquivo'], 'materia': f'{day} {color} ({" → ".join(order)})', 'questoes': len(questions),
@@ -844,8 +904,10 @@ def extract_ime(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
         pages: list[tuple[int, list[Line], bool, str]] = []
         for i in range(1, len(doc)):
             text = normalize(doc[i].get_text())
-            if 'GABARITO' in text and re.search(r'Quest[ãa]o', text) and re.search(r'\b\d{1,2}\s+[A-E]\b', ' '.join(text.split())):
-                kind = 'linguas' if 'PORTUGU' in text else 'objetiva'
+            # IME 2021: tabela de línguas sem cabeçalho "Questão" ("Gabarito Português / Gabarito Inglês")
+            if (re.search(r'GABARITO', text, re.I) and re.search(r'Quest[ãa]o|Gabarito\s+(Portugu|Ingl)', text, re.I)
+                    and re.search(r'\b\d{1,2}\s+[A-E]\b', ' '.join(text.split()))):
+                kind = 'linguas' if re.search(r'PORTUGU', text, re.I) else 'objetiva'
                 status = 'definitivo' if re.search(r'GABARITO (DEFINITIVO|FINAL)', text) else 'oficial_sem_rotulo_definitivo'
                 words = doc[i].get_text('words')
                 if doc[i].rotation:  # página de gabarito girada (paisagem): volta para a orientação de leitura
@@ -894,7 +956,8 @@ def extract_ime(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
             for record in made:
                 if scanned:
                     record['qualidade'].append('ocr')
-                    record['imagens'] += question_crops(doc, next(q for q in questions if q.numero == record['numero']), doc[0].rect.width)
+                    this = next(item for item in questions if item.numero == record['numero'])
+                    record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, this, doc[0].rect.width, following(questions, this))
                     crop_figures(doc, record)
                 if not record['gabarito']:
                     record['qualidade'] = [f for f in record['qualidade'] if f != 'gabarito_ausente'] + ['gabarito_pendente']
@@ -1006,7 +1069,7 @@ def extract_efomm(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
             by_num = {q.numero: q for q in questions}
             for record in made:
                 record['qualidade'].append('ocr')
-                record['imagens'] += question_crops(doc, by_num[record['numero']], mid)
+                record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], mid, following(questions, by_num[record['numero']]))
                 crop_figures(doc, record)
                 record['materia_evidencia'] = 'instruções do caderno: ' + ', '.join(f'{m} {c}' for m, c in EFOMM_DAYS[day])
             records += made
@@ -1040,7 +1103,7 @@ def extract_cn_comentada(raiz: str, rows: list[dict]) -> tuple[list[dict], list[
         for record in made:
             record['qualidade'] = [f for f in record['qualidade'] if f != 'gabarito_ausente'] + ['gabarito_pendente', 'ocr']
             record['gabarito_terceiro'] = third.get(record['numero'])
-            record['imagens'] += question_crops(doc, by_num[record['numero']], doc[0].rect.width)
+            record['imagens'] = [i for i in record['imagens'] if i['tipo'] != 'recorte_questao'] + question_crops(doc, by_num[record['numero']], doc[0].rect.width, following(questions, by_num[record['numero']]))
             crop_figures(doc, record)
             record['materia_evidencia'] = 'material de terceiro só com a prova de Português'
         records += made

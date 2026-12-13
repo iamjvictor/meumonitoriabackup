@@ -195,7 +195,12 @@ class EnTest(unittest.TestCase):
         page = type('P', (), {'rect': type('R', (), {'width': 595.0, 'height': 842.0})()})()
         q = E.Question(7, [0], (0, 700), lines=[line('texto', 30, 720), line('(A) 1', 30, 760), line('(B) 2', 310, 40)])
         crops = E.question_crops([page], q, 297.5)
-        self.assertEqual([(c['pagina'], c['bbox'][0]) for c in crops], [(1, 0), (1, 297.5)])
+        self.assertEqual([(c['pagina'], c['bbox'][0]) for c in crops], [(1, 0), (1, 291.5)])
+        self.assertEqual(crops[1]['bbox'][3], 842 - E.CROP_MARGIN + E.FIG_PAD)  # última questão: até o fim da coluna
+        # alternativas em gráfico (sem linha de OCR): recorte vai até a próxima questão, inclusive no topo da coluna seguinte
+        nxt = E.Question(8, [0], (0, 300), lines=[line('8', 310, 300)])
+        crops = E.question_crops([page], E.Question(7, [0], (0, 100), lines=[line('texto', 30, 110)]), 297.5, nxt)
+        self.assertEqual([c['bbox'][1::2] for c in crops], [[94, 842 - E.CROP_MARGIN + E.FIG_PAD], [E.CROP_MARGIN - E.FIG_PAD, 298 + E.FIG_PAD]])
 
 
 class ImeEfommEsaTest(unittest.TestCase):
@@ -216,6 +221,19 @@ class ImeEfommEsaTest(unittest.TestCase):
             m = E.ESA_ANSWER.search(text)
             self.assertEqual((m.group(1) or m.group(2)).upper(), letter, text)
         self.assertIsNone(E.ESA_ANSWER.search('Solução da questão'))
+
+
+class FlagsRevisaoTest(unittest.TestCase):
+    def test_materia_ausente_e_ano_eear_sem_evidencia(self):
+        from unittest import mock
+        q = E.Question(1, [0], (0, 10), alts={'A': ['x'], 'B': ['y']})
+        fake = lambda q, meta, materia, gab, figs: {'materia': materia, 'qualidade': [], 'imagens': [], 'alternativas': {'A': 'x' * (400 if materia else 1)}}  # noqa: E731
+        with mock.patch.multiple(E, to_record=fake, figures_for=lambda *a: [], region_words=lambda *a: [],
+                                 coverage=lambda *a: 1.0, crop_figures=lambda *a: None):
+            eear = E.emit(None, [q], {'escola': 'eear'}, lambda n: '', {}, E.PROFILES['eear'])[0]
+            ok = E.emit(None, [q], {'escola': 'eear', 'ano_evidencia': 'capa'}, lambda n: 'Física', {}, E.PROFILES['eear'])[0]
+        self.assertEqual(eear['qualidade'], ['materia_ausente', 'ano_a_conferir'])
+        self.assertEqual(ok['qualidade'], ['alternativa_longa'])  # texto de fora colado na alternativa
 
 
 class ContasStagingTest(unittest.TestCase):

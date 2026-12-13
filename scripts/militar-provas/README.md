@@ -34,3 +34,7 @@ S=~/OpenBot/Shared/Specs/militar-20261212; R=$S/provas-antigas
 - OCR: cache privado em `<saida>/.ocr-cache` (0700/0600), chave = sha256 do PDF + página + recorte.
 - `contas_staging.py`: contas por prova (versão canônica) × estrutura do edital da edição vinculada na base (`base-reclassificada-proposta.csv` com `origem=staging_e4`); sem estrutura, a linha diz por quê; assert de reconciliação com o staging.
 
+### Ajustes da revisão QA 2 e da conferência E4 (E4-3.1)
+- Flags novas de revisão: `materia_ausente` (matéria não lida no caderno), `ano_a_conferir` (EEAR sem evidência documental do ano, ex.: CFS 2/2023) e `alternativa_longa` (alternativa > 300 caracteres: texto de fora colado). No E1 viram `revisao_humana` com motivo legível.
+- IME 2021: tabela de gabarito de línguas sem cabeçalho "Questão" agora é lida (37/37 com gabarito).
+- Recortes: `recorte_questao` vai até a próxima questão (ou fim da coluna) e pega a sobra na coluna/página seguinte; folga lateral contra corte; figura em PDF de texto cresce até os rótulos encostados e toda questão com figura ganha também o recorte inteiro.
