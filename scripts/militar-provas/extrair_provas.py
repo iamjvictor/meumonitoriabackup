@@ -406,6 +406,8 @@ def to_record(q: Question, meta: dict, materia: str, gabarito: str | None, figs:
         flags.append('figura')
     if gabarito is None:
         flags.append('gabarito_ausente')
+    elif meta.get('gabarito_status', 'definitivo') not in ('definitivo', 'definitivo (oficial no caderno)'):
+        flags.append('gabarito_conferir')
     if len(q.base_text) > 4000:
         flags.append('texto_base_longo')
     return {
@@ -526,7 +528,7 @@ def extract_ita(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return records, report
 
 
-ESPCEX_COUNTS = re.compile(r'(\d+)\s*\([^)]*\)\s*questões\s+de\s+([A-Za-zÀ-ú]+)')
+ESPCEX_COUNTS = re.compile(r'(\d+)\s*\([^)]*\)\s*questões\s+de\s+([A-Za-zÀ-ú]+)(?=[\s,;])(?!\s+impressa[^,;]*?na página 1\b)')
 
 
 def extract_espcex(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -539,10 +541,10 @@ def extract_espcex(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]
         gab_pages = []
         for i, page in enumerate(doc):
             text = normalize(page.get_text())
-            if re.search(r'Gabarito\s+Definitivo', text):
+            if re.search(r'Gabarito\s+Definitivo', text) or re.search(r'Dia de Prova\s+Gabarito\b', text):
                 gab_pages.append(i)
                 continue
-            model = re.search(r'^Provas de .* – Modelo ([A-Z])$', text, re.M)
+            model = re.search(r'Provas de [^\n]*? – Modelo ([A-Z])\b', text)
             if model:
                 days.setdefault(model.group(1), []).append(i)
         grids: dict[str, dict[int, str]] = {}
@@ -559,7 +561,8 @@ def extract_espcex(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]
             for name, answers in parse_answer_grid(usable + heads, re.compile(r'Modelo[A-Z]')).items():
                 grids.setdefault(name[-1], {}).update(answers)
         for model, pages in sorted(days.items()):
-            intro = normalize(' '.join(doc[p].get_text() for p in pages[:1]))
+            # instruções com "N (n) questões de Matéria": na 1ª página do modelo ou na anterior (capa interna sem cabeçalho)
+            intro = normalize(' '.join(doc[p].get_text() for p in range(max(0, pages[0] - 1), pages[0] + 1)))
             plan = [(int(n), materia) for n, materia in ESPCEX_COUNTS.findall(intro)]
             subject_of = {}
             n = 0
@@ -572,7 +575,9 @@ def extract_espcex(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]
             lines = [line for p in body for line in page_lines(doc[p], p)]
             questions, discarded = segment(lines, PROFILES['espcex'])
             dia = f'Modelo {model}'
-            meta = {**row, 'dia': dia}
+            # Só vale como definitivo se a página disser "Gabarito Definitivo"; sem o rótulo, o valor fica com status próprio
+            definitive = all(re.search(r'Gabarito\s+Definitivo', normalize(doc[i].get_text())) for i in gab_pages) if gab_pages else False
+            meta = {**row, 'dia': dia, 'gabarito_status': 'definitivo' if definitive else 'oficial_sem_rotulo_definitivo'}
             answers = grids.get(model, {})
             made = emit(doc, questions, meta, lambda num: subject_of.get(num, ''), answers, PROFILES['espcex'])
             records += made
