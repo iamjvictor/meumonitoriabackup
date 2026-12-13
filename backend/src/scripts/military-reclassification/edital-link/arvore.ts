@@ -757,8 +757,13 @@ export function agreeLines(votes: LineVotes, tree: Tree) {
 /** Voto isolado do modelo (TL, após o QA 2 reprovar 4/41): mínimo de candidatos e escolas aprovadas na medição cega (EEAR 0/24). */
 export const MODEL_MIN_CANDIDATES = 2;
 export const MODEL_ALONE_SCHOOLS: ReadonlySet<string> = new Set(['EEAR']);
+/** TL (medição v2 do QA 2: EEAR 0/44, Escola Naval 0/22; CIAGA 4/16, EAM 2/16): subtópico aceito automaticamente só nessas escolas.
+ *  Nas outras, todo subtópico (inclusive com concordância QC/banco) fica sugerido para a planilha; o tópico não muda. Configurável no CLI. */
+export const SUBTOPIC_AUTO_SCHOOLS: ReadonlySet<string> = new Set(['EEAR', 'Escola Naval']);
+export type SubtopicPolicy = { auto: ReadonlySet<string>; modelAlone: ReadonlySet<string> };
+export const DEFAULT_POLICY: SubtopicPolicy = { auto: SUBTOPIC_AUTO_SCHOOLS, modelAlone: MODEL_ALONE_SCHOOLS };
 
-export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: LineVotes = {}): Mapped {
+export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: LineVotes = {}, policy: SubtopicPolicy = DEFAULT_POLICY): Mapped {
   const base = { id: row.id, escola: row.escola, origem: row.origem, edicao: row.edicao_edital };
   const subjects = tree.nodes.filter((node) => !node.topico);
   const materiaName = row.materia_proposta ? canonicalSubject(row.materia_proposta) : '';
@@ -843,16 +848,17 @@ export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: 
     if (modelKey) {
       vote = { chave: modelKey, sugerido: '', fontes: 'modelo (confiança alta)', motivo: '' };
       if (items.length < MODEL_MIN_CANDIDATES) modelOnly = `subtópico só do modelo com ${items.length} candidato (mínimo ${MODEL_MIN_CANDIDATES})`;
-      else if (!MODEL_ALONE_SCHOOLS.has(row.escola)) modelOnly = 'subtópico só do modelo em escola sem aprovação na medição cega (QA 2)';
+      else if (!policy.modelAlone.has(row.escola)) modelOnly = 'subtópico só do modelo em escola sem aprovação na medição cega (QA 2)';
     }
   }
   const node = vote.chave ? items.find((item) => item.chave === vote.chave)! : undefined;
+  const notAuto = policy.auto.has(row.escola) ? '' : 'subtópico sugerido: escola sem aceite automático de subtópico (medição cega do QA 2)';
   // subtópico que migrou de um tópico antigo dividido: o tópico passa a ser o atual que o contém
   const finalTopic = node && !node.chave.startsWith(`${topicNode.chave} > `) ? tree.nodes.find((n) => n.chave === node.chave.slice(0, node.chave.lastIndexOf(' > ')))! : topicNode;
   const fontes = [fontesTopico, vote.fontes ? `subtópico: ${vote.fontes}` : ''].filter(Boolean).join('; ');
   if (node) {
     return { ...base, materia: subjectNode.materia, topico: finalTopic.topico, subtopico: node.subtopico, estado_materia: 'canonica', estado_topico: estadoTopico,
-      estado_subtopico: topicOk && !modelOnly ? 'aceito' : 'sugerido', fontes, motivo: [pending, modelOnly].filter(Boolean).join('; ') };
+      estado_subtopico: topicOk && !modelOnly && !notAuto ? 'aceito' : 'sugerido', fontes, motivo: [pending, modelOnly, notAuto].filter(Boolean).join('; ') };
   }
   const suggested = vote.sugerido ? items.find((item) => item.chave === vote.sugerido) : undefined;
   return { ...base, materia: subjectNode.materia, topico: topicNode.topico, subtopico: suggested?.subtopico ?? '', estado_materia: 'canonica',

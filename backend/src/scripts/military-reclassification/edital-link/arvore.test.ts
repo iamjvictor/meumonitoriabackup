@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { agree, artifacts, inflectionOnly, subitemSignal, nameForKey, buildTree, longAlerts, pairKey, remapKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
+import { agree, artifacts, DEFAULT_POLICY, inflectionOnly, subitemSignal, nameForKey, buildTree, longAlerts, pairKey, remapKey, DUPLICATE, matchDuplicates, questionSimilarity, buildVocab, canonicalSubject, cleanText, mapRow, reconcile, sameItem, similarAlerts, splitItems, titleCase, type BaseInput } from './arvore.js';
 import { parseEditions, table } from './build.js';
 import type { Edition } from './link.js';
 import { editalSubjectKeys, fold } from './subjects.js';
@@ -149,6 +149,14 @@ test('mapeamento: tópico pela linha, subtópico só com concordância; fora do 
   const withBank = mapRow(base({ id: 'q12', edicao_edital: 'CPAEN 2023', materia_proposta: 'Português', linha_edital_id: 'marinha.csv:3' }), tree,
     { banco: 'Classes de palavras', modelo: 'LINGUA PORTUGUESA > GRAMATICA > CLASSES DE PALAVRAS' });
   assert.equal(withBank.estado_subtopico, 'aceito', 'concordância com banco continua valendo');
+  // Regra por escola (TL, medição v2): fora de EEAR/Escola Naval, até a concordância QC+banco vira sugerido; o tópico não muda.
+  const ciaga = mapRow(base({ id: 'q13', escola: 'CIAGA' }), tree, { qc: 'Matemática | Derivadas', banco: 'Derivadas' });
+  assert.deepEqual([ciaga.topico, ciaga.estado_topico, ciaga.subtopico, ciaga.estado_subtopico], [ok.topico, 'aceito', 'Derivadas', 'sugerido']);
+  assert.match(ciaga.motivo, /sem aceite automático de subtópico/);
+  const configured = mapRow(base({ id: 'q14', escola: 'CIAGA' }), tree, { qc: 'Matemática | Derivadas', banco: 'Derivadas' }, {},
+    { ...DEFAULT_POLICY, auto: new Set(['CIAGA']) });
+  assert.equal(configured.estado_subtopico, 'aceito', 'política configurável');
+  assert.deepEqual([...DEFAULT_POLICY.auto].sort(), ['EEAR', 'Escola Naval']);
   const notCandidate = mapRow(base({ id: 'q9' }), tree, { modelo: 'MATEMATICA > CALCULO > INEXISTENTE' });
   assert.deepEqual([notCandidate.subtopico, notCandidate.estado_subtopico], ['', 'pendente']);
   const against = mapRow(base({ id: 'q10' }), tree, { qc: 'Funções reais', modelo: 'MATEMATICA > CALCULO > DERIVADAS' });

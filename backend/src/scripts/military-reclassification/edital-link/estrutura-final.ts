@@ -141,7 +141,7 @@ export function markdown(rows: Linha[]) {
 
 async function main() {
   const { values } = parseArgs({ options: { base: { type: 'string' }, arvore: { type: 'string' }, saida: { type: 'string' }, semente: { type: 'string' },
-    'amostra-arquivo': { type: 'string' }, 'amostra-fora-eear': { type: 'string' }, 'amostra-eear': { type: 'string' }, excluir: { type: 'string' } } });
+    'amostra-arquivo': { type: 'string' }, 'sem-amostra': { type: 'boolean' }, 'amostra-fora-eear': { type: 'string' }, 'amostra-eear': { type: 'string' }, excluir: { type: 'string' } } });
   if (!values.base || !values.arvore || !values.saida) throw new Error('Uso: --base CSV --arvore DIR --saida DIR [--amostra 50] [--semente 20261213]');
   const base = new Map(table(await readFile(values.base, 'utf8')).map((r) => [r.id!, r]));
   const rows: Linha[] = [];
@@ -177,7 +177,7 @@ async function main() {
   const cands = (r: Linha) => [...new Set(candidatos.get([r.escola, r.materia, r.topico, r.edicao].join('\u0000')) ?? candidatos.get([r.escola, r.materia, r.topico].join('\u0000')) ?? [])];
   const write = (name: string, text: string) => writeFile(join(values.saida!, name), text, { mode: 0o600, flag: 'wx' });
   await write('estrutura-final.md', md);
-  await write(values['amostra-arquivo'] ?? 'amostra-subtopico-qa-v2.csv', '﻿' + [['id', 'escola', 'edicao', 'materia', 'topico', 'candidatos_subtopico'],
+  if (!values['sem-amostra']) await write(values['amostra-arquivo'] ?? 'amostra-subtopico-qa-v2.csv', '﻿' + [['id', 'escola', 'edicao', 'materia', 'topico', 'candidatos_subtopico'],
     ...sample.map((r) => [r.id, r.escola, r.edicao, r.materia, r.topico, cands(r).join(' | ')])].map((l) => l.map(cell).join(';')).join('\n') + '\n');
   const porEscola = Object.fromEntries([...resumo(rows)].sort().map(([e, r]) => [e, r]));
   console.log(JSON.stringify({ questoes: rows.length, base: base.size, amostra: sample.length, excluidosDaAnterior: excluidos, amostraPorEscola: sample.reduce((m, r) => ({ ...m, [r.escola]: (m[r.escola] ?? 0) + 1 }), {} as Record<string, number>), porEscola }));

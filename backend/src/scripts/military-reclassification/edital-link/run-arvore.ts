@@ -12,7 +12,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEditions, table } from './build.js';
-import { artifacts, subitemSignal, buildTree, cleanText, remapKey, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
+import { artifacts, subitemSignal, DEFAULT_POLICY, type SubtopicPolicy, buildTree, cleanText, remapKey, longAlerts, pairKey, DUPLICATE, matchDuplicates, type QuestionText, buildVocab, mapRow, report, similarAlerts, unknownWords, type BaseInput, type Correction, type LineVotes, type Mapped, type Sources } from './arvore.js';
 import { fold } from './subjects.js';
 
 const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[;"\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
@@ -25,10 +25,13 @@ async function main() {
   const { values } = parseArgs({ options: {
     base: { type: 'string' }, edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, itens: { type: 'string' },
     'qc-confirmadas': { type: 'string' }, staging: { type: 'string' }, 'qc-dir': { type: 'string' }, correcoes: { type: 'string' },
-    modelo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, especialidades: { type: 'string' }, semelhanca: { type: 'string' }, 'duplicatas-confirmadas': { type: 'string' }, remanejamento: { type: 'string', multiple: true }, 'arquivo-especialidades': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
+    modelo: { type: 'string' }, 'subtopico-automatico': { type: 'string', multiple: true }, 'modelo-sozinho': { type: 'string', multiple: true }, proposta: { type: 'string', multiple: true }, 'origem-provas': { type: 'string' }, especialidades: { type: 'string' }, semelhanca: { type: 'string' }, 'duplicatas-confirmadas': { type: 'string' }, remanejamento: { type: 'string', multiple: true }, 'arquivo-especialidades': { type: 'string' }, escola: { type: 'string', multiple: true }, saida: { type: 'string' },
   } });
   for (const name of ['base', 'edicoes', 'itens', 'qc-confirmadas', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   const editions = parseEditions(await readFile(values.edicoes!, 'utf8'));
+  // escolas com aceite automático de subtópico / do voto isolado do modelo (padrão: DEFAULT_POLICY, decisão do TL após o QA 2)
+  const policy: SubtopicPolicy = { auto: values['subtopico-automatico'] ? new Set(values['subtopico-automatico']) : DEFAULT_POLICY.auto,
+    modelAlone: values['modelo-sozinho'] ? new Set(values['modelo-sozinho']) : DEFAULT_POLICY.modelAlone };
   const files = new Map(await Promise.all((values.programa ?? []).map(async (path) => [basename(path), table(await readFile(path, 'utf8'))] as const)));
   const base = table(await readFile(values.base!, 'utf8')) as unknown as BaseInput[];
   // correções da conferência; as marcadas "confirmar" esperam decisão e não entram
@@ -120,7 +123,7 @@ async function main() {
     const rows = base.filter((row) => row.escola === escola);
     const mapped: Mapped[] = rows.map((row) => {
       const sources: Sources = { qc: qc.get(row.id) || undefined, banco: bankTopic.get(row.id), modelo: model.get(row.id) || undefined };
-      const mappedRow = mapRow(row, tree, sources, lineVotes.get(row.id));
+      const mappedRow = mapRow(row, tree, sources, lineVotes.get(row.id), policy);
       const moved = reassigned.get(row.id);
       if (moved) {
         const tag = { origem_reatribuida: 'sim', escola_original: moved.escolaOriginal };
