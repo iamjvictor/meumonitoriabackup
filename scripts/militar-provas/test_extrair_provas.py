@@ -115,15 +115,47 @@ class DedupTest(unittest.TestCase):
             qc = D.Index()
             qc.add('Q9', 'questão do qconcursos que não está no banco sobre a revolução francesa e suas causas econômicas principais')
             recs = [
-                {'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': texto, 'alternativas': {}},
-                {'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': 'questão com enunciado formatado diferente e a fórmula x² + 1 = 0 sem solução real', 'alternativas': {}},
-                {'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': 'questão do qconcursos que não está no banco sobre a revolução francesa e suas causas', 'alternativas': {}},
+                {'id_staging': 'a', 'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': texto, 'alternativas': {}},
+                {'id_staging': 'b', 'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': 'questão com enunciado formatado diferente e a fórmula x² + 1 = 0 sem solução real', 'alternativas': {}},
+                {'id_staging': 'c', 'escola': 'ita', 'concurso_edicao': 'V', 'dia_codigo': 'f', 'enunciado': 'questão do qconcursos que não está no banco sobre a revolução francesa e suas causas', 'alternativas': {}},
             ]
             counts = D.mark(recs, bank, qc, {'Q1': 'b1'})
         self.assertEqual(recs[0]['status_dedup'], 'existe_banco')
         self.assertEqual(recs[2]['status_dedup'], 'nova_com_qc', 'no QC mas fora do banco: entra, com o código como evidência')
         self.assertIn(recs[1]['status_dedup'], {'existe_banco', 'nova'})
         self.assertEqual(sum(v for k, v in counts.items() if k != 'conferir'), 3)
+
+
+class EearTest(unittest.TestCase):
+    class Page:
+        def __init__(self, words):
+            self.words = words
+
+        def get_text(self, kind='text'):
+            return self.words
+
+    def test_gabarito_no_caderno_ignora_codigo_do_titulo(self):
+        words = [(268, 35, 340, 45, 'GABARITO'), (348, 35, 390, 45, 'OFICIAL'), (260, 51, 300, 60, 'CÓDIGO'), (322, 51, 335, 60, '81'),
+                 (80, 88, 130, 98, 'Português'), (216, 88, 250, 98, 'Inglês'),
+                 (90, 118, 100, 128, '01'), (123, 118, 130, 128, 'B'), (220, 118, 230, 128, '25'), (247, 118, 255, 128, 'Anulada')]
+        grid = E.eear_answer_grid(self.Page(words))
+        self.assertEqual(grid, {1: ('B', 'Português'), 25: ('anulada', 'Inglês')})
+
+    def test_duas_colunas_e_versoes_do_mesmo_caderno(self):
+        left, right = line('01 – esquerda', 45, 50), line('02 – direita', 300, 40)
+        self.assertEqual([l.text for l in E.column_order([right, left], 595)], ['01 – esquerda', '02 – direita'])
+        recs = [{'concurso_edicao': 'CFS 1/2023', 'modalidade': 'BCT', 'dia_codigo': code, 'qualidade': [], 'gabarito_status': 'definitivo'}
+                for code, n in (('código 81', 96), ('código 83', 95)) for _ in range(n)]
+        self.assertEqual(E.collapse_versions(recs), {'versoes_descartadas': 95})
+        self.assertEqual({r['versao_caderno'] for r in recs if r['dia_codigo'] == 'código 81'}, {'canonico'})
+
+    def test_repetida_no_staging(self):
+        texto = 'assinale a alternativa em que a concordância verbal está de acordo com a norma padrão da língua portuguesa escrita'
+        recs = [{'id_staging': f'x{i}', 'escola': 'eear', 'concurso_edicao': 'EAGS 2023', 'dia_codigo': f'c{i}', 'enunciado': texto, 'alternativas': {}} for i in range(2)]
+        counts = D.mark(recs, D.Index(), None)
+        self.assertEqual([r['status_dedup'] for r in recs], ['nova', 'repetida_no_staging'])
+        self.assertEqual(recs[1]['dedup_staging']['id_staging'], 'x0')
+        self.assertEqual(counts['repetida_no_staging'], 1)
 
 
 PILOT = os.path.expanduser('~/OpenBot/Shared/Specs/militar-20261212/provas-antigas')

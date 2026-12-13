@@ -111,7 +111,12 @@ def mark(records: list[dict], bank: Index, qc: Index | None, qc_to_bank: dict[st
     banco), nova_com_qc (está no QC mas não no banco: entra, com o código QC como evidência) ou nova."""
     qc_to_bank = qc_to_bank or {}
     counts = {'nova': 0, 'nova_com_qc': 0, 'existe_banco': 0, 'curta_sem_dedup': 0}
+    staged = Index()
     for record in records:
+        if record.get('versao_caderno') == 'outro_codigo':
+            record['status_dedup'] = 'outro_codigo'
+            counts['outro_codigo'] = counts.get('outro_codigo', 0) + 1
+            continue
         key, share, total = bank.best(probe_text(record))
         record['dedup_banco'] = {'id': key, 'score': share} if key else None
         qc_key, qc_share = (None, 0.0)
@@ -128,14 +133,23 @@ def mark(records: list[dict], bank: Index, qc: Index | None, qc_to_bank: dict[st
             status = 'nova_com_qc'
         else:
             status = 'nova'
+        if status in ('nova', 'nova_com_qc'):
+            # repetida dentro do próprio staging (ex.: Português comum do EAGS em todas as especialidades)
+            twin, twin_share, _ = staged.best(probe_text(record))
+            if twin and twin_share >= 0.8:
+                status = 'repetida_no_staging'
+                record['dedup_staging'] = {'id_staging': twin, 'score': twin_share}
+            else:
+                staged.add(record['id_staging'], question_text(record))
         record['status_dedup'] = status
-        counts[status] += 1
+        counts[status] = counts.get(status, 0) + 1
     # 2ª passada, por prova: se ≥50% da prova do staging casou com uma mesma prova do banco, as demais questões cujo melhor
     # item é dessa prova e com ≥30% de sequências também são duplicata (fórmulas formatadas de outro jeito no banco).
     by_prova: dict[tuple, list[dict]] = {}
     for record in records:
         by_prova.setdefault((record.get('escola'), record.get('concurso_edicao'), record.get('dia_codigo')), []).append(record)
     for group in by_prova.values():
+        group = [r for r in group if r['status_dedup'] != 'outro_codigo']
         matched = [bank.group.get(r['dedup_banco']['id']) for r in group if r['status_dedup'] == 'existe_banco']
         if not matched:
             continue
@@ -144,12 +158,12 @@ def mark(records: list[dict], bank: Index, qc: Index | None, qc_to_bank: dict[st
             continue
         for record in group:
             d = record['dedup_banco']
-            if record['status_dedup'] != 'existe_banco' and d and d['score'] >= PROVA_SHARE and bank.group.get(d['id']) == top:
+            if record['status_dedup'] in ('nova', 'nova_com_qc') and d and d['score'] >= PROVA_SHARE and bank.group.get(d['id']) == top:
                 counts[record['status_dedup']] -= 1
                 record['status_dedup'] = 'existe_banco'
                 record['dedup_criterio'] = 'prova casada'
                 counts['existe_banco'] += 1
-            elif record['status_dedup'] != 'existe_banco':
+            elif record['status_dedup'] in ('nova', 'nova_com_qc'):
                 record['dedup_criterio'] = 'prova já está no banco: conferir se é duplicata'
                 counts['conferir'] = counts.get('conferir', 0) + 1
     return counts
