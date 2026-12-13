@@ -23,7 +23,7 @@ const NEW = new Set(['nova', 'nova_com_qc']);
 export const REVIEW_FLAGS: Record<string, string> = {
   ocr: 'texto lido por OCR', formula_linearizada: 'fórmula linearizada', alternativas_incompletas: 'alternativas incompletas',
   alternativa_vazia: 'alternativa vazia', cobertura_baixa: 'texto extraído incompleto', gabarito_pendente: 'gabarito oficial pendente',
-  gabarito_conferir: 'gabarito sem rótulo de definitivo', gabarito_ausente: 'sem gabarito', texto_base_longo: 'texto-base longo',
+  gabarito_conferir: 'gabarito sem rótulo de definitivo', gabarito_ausente: 'sem gabarito', texto_base_longo: 'texto-base longo', materia_ausente: 'matéria não identificada no caderno', ano_a_conferir: 'ano de aplicação sem evidência documental', alternativa_longa: 'alternativa com texto de fora (coluna/página vizinha)',
 };
 export const QC_ACCEPT_SCORE = 0.8;
 
@@ -82,7 +82,11 @@ export function stagingRows(input: {
     const suggestion = line ? { topico_proposto: [line.materia, line.topico].filter(Boolean).join(' > '), fonte_topico: 'qconcursos_staging' } : {};
     const flags = record.qualidade.filter((flag) => flag in REVIEW_FLAGS).map((flag) => REVIEW_FLAGS[flag]!);
     if (!lines.length) { rows.push(out('revisao_humana', `edição ${edition.edition} sem programa extraído`, subject)); continue; }
-    if (!mapped.target) { rows.push(out('revisao_humana', `matéria "${record.materia}" sem correspondente no edital ${edition.edition}`, subject)); continue; }
+    if (!mapped.target) {
+      const why = record.materia ? `matéria "${record.materia}" sem correspondente no edital ${edition.edition}` : REVIEW_FLAGS.materia_ausente!;
+      rows.push(out('revisao_humana', [why, ...flags.filter((flag) => flag !== why)].join('; '), subject));
+      continue;
+    }
     if (record.qualidade.includes('figura')) {
       rows.push(out('imagem', ['questão com figura: conferir o recorte', ...flags].join('; '), { ...subject, ...suggestion }));
       continue;

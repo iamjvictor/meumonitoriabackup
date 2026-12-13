@@ -38,9 +38,11 @@ test('staging: decisão final com motivo; QC numa linha só vira aceito; extraç
     record({ id_staging: 'pa-5', concurso_edicao: 'CPAEN 2015', ano_aplicacao: 2015 }),
     record({ id_staging: 'pa-6', status_dedup: 'existe_banco' }),
     record({ id_staging: 'pa-7', versao_caderno: 'outro_codigo' }),
+    record({ id_staging: 'pa-8', qualidade: ['materia_ausente', 'ano_a_conferir', 'alternativa_longa'] }),
+    record({ id_staging: 'pa-9', materia: '', qualidade: ['materia_ausente'] }),
   ] });
   const by = Object.fromEntries(rows.map((row) => [row.id, row]));
-  assert.deepEqual(Object.keys(by).sort(), ['pa-1', 'pa-2', 'pa-3', 'pa-4', 'pa-5']);  // já no banco e outras versões não entram
+  assert.deepEqual(Object.keys(by).sort(), ['pa-1', 'pa-2', 'pa-3', 'pa-4', 'pa-5', 'pa-8', 'pa-9']);  // já no banco e outras versões não entram
   assert.equal(by['pa-1']!.decisao_topico, 'aceito');
   assert.equal(by['pa-1']!.linha_edital_id, 'marinha.csv:2');
   assert.equal(by['pa-1']!.materia_proposta, 'Matemática');
@@ -50,6 +52,9 @@ test('staging: decisão final com motivo; QC numa linha só vira aceito; extraç
   assert.equal(by['pa-3']!.decisao_topico, 'imagem');
   assert.match(by['pa-4']!.motivo, /sem assunto do QC/);
   assert.equal(by['pa-5']!.decisao_topico, 'sem_edital');
+  assert.equal(by['pa-8']!.decisao_topico, 'revisao_humana');  // QA 2: sem matéria / ano EEAR sem evidência nunca viram aceito
+  assert.match(by['pa-8']!.motivo, /matéria não identificada.*ano de aplicação sem evidência.*alternativa com texto de fora/);
+  assert.equal(by['pa-9']!.motivo, 'matéria não identificada no caderno');  // nada de 'matéria ""'
   assertAuditado(rows);
 });
 
