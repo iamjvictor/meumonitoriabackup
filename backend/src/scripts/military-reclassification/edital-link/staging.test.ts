@@ -86,4 +86,10 @@ test('grupos de revisão: chave escola+matéria+tópico, linha majoritária reso
   assert.equal(withQa.reduce((s, g) => s + g.n, 0), 8);
   const conf = withQa.find((g) => g.pendencia === 'aceito a conferir (padrão do QA)')!;
   assert.deepEqual([conf.ids, conf.topico, conf.resolve], [['i'], 'conferir aceito: linha vizinha na disciplina certa', 0]);
+  // Árvore E5: aceito com subtópico pendente vira grupo de subtópico; sugestão majoritária resolve o grupo.
+  const sp = (id: string, sugerido: string): QueueRow => ({ ...q(id, 'Crase', 'x:9', 'aceito'), subtopico_pendente: { materia: 'Língua Portuguesa', topico: 'Sintaxe', sugerido } });
+  const withSub = groups([...flagged, sp('k', 'Crase'), sp('l', 'Crase'), sp('m', 'Crase'), sp('n', '')]);
+  const sub = withSub.find((g) => g.pendencia === 'subtópico (árvore E5)')!;
+  assert.deepEqual([sub.topico, sub.n, sub.decisao, sub.resolve], ['subtópico de: Sintaxe', 4, 'aceitar o subtópico "Crase" para o grupo', 3]);
+  assert.equal(withSub.reduce((s, g) => s + g.n, 0), 12);
 });

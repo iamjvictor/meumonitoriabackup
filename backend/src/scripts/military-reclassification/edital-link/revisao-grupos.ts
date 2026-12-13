@@ -8,7 +8,9 @@ import { parseArgs } from 'node:util';
 import { table } from './build.js';
 
 export type QueueRow = { id: string; origem: string; escola: string; prova: string; materia_proposta: string; materia_atual: string; topico_atual: string;
-  topico_proposto: string; decisao_topico: string; motivo: string; candidata: string; flag_qa?: string };
+  topico_proposto: string; decisao_topico: string; motivo: string; candidata: string; flag_qa?: string;
+  /** Árvore E5: aceito com tópico canônico aceito e subtópico pendente → pendência de subtópico na planilha. */
+  subtopico_pendente?: { materia: string; topico: string; sugerido: string } | undefined };
 export const FILA = new Set(['revisao_humana', 'imagem', 'idioma_misto']);
 /** Padrões de erro do QA 2: aceitos que continuam aceitos, mas entram na planilha para conferir a linha. */
 export const CONFERIR: Record<string, string> = {
@@ -17,12 +19,14 @@ export const CONFERIR: Record<string, string> = {
 };
 export const conferir = (row: Pick<QueueRow, 'decisao_topico' | 'flag_qa'>) =>
   row.decisao_topico === 'aceito' ? (row.flag_qa ?? '').split(',').filter((flag) => flag in CONFERIR) : [];
-export const naPlanilha = (row: Pick<QueueRow, 'decisao_topico' | 'flag_qa'>) => FILA.has(row.decisao_topico) || conferir(row).length > 0;
+export const naPlanilha = (row: Pick<QueueRow, 'decisao_topico' | 'flag_qa' | 'subtopico_pendente'>) =>
+  FILA.has(row.decisao_topico) || conferir(row).length > 0 || !!row.subtopico_pendente;
+export const SUBTOPICO = 'subtópico (árvore E5)';
 
 /** Tipo de pendência pelo motivo (o que o revisor precisa decidir). */
-export function pendencia(row: Pick<QueueRow, 'decisao_topico' | 'motivo'>) {
+export function pendencia(row: Pick<QueueRow, 'decisao_topico' | 'motivo'> & Partial<Pick<QueueRow, 'flag_qa' | 'subtopico_pendente'>>) {
   const m = row.motivo;
-  if (row.decisao_topico === 'aceito') return 'aceito a conferir (padrão do QA)';
+  if (row.decisao_topico === 'aceito') return conferir({ decisao_topico: 'aceito', flag_qa: row.flag_qa }).length || !row.subtopico_pendente ? 'aceito a conferir (padrão do QA)' : SUBTOPICO;
   if (row.decisao_topico === 'imagem') return 'figura';
   if (row.decisao_topico === 'idioma_misto') return 'idioma';
   if (/^vínculo|ambíguo|sem edital do ano/.test(m)) return 'vínculo da prova';
@@ -47,9 +51,10 @@ export function groups(rows: QueueRow[]): Group[] {
   const by = new Map<string, QueueRow[]>();
   for (const row of rows) {
     if (!naPlanilha(row)) continue;
-    const materia = row.materia_proposta || row.materia_atual || '(sem matéria)';
     const padroes = conferir(row);
-    const topico = padroes.length ? `conferir aceito: ${padroes.map((flag) => CONFERIR[flag]).join(' + ')}`
+    const sub = !padroes.length && row.decisao_topico === 'aceito' ? row.subtopico_pendente : undefined;
+    const materia = sub ? sub.materia : row.materia_proposta || row.materia_atual || '(sem matéria)';
+    const topico = sub ? `subtópico de: ${sub.topico}` : padroes.length ? `conferir aceito: ${padroes.map((flag) => CONFERIR[flag]).join(' + ')}`
       : row.origem === 'staging_e4' ? (row.topico_proposto || '(sem assunto QC)') : (row.topico_atual || '(sem tópico no banco)');
     const key = [row.escola, materia, topico].join('\u0000');
     (by.get(key) ?? by.set(key, []).get(key)!).push(row);
@@ -60,11 +65,14 @@ export function groups(rows: QueueRow[]): Group[] {
     const tally = (values: string[]) => [...values.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const kinds = tally(list.map((row) => pendencia(row)));
     const main = kinds[0]![0];
-    const cands = tally(list.map((row) => row.candidata).filter(Boolean));
+    const cands = tally(list.map((row) => (main === SUBTOPICO ? row.subtopico_pendente?.sugerido ?? '' : row.candidata)).filter(Boolean));
     const [candidata, candN] = cands[0] ?? ['', 0];
     const share = candN / list.length;
     let decisao: string, resolve: number;
-    if (main === 'aceito a conferir (padrão do QA)') {
+    if (main === SUBTOPICO) {
+      if (candidata && share >= MAJORITY) { decisao = `aceitar o subtópico "${candidata}" para o grupo`; resolve = candN; }
+      else { decisao = 'escolher o subtópico (sem sugestão majoritária; candidatos na árvore E5)'; resolve = 0; }
+    } else if (main === 'aceito a conferir (padrão do QA)') {
       decisao = 'conferir a linha aceita contra a vizinha/o outro lado (texto × gramática); manter ou trocar uma a uma'; resolve = 0;
     } else if (main === 'tópico') {
       if (candidata && share >= MAJORITY) { decisao = `aceitar a linha ${candidata} para o grupo`; resolve = candN; }
@@ -91,7 +99,8 @@ const cell = (v: unknown) => { const t = v === null || v === undefined ? '' : St
 const csv = (header: string[], rows: unknown[][]) => '﻿' + [header, ...rows].map((r) => r.map(cell).join(';')).join('\n') + '\n';
 
 async function main() {
-  const { values } = parseArgs({ options: { base: { type: 'string' }, fila: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' } } });
+  const { values } = parseArgs({ options: { base: { type: 'string' }, fila: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' },
+    subtopicos: { type: 'string', multiple: true } } });
   if (!values.base || !values.fila || !values.saida) throw new Error('Uso: --base base-reclassificada-proposta.csv --fila reclassificacao-fila-revisao.csv --programa CSV... --saida DIR_NOVO');
   const base = table(await readFile(values.base, 'utf8'));
   const fila = new Map(table(await readFile(values.fila, 'utf8')).map((r) => [r.id!, r]));
@@ -99,7 +108,15 @@ async function main() {
   for (const path of values.programa ?? []) {
     table(await readFile(path, 'utf8')).forEach((r, i) => lineText.set(`${basename(path)}:${i + 2}`, [r.materia, r.topico].filter((v) => v?.trim()).join(' > ')));
   }
+  // --subtopicos: mapeamento-<escola>.csv da árvore E5; aceitos com tópico aceito e subtópico pendente entram como pendência de subtópico
+  const subPending = new Map<string, { materia: string; topico: string; sugerido: string }>();
+  for (const path of values.subtopicos ?? []) {
+    for (const m of table(await readFile(path, 'utf8'))) {
+      if (m.estado_topico === 'aceito' && m.estado_subtopico === 'pendente') subPending.set(m.id!, { materia: m.materia!, topico: m.topico!, sugerido: m.subtopico ?? '' });
+    }
+  }
   const rows: QueueRow[] = base.map((r) => ({
+    subtopico_pendente: r.decisao_topico === 'aceito' ? subPending.get(r.id!) : undefined,
     id: r.id!, origem: r.origem!, escola: r.escola!, prova: r.prova!, materia_proposta: r.materia_proposta!, materia_atual: r.materia_atual!,
     topico_atual: r.topico_atual!, topico_proposto: r.topico_proposto!, decisao_topico: r.decisao_topico!, motivo: r.motivo!, flag_qa: r.flag_qa ?? '',
     // candidata: 1ª linha do híbrido (fila do Pleno) no banco; linha do assunto QC nas novas
@@ -112,6 +129,7 @@ async function main() {
   const ids = list.flatMap((g) => g.ids);
   if (new Set(ids).size !== ids.length) throw new Error('questão em mais de um grupo');
   const g80 = groupsToCover(list, 0.8);
+  const byId = new Map(rows.map((r) => [r.id, r]));
   // Leitura mais grossa (escola + matéria do edital + tipo de pendência), para comparar o tamanho do trabalho em lote
   const coarse = new Map<string, number>();
   for (const r of rows.filter((x) => naPlanilha(x))) {
@@ -131,7 +149,7 @@ async function main() {
     list.map((g) => { acc += g.n; return [g.grupo, g.escola, g.materia, g.topico, g.n, g.banco, g.staging, `${Math.round((acc / total) * 1000) / 10}%`, g.pendencia, g.pendencias,
       g.candidata, lineText.get(g.candidata) ?? '', g.candidataShare, g.decisao, g.resolve, '', '']; }))),
     write('revisao-grupos-ids.csv', csv(['id', 'origem', 'grupo', 'decisao_topico', 'pendencia', 'candidata', 'motivo'],
-      list.flatMap((g) => g.ids.map((id) => { const r = rows.find((x) => x.id === id)!; return [id, r.origem, g.grupo, r.decisao_topico, pendencia(r), r.candidata, r.motivo]; })))),
+      list.flatMap((g) => g.ids.map((id) => { const r = byId.get(id)!; return [id, r.origem, g.grupo, r.decisao_topico, pendencia(r), r.candidata, r.motivo]; })))),
     write('resumo-revisao-grupos.json', JSON.stringify({ fila: queue, grupos: list.length, gruposPara80: g80, resolvidasSeAprovar: resolves,
       leituraGrossa: { chave: 'escola + matéria do edital + tipo de pendência', grupos: coarse.size, gruposPara80: coarse80 },
       porPendencia: list.reduce((m, g) => ({ ...m, [g.pendencia]: (m[g.pendencia] ?? 0) + g.n }), {} as Record<string, number>),
