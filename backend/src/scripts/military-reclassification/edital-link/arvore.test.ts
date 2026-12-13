@@ -111,6 +111,14 @@ test('mapeamento: tópico pela linha, subtópico só com concordância; fora do 
   assert.match(one.motivo, /só uma fonte/);
   const model = mapRow(base({ id: 'q7' }), tree, { banco: 'Derivadas', modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
   assert.deepEqual([model.topico, model.subtopico, model.estado_subtopico, model.fontes], ['Cálculo', 'Derivadas', 'aceito', 'subtópico: banco+modelo']);
+  // Voto do modelo com confiança alta: aceito sozinho se for candidato do tópico; fora dos candidatos ou contra outra fonte, fica pendente.
+  const alone = mapRow(base({ id: 'q8' }), tree, { modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
+  assert.deepEqual([alone.subtopico, alone.estado_subtopico, alone.fontes], ['Derivadas', 'aceito', 'subtópico: modelo (confiança alta)']);
+  const notCandidate = mapRow(base({ id: 'q9' }), tree, { modelo: 'MATEMATICA > CALCULO > INEXISTENTE' });
+  assert.deepEqual([notCandidate.subtopico, notCandidate.estado_subtopico], ['', 'pendente']);
+  const against = mapRow(base({ id: 'q10' }), tree, { qc: 'Funções reais', modelo: 'MATEMATICA > CALCULO > DERIVADAS' });
+  assert.equal(against.estado_subtopico, 'pendente');
+  assert.match(against.motivo, /fontes discordam/);
   const clash = mapRow(base({ id: 'q3' }), tree, { qc: 'Funções reais', banco: 'Derivadas' });
   assert.match(clash.motivo, /fontes discordam/);
   const queue = mapRow(base({ id: 'q4', linha_edital_id: '', decisao_topico: 'revisao_humana', motivo: 'sem linha' }), tree, {}, { modelo: 'marinha.csv:6', banco: 'marinha.csv:4' });

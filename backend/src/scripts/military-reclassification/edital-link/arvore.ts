@@ -803,7 +803,13 @@ export function mapRow(row: BaseInput, tree: Tree, sources: Sources, lineVotes: 
     return { ...base, materia: subjectNode.materia, topico: topicNode.topico, subtopico: '', estado_materia: 'canonica', estado_topico: estadoTopico,
       estado_subtopico: 'nao_se_aplica', fontes: fontesTopico, motivo: pending };
   }
-  const vote = agree(sources, items, tree.nodes);
+  let vote = agree(sources, items, tree.nodes);
+  // TL (fechamento E5): voto do modelo local com confiança alta (as duas ordens concordam) é aceito sozinho quando é um dos
+  // subtópicos candidatos do tópico e nenhuma outra fonte aponta outro nó único.
+  if (!vote.chave && sources.modelo && vote.motivo !== 'fontes discordam') {
+    const modelKey = items.find((item) => item.chave === sources.modelo!.trim())?.chave;
+    if (modelKey) vote = { chave: modelKey, sugerido: '', fontes: 'modelo (confiança alta)', motivo: '' };
+  }
   const node = vote.chave ? items.find((item) => item.chave === vote.chave)! : undefined;
   // subtópico que migrou de um tópico antigo dividido: o tópico passa a ser o atual que o contém
   const finalTopic = node && !node.chave.startsWith(`${topicNode.chave} > `) ? tree.nodes.find((n) => n.chave === node.chave.slice(0, node.chave.lastIndexOf(' > ')))! : topicNode;
