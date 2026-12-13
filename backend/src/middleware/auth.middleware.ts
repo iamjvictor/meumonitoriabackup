@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import { safeUrlForLog } from '../core/logging/safe-url.js';
 import { supabaseAuth } from '../lib/supabase.js';
 import { AppError } from '../core/errors/app-error.js';
 
@@ -61,7 +62,7 @@ export async function authMiddleware(request: FastifyRequest) {
   const accessToken = getRequestAccessToken(request);
 
   if (!accessToken) {
-    console.log('Sessao nao enviada', { event: 'auth.session_missing', requestId: request.id, url: request.url });
+    console.log('Sessao nao enviada', { event: 'auth.session_missing', requestId: request.id, url: safeUrlForLog(request.url) });
     throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessao de usuario obrigatoria.' });
   }
 

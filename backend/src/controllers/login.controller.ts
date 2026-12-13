@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { safeUrlForLog } from '../core/logging/safe-url.js';
 import { loginSchema } from '../models/login.model.js';
 import { LoginRepositoryError } from '../repositories/login.repository.js';
 import { LoginService } from '../services/login.service.js';
@@ -14,7 +15,7 @@ export class LoginController {
       event: 'auth.login.request_received',
       requestId: request.id,
       method: request.method,
-      url: request.url,
+      url: safeUrlForLog(request.url),
       receivedFields: request.body && typeof request.body === 'object' ? Object.keys(request.body) : [],
     });
 

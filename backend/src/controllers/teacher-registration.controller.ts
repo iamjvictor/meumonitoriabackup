@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { safeUrlForLog } from '../core/logging/safe-url.js';
 import { registerTeacherProfileSchema } from '../models/teacher-registration.model.js';
 import { TeacherRegistrationService } from '../services/teacher-registration.service.js';
 
@@ -11,7 +12,7 @@ export class TeacherRegistrationController {
       event: 'teacher_profile.request_received',
       requestId: request.id,
       method: request.method,
-      url: request.url,
+      url: safeUrlForLog(request.url),
       userId: request.user?.id,
       role: request.user?.role,
       receivedFields: request.body && typeof request.body === 'object' ? Object.keys(request.body) : [],
