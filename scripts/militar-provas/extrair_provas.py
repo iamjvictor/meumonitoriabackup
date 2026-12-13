@@ -1,0 +1,607 @@
+"""E4: extração local e determinística de provas antigas (PDF) para staging, fora do banco.
+
+Sem modelo e sem serviço externo: PyMuPDF lê o texto com posição; perfis por layout segmentam questões, alternativas,
+gabarito e figuras. Enunciados só vão para arquivos locais 0600.
+
+Uso (venv com pymupdf):
+  python -I extrair_provas.py --raiz <provas-antigas> --saida <provas-antigas/extraidas> --perfil ita --arquivos ita/2014/...
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import re
+import sys
+import unicodedata
+from dataclasses import dataclass, field
+
+try:  # import tardio só para os testes de texto puro não exigirem PyMuPDF
+    import fitz  # type: ignore
+except ImportError:  # pragma: no cover
+    fitz = None
+
+VERSAO = 'E4-piloto-1'
+
+# ---------- normalização ----------
+LIGATURES = {'\x1b': 'ff', '\x1c': 'fi', '\x1d': 'fl', '\x1e': 'ffi', '\x1f': 'ffl', '\x0b': 'ff', '\x0c': 'fi', '\x0e': 'ffi', '\x0f': 'ffl',
+             'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl'}
+# Acentos "soltos" do LaTeX (OT1): sinal de espaçamento antes da letra.
+SPACING_ACCENTS = {'´': '́', '`': '̀', '˜': '̃', 'ˆ': '̂', '¨': '̈', '¸': '̧'}
+
+
+def normalize(text: str) -> str:
+    for src, dst in LIGATURES.items():
+        text = text.replace(src, dst)
+
+    def accent(match: re.Match) -> str:
+        mark, letter = match.group(1), match.group(2)
+        if mark == '¸':  # cedilha vem depois da letra no OT1 ("¸c")
+            return letter + SPACING_ACCENTS[mark]
+        return ('i' if letter == 'ı' else 'I' if letter == 'İ' else letter) + SPACING_ACCENTS[mark]
+
+    text = re.sub(r'([´`˜ˆ¨¸])\s?([A-Za-zı])', accent, text)
+    text = text.replace('ı', 'i')
+    text = unicodedata.normalize('NFC', text)
+    return re.sub(r'[ \t ]+', ' ', text).strip()
+
+
+def fold(text: str) -> str:
+    return ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c)).lower()
+
+
+# ---------- linhas com posição ----------
+@dataclass
+class Line:
+    page: int
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    text: str
+    fonts: tuple = ()
+    spans: tuple = ()  # (x0, x1, texto normalizado) para achar a posição de cada marcador numa linha com vários
+
+
+MATH_FONTS = re.compile(r'CMMI|CMSY|CMEX|MSBM|Symbol|MT ?Extra|Math', re.I)
+
+
+def page_lines(page, page_index: int) -> list[Line]:
+    out: list[Line] = []
+    for block in page.get_text('rawdict')['blocks']:
+        for line in block.get('lines', []):
+            raw_spans = [(''.join(ch['c'] for ch in span['chars']), [ch['bbox'][0] for ch in span['chars']], span) for span in line['spans']]
+            text = normalize(''.join(raw for raw, _, _ in raw_spans))
+            if not text:
+                continue
+            x0, y0, x1, y1 = line['bbox']
+            # spans: (texto cru, x de cada caractere) para achar a posição de cada marcador numa linha com vários
+            spans = tuple((raw, tuple(xs)) for raw, xs, _ in raw_spans if raw.strip())
+            out.append(Line(page_index, x0, y0, x1, y1, text, tuple(sorted({span['font'] for _, _, span in raw_spans})), spans))
+    # Ordem de leitura: linha visual (tolerância 3 pt) e depois x.
+    out.sort(key=lambda line: (round(line.y0 / 3), line.x0))
+    return merge_row_fragments(out)
+
+
+def merge_row_fragments(lines: list[Line], max_gap: float = 15) -> list[Line]:
+    """Junta pedaços da mesma linha visual separados por pouco espaço (PDFs que quebram a linha no meio da palavra)."""
+    merged: list[Line] = []
+    for line in lines:
+        prev = merged[-1] if merged else None
+        small = bool(prev) and (line.y1 - line.y0) < 0.75 * (prev.y1 - prev.y0)
+        raised = bool(prev) and small and line.y1 < prev.y1 - 1.5 and line.x0 > prev.x0
+        if prev and prev.page == line.page and abs(prev.y0 - line.y0) <= 4.5 and (-2 if not raised else -15) <= line.x0 - prev.x1 < max_gap:
+            gap = line.x0 - prev.x1
+            # expoente: pedaço menor colado e com a base mais alta que a do anterior (10− + 12 → 10^−12 fica 10−^12)
+            if raised and gap < 1.5:
+                joiner = (('^', (prev.x1,)),)
+            else:
+                joiner = ((' ', (prev.x1,)),) if gap >= 1.5 else ()
+            spans = prev.spans + joiner + line.spans
+            raw = ''.join(text for text, _ in spans)
+            merged[-1] = Line(prev.page, prev.x0, min(prev.y0, line.y0), line.x1, max(prev.y1, line.y1), normalize(raw),
+                              tuple(sorted(set(prev.fonts) | set(line.fonts))), spans)
+            continue
+        merged.append(line)
+    return merged
+
+
+# ---------- perfis ----------
+@dataclass
+class Profile:
+    name: str
+    question: re.Pattern           # início de questão; grupo 1 = número, grupo 2 (opcional) = resto da linha
+    alternative: re.Pattern        # marcador de alternativa; grupo 1 = letra
+    noise: list[re.Pattern] = field(default_factory=list)
+    question_max_x: float | None = None  # número da questão só na margem esquerda
+    page_number_margin: float | None = None  # número sozinho a essa distância do topo/rodapé = número de página
+
+
+PROFILES = {
+    'ita': Profile('ita', re.compile(r'^Quest[aã]o\s+(\d{1,2})\s*\.\s*(.*)$'), re.compile(r'(?:(?<=\s)|^)([A-E])\s*\(\s*(?:\)|$)'),
+                   [], page_number_margin=60),
+    'espcex': Profile('espcex', re.compile(r'^(\d{1,2})(?:\s+(.*))?$'), re.compile(r'(?:(?<=\s)|^)\[([A-E])\]'),
+                      [re.compile(r'^Pág\. ?\d+$'), re.compile(r'^Provas de .* – Modelo [A-Z]$')], question_max_x=56),
+}
+
+
+@dataclass
+class Question:
+    numero: int
+    pages: list[int]
+    start: tuple[int, float]
+    lines: list[Line] = field(default_factory=list)
+    stem: list[str] = field(default_factory=list)
+    alts: dict[str, list[str]] = field(default_factory=dict)
+    math: bool = False
+    base_text: str = ''
+    issues: list[str] = field(default_factory=list)
+    loose: list = field(default_factory=list)  # linhas soltas depois da última alternativa (texto-base da próxima)
+
+
+def split_alternatives(text: str, pattern: re.Pattern) -> list[tuple[str | None, str]]:
+    """Linha com uma ou mais alternativas ("A ( ) x. B ( ) y.") → [(letra, texto)]; prefixo sem marcador vem com letra None."""
+    marks = list(pattern.finditer(text))
+    if not marks:
+        return [(None, text)]
+    parts: list[tuple[str | None, str]] = []
+    if marks[0].start() > 0 and text[:marks[0].start()].strip():
+        parts.append((None, text[:marks[0].start()].strip()))
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        parts.append((mark.group(1), text[mark.end():end].strip()))
+    return parts
+
+
+def question_start(line: Line, profile: Profile, expected: int | None):
+    match = profile.question.match(line.text)
+    if not match or (profile.question_max_x is not None and line.x0 > profile.question_max_x):
+        return None
+    numero = int(match.group(1))
+    if expected is not None and numero != expected:
+        return None  # numeração tem de ser sequencial: evita confundir número no texto com início de questão
+    rest = match.group(2) if match.lastindex and match.lastindex >= 2 and match.group(2) else ''
+    return numero, rest
+
+
+def segment(lines: list[Line], profile: Profile) -> tuple[list[Question], list[dict]]:
+    """Separa as linhas por questão (ordem de leitura); o texto de cada questão é montado por geometria em build_question."""
+    questions: list[Question] = []
+    loose: list[Line] = []
+    current: Question | None = None
+    base_text = ''
+    for line in lines:
+        if any(p.match(line.text) for p in profile.noise) and not question_start(line, profile, None):
+            continue
+        if profile.page_number_margin and re.fullmatch(r'\d{1,3}', line.text) and (line.y0 < profile.page_number_margin - 30 or line.y0 > 842 - profile.page_number_margin):
+            continue
+        start = question_start(line, profile, current.numero + 1 if current else None)
+        if start:
+            numero, rest = start
+            if current:
+                loose = build_question(current, profile)
+            block = '\n'.join(item.text for item in loose)
+            if len(block) >= 80:  # rótulo de figura ou sobra curta não substitui o texto-base
+                base_text = block
+            loose = []
+            current = Question(numero, [line.page], (line.page, line.y0), base_text=base_text)
+            if rest:
+                current.lines.append(Line(line.page, line.x0, line.y0, line.x1, line.y1, rest, line.fonts))
+            questions.append(current)
+            continue
+        if current is None:
+            loose.append(line)
+            continue
+        current.lines.append(line)
+        if line.page not in current.pages:
+            current.pages.append(line.page)
+    if current:
+        build_question(current, profile)
+    return questions, [{'numero': q.numero, 'motivo': issue} for q in questions for issue in q.issues]
+
+
+def marker_x(line: Line, profile: Profile, k: int) -> float:
+    """x do k-ésimo marcador da linha, pela posição do caractere no PDF (texto cru da linha inteira)."""
+    raw = ''.join(text for text, _ in line.spans)
+    xs = [x for _, positions in line.spans for x in positions]
+    marks = list(profile.alternative.finditer(raw))
+    if k < len(marks) and len(xs) == len(raw):
+        index = marks[k].start(1)
+        if index > 0 and raw[index - 1] == '[':
+            index -= 1
+        return xs[index]
+    return line.x0 + k * 0.01
+
+
+def join_stacked(pieces: list[Line]) -> list[str]:
+    """Fração empilhada (numerador sobre denominador, textos curtos, mesma coluna) vira "a/b"."""
+    out: list[str] = []
+    i = 0
+    while i < len(pieces):
+        a = pieces[i]
+        b = pieces[i + 1] if i + 1 < len(pieces) else None
+        if b and a.page == b.page and 0 <= b.y0 - a.y0 <= 18 and len(a.text) <= 15 and len(b.text) <= 15 \
+                and min(a.x1, b.x1) - max(a.x0, b.x0) > 0.4 * min(a.x1 - a.x0, b.x1 - b.x0):
+            out.append(f'{a.text}/{b.text}')
+            i += 2
+            continue
+        out.append(a.text)
+        i += 1
+    return out
+
+
+def build_question(q: Question, profile: Profile) -> list[Line]:
+    """Enunciado e alternativas por geometria. Cada linha sem marcador depois do 1º marcador (ou logo acima dele, como o
+    numerador de uma fração) vai para o marcador mais próximo na vertical, na mesma coluna; o marcador de cima tem
+    preferência (continuação de linha). Linhas soltas depois da última alternativa voltam como texto-base da próxima."""
+    markers: list[tuple[str, Line]] = []
+    plain: list[tuple[int, Line]] = []
+    for index, line in enumerate(q.lines):
+        q.math = q.math or any(MATH_FONTS.search(font) for font in line.fonts)
+        parts = split_alternatives(line.text, profile.alternative)
+        if parts[0][0] is None:
+            if len(parts) == 1:
+                plain.append((index, line))
+                continue
+            plain.append((index, Line(line.page, line.x0, line.y0, line.x1, line.y1, parts[0][1], line.fonts)))
+            parts = parts[1:]
+        for k, (letter, text) in enumerate(parts):
+            if letter in q.alts:
+                q.issues.append(f'alternativa {letter} repetida')
+                continue
+            q.alts[letter] = [text] if text else []
+            x = marker_x(line, profile, k)
+            markers.append((letter, Line(line.page, x, line.y0, line.x1, line.y1, text, line.fonts)))
+    if not markers:
+        q.stem = [line.text for _, line in plain]
+        return []
+    first_index = next(i for i, line in enumerate(q.lines) if profile.alternative.search(line.text))
+    first = markers[0][1]
+    last = markers[-1][1]
+    loose: list[Line] = []
+    complete = sorted(q.alts) == ['A', 'B', 'C', 'D', 'E']
+    extra: dict[str, list[Line]] = {}
+    for index, line in plain:
+        near_first = line.page == first.page and first.y0 - 9 <= line.y0 < first.y0 and line.x0 >= first.x0 + 8
+        if index < first_index and not near_first:
+            q.stem.append(line.text)
+            continue
+        below_last = (line.page, line.y0) > (last.page, last.y1 + 14)
+        if complete and below_last and (line.page != last.page or line.y0 - last.y1 > 14):
+            loose.append(line)
+            continue
+        same_page = [(letter, m) for letter, m in markers if m.page == line.page] or markers
+        column = [(letter, m) for letter, m in same_page if m.x0 <= line.x0 + 4] or same_page
+        center = (line.y0 + line.y1) / 2
+
+        def cost(item):
+            m = item[1]
+            mc = (m.y0 + m.y1) / 2
+            return (center - mc) if mc <= center else (mc - center) * 1.6
+        best = min(column, key=cost)[1]
+        # Marcadores na mesma linha visual do melhor: fica com o mais à direita entre os que estão à esquerda da linha.
+        row = [item for item in column if item[1].page == best.page and abs(item[1].y0 - best.y0) <= 4]
+        letter = max(row, key=lambda item: item[1].x0)[0]
+        extra.setdefault(letter, []).append(line)
+    for letter, pieces in extra.items():
+        q.alts[letter].extend(join_stacked(sorted(pieces, key=lambda l: (l.page, l.y0, l.x0))))
+    q.loose = loose
+    return loose
+
+
+# ---------- gabarito ----------
+def parse_answer_grid(words: list[tuple], header_pattern: re.Pattern) -> dict[str, dict[int, str]]:
+    """Grade de gabarito (números e letras em colunas sob cabeçalhos). Retorna {cabeçalho: {número: letra|'anulada'}}."""
+    headers = sorted([(w[0], w[1], w[4]) for w in words if header_pattern.fullmatch(w[4])], key=lambda h: h[0])
+    if not headers:
+        return {}
+    header_y = min(h[1] for h in headers)
+    cells = [w for w in words if w[1] > header_y + 5 and (re.fullmatch(r'\d{1,3}', w[4]) or re.fullmatch(r'[A-E]|X|\*|ANULADA|Anulada|NULA', w[4]))]
+    columns: dict[str, list[tuple]] = {h[2]: [] for h in headers}
+    for cell in cells:
+        owner = [h for h in headers if h[0] - 25 <= cell[0]]
+        if owner:
+            columns[owner[-1][2]].append(cell)
+    out: dict[str, dict[int, str]] = {}
+    for name, items in columns.items():
+        rows: dict[int, list[tuple]] = {}
+        for cell in items:
+            rows.setdefault(round(cell[1] / 3), []).append(cell)
+        answers: dict[int, str] = {}
+        for row in rows.values():
+            row.sort(key=lambda c: c[0])
+            nums = [c for c in row if c[4].isdigit()]
+            lets = [c for c in row if not c[4].isdigit()]
+            for num in nums:
+                nxt = [c for c in lets if c[0] > num[0]]
+                if nxt:
+                    letter = min(nxt, key=lambda c: c[0])[4]
+                    answers[int(num[4])] = letter if re.fullmatch(r'[A-E]', letter) else 'anulada'
+        out[name] = answers
+    return out
+
+
+# ---------- figuras ----------
+def figures_for(doc, question: Question, next_start: tuple[int, float] | None) -> list[dict]:
+    figs = []
+    for page_index in question.pages:
+        page = doc[page_index]
+        top = question.start[1] if page_index == question.start[0] else 0
+        bottom = next_start[1] if next_start and next_start[0] == page_index else page.rect.height
+        for info in page.get_image_info():
+            x0, y0, x1, y1 = info['bbox']
+            if y1 > top and y0 < bottom and (x1 - x0) * (y1 - y0) > 400:
+                figs.append({'pagina': page_index + 1, 'tipo': 'imagem', 'bbox': [round(v, 1) for v in (x0, y0, x1, y1)]})
+        drawn = [d['rect'] for d in page.get_drawings() if d['rect'].y1 > top and d['rect'].y0 < bottom and d['rect'].width > 8 and d['rect'].height > 8]
+        if len(drawn) >= 3:
+            x0 = min(r.x0 for r in drawn); y0 = min(r.y0 for r in drawn); x1 = max(r.x1 for r in drawn); y1 = max(r.y1 for r in drawn)
+            figs.append({'pagina': page_index + 1, 'tipo': 'desenho', 'bbox': [round(v, 1) for v in (x0, y0, x1, y1)]})
+    return figs
+
+
+# ---------- registro ----------
+def question_id(escola: str, edicao: str, dia: str, numero: int) -> str:
+    return 'pa-' + hashlib.sha256(f'{escola}|{edicao}|{dia}|{numero}'.encode()).hexdigest()[:16]
+
+
+def to_record(q: Question, meta: dict, materia: str, gabarito: str | None, figs: list[dict]) -> dict:
+    alts = {letter: normalize(' '.join(parts)) for letter, parts in sorted(q.alts.items())}
+    flags = []
+    if sorted(alts) != ['A', 'B', 'C', 'D', 'E']:
+        flags.append('alternativas_incompletas')
+    if any(not text for text in alts.values()):
+        flags.append('alternativa_vazia')
+    if q.math:
+        flags.append('formula_linearizada')
+    if figs:
+        flags.append('figura')
+    if gabarito is None:
+        flags.append('gabarito_ausente')
+    if len(q.base_text) > 4000:
+        flags.append('texto_base_longo')
+    return {
+        'id_staging': question_id(meta['escola'], meta['concurso_edicao'], meta['dia'], q.numero),
+        'escola': meta['escola'], 'concurso_edicao': meta['concurso_edicao'], 'ano_aplicacao': int(meta['ano_aplicacao']),
+        'dia_codigo': meta['dia'], 'materia': materia, 'numero': q.numero,
+        'enunciado': '\n'.join(normalize(s) for s in q.stem),
+        'texto_base': q.base_text, 'alternativas': alts,
+        'gabarito': gabarito, 'gabarito_status': meta.get('gabarito_status', 'definitivo') if gabarito else 'pendente',
+        'imagens': figs, 'paginas': [p + 1 for p in q.pages], 'fonte': meta['fonte'], 'arquivo': meta['arquivo'],
+        'sha256_arquivo': meta['sha256'], 'qualidade': flags, 'versao': VERSAO,
+    }
+
+
+IMAGE_DIR: str | None = None  # definido no main; None = não recorta figuras (testes)
+WORD = re.compile(r'[0-9a-z]+')
+
+
+def region_words(doc, q: Question, next_start, profile: Profile) -> list[str]:
+    """Palavras do caderno na faixa da questão (do número até a próxima questão), sem cabeçalho/rodapé do perfil."""
+    words: list[str] = []
+    loose = {id(line) for line in q.loose}
+    for line in q.lines:
+        if id(line) not in loose and not any(p.match(line.text) for p in profile.noise):
+            words += WORD.findall(fold(line.text))
+    return words
+
+
+def coverage(record: dict, source: list[str]) -> float:
+    """Fração das palavras do caderno (na faixa da questão) que aparecem no enunciado + alternativas extraídos."""
+    if not source:
+        return 0.0
+    got: dict[str, int] = {}
+    for word in WORD.findall(fold(record['enunciado'] + ' ' + ' '.join(record['alternativas'].values()))):
+        got[word] = got.get(word, 0) + 1
+    hit = 0
+    for word in source:
+        if got.get(word, 0) > 0:
+            got[word] -= 1
+            hit += 1
+    return round(hit / len(source), 3)
+
+
+def crop_figures(doc, record: dict) -> None:
+    if not IMAGE_DIR:
+        return
+    for k, fig in enumerate(record['imagens']):
+        page = doc[fig['pagina'] - 1]
+        clip = fitz.Rect(*fig['bbox']) & page.rect
+        if clip.is_empty:
+            continue
+        path = os.path.join(IMAGE_DIR, f"{record['id_staging']}_p{fig['pagina']}_{k}.png")
+        pix = page.get_pixmap(clip=clip, dpi=150)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(pix.tobytes('png'))
+        fig['arquivo'] = os.path.join('imagens', os.path.basename(path))
+
+
+def emit(doc, questions: list[Question], meta: dict, subject, answers: dict[int, str], profile: Profile) -> list[dict]:
+    out = []
+    base_subject: dict[str, str] = {}
+    for index, q in enumerate(questions):
+        if q.base_text:
+            # texto-base não atravessa matéria (ex.: texto de Português não vale para Física)
+            if base_subject.setdefault(q.base_text, subject(q.numero)) != subject(q.numero):
+                q.base_text = ''
+        if not q.alts:
+            continue  # discursiva: fica só na contagem do relatório
+        nxt = questions[index + 1].start if index + 1 < len(questions) else None
+        record = to_record(q, meta, subject(q.numero), answers.get(q.numero), figures_for(doc, q, nxt))
+        record['cobertura_texto'] = coverage(record, region_words(doc, q, nxt, profile))
+        if record['cobertura_texto'] < 0.9:
+            record['qualidade'].append('cobertura_baixa')
+        crop_figures(doc, record)
+        out.append(record)
+    return out
+
+
+def quality(records: list[dict]) -> dict:
+    complete = [r for r in records if not {'alternativas_incompletas', 'alternativa_vazia'} & set(r['qualidade'])]
+    covs = sorted(r['cobertura_texto'] for r in records) or [0]
+    return {'alternativas_completas': len(complete), 'com_gabarito': sum(1 for r in records if r['gabarito']),
+            'cobertura_min': covs[0], 'cobertura_mediana': covs[len(covs) // 2],
+            'cobertura_baixa': sum(1 for r in records if 'cobertura_baixa' in r['qualidade'])}
+
+
+# ---------- perfis completos ----------
+ITA_SUBJECT = {'fisica': 'Física', 'quimica': 'Química', 'matematica': 'Matemática', 'portugues': 'Português', 'ingles': 'Inglês'}
+
+
+def extract_ita(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Vestibular ITA (1ª fase): um PDF por matéria e um PDF de gabarito; só questões objetivas (com alternativas)."""
+    records, report = [], []
+    gabarito_row = next((r for r in rows if r['tipo'].startswith('gabarito')), None)
+    grid: dict[str, dict[int, str]] = {}
+    if gabarito_row:
+        doc = fitz.open(os.path.join(raiz, gabarito_row['arquivo']))
+        verify_cover(doc, gabarito_row)
+        grid = parse_answer_grid(doc[0].get_text('words'), re.compile(r'Física|Inglês|Português|Matemática|Química'))
+    for row in rows:
+        if row['tipo'] != 'prova':
+            continue
+        key = row['dia_codigo'].split('_')[0]
+        materia = ITA_SUBJECT[key]
+        doc = fitz.open(os.path.join(raiz, row['arquivo']))
+        lines = [line for i, page in enumerate(doc) for line in page_lines(page, i)]
+        questions, discarded = segment(lines, PROFILES['ita'])
+        objective = [q for q in questions if q.alts]
+        answers = grid.get(materia, {})
+        meta = {**row, 'dia': row['dia_codigo']}
+        made = emit(doc, questions, meta, lambda n: materia, answers, PROFILES['ita'])
+        records += made
+        report.append({'arquivo': row['arquivo'], 'materia': materia, 'questoes': len(questions), 'objetivas': len(objective),
+                       'discursivas': len(questions) - len(objective), 'gabarito_linhas': len(answers), 'descartes': len(discarded), **quality(made)})
+    return records, report
+
+
+ESPCEX_COUNTS = re.compile(r'(\d+)\s*\([^)]*\)\s*questões\s+de\s+([A-Za-zÀ-ú]+)')
+
+
+def extract_espcex(raiz: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Compilado EsPCEx (prova oficial na íntegra + gabarito definitivo nas últimas páginas). Dia = modelo do cabeçalho."""
+    records, report = [], []
+    for row in rows:
+        doc = fitz.open(os.path.join(raiz, row['arquivo']))
+        verify_cover(doc, row)
+        days: dict[str, list[int]] = {}
+        gab_pages = []
+        for i, page in enumerate(doc):
+            text = normalize(page.get_text())
+            if re.search(r'Gabarito\s+Definitivo', text):
+                gab_pages.append(i)
+                continue
+            model = re.search(r'^Provas de .* – Modelo ([A-Z])$', text, re.M)
+            if model:
+                days.setdefault(model.group(1), []).append(i)
+        grids: dict[str, dict[int, str]] = {}
+        for i in gab_pages:
+            words = [(w[0], w[1], w[2], w[3], w[4]) for w in doc[i].get_text('words')]
+            # Cabeçalhos "Modelo X": junta a palavra Modelo com a letra seguinte.
+            heads = []
+            for w in words:
+                if w[4] == 'Modelo':
+                    letter = min((v for v in words if abs(v[1] - w[1]) < 2 and v[0] > w[0] and re.fullmatch(r'[A-Z]', v[4])), key=lambda v: v[0], default=None)
+                    if letter:
+                        heads.append((w[0], w[1], w[2], w[3], f'Modelo{letter[4]}'))
+            usable = [w for w in words if w[4] != 'Modelo' and not (re.fullmatch(r'[A-Z]', w[4]) and any(abs(w[1] - h[1]) < 2 for h in heads))]
+            for name, answers in parse_answer_grid(usable + heads, re.compile(r'Modelo[A-Z]')).items():
+                grids.setdefault(name[-1], {}).update(answers)
+        for model, pages in sorted(days.items()):
+            intro = normalize(' '.join(doc[p].get_text() for p in pages[:1]))
+            plan = [(int(n), materia) for n, materia in ESPCEX_COUNTS.findall(intro)]
+            subject_of = {}
+            n = 0
+            for count, materia in plan:
+                for k in range(count):
+                    subject_of[n + k + 1] = materia
+                n += count
+            # A página de instruções (capa interna) não é texto-base de questão.
+            body = [p for p in pages if not re.search(r'Confira a Prova|Instruções para Realização', doc[p].get_text())]
+            lines = [line for p in body for line in page_lines(doc[p], p)]
+            questions, discarded = segment(lines, PROFILES['espcex'])
+            dia = f'Modelo {model}'
+            meta = {**row, 'dia': dia}
+            answers = grids.get(model, {})
+            made = emit(doc, questions, meta, lambda num: subject_of.get(num, ''), answers, PROFILES['espcex'])
+            records += made
+            report.append({'arquivo': row['arquivo'], 'materia': dia, 'questoes': len(questions), 'objetivas': len([q for q in questions if q.alts]),
+                           'discursivas': 0, 'gabarito_linhas': len(answers), 'previstas_capa': n, 'descartes': len(discarded), **quality(made)})
+    return records, report
+
+
+class CoverYearError(ValueError):
+    pass
+
+
+def verify_cover(doc, row: dict) -> None:
+    """Confere o ano da capa: compilado de terceiro → ano de aplicação na capa; ITA → título (vestibular) = aplicação + 1."""
+    cover = normalize(' '.join(doc[i].get_text() for i in range(min(2, len(doc)))))
+    applied = int(row['ano_aplicacao'])
+    if row['escola'] == 'ita':
+        expected = applied + 1
+        if not re.search(rf'VESTIBULAR\s+{expected}\b', cover, re.I):
+            raise CoverYearError(f"{row['arquivo']}: capa sem 'Vestibular {expected}' (aplicação {applied}, convenção N-1)")
+        return
+    if not re.search(rf'\b{applied}\b', cover):
+        raise CoverYearError(f"{row['arquivo']}: ano de aplicação {applied} não aparece na capa")
+
+
+EXTRACTORS = {'ita': extract_ita, 'espcex': extract_espcex}
+
+
+def write_private(path: str, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(text)
+    os.chmod(path, 0o600)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--raiz', required=True)
+    parser.add_argument('--saida', required=True)
+    parser.add_argument('--grupo', action='append', required=True, help='perfil:concurso_edicao (ex.: ita:Vestibular ITA 2015)')
+    parser.add_argument('--itens', help='itens.jsonl do banco atual (deduplicação)')
+    parser.add_argument('--qc-dir', help='pasta com qc_*_b*.json (deduplicação contra o QConcursos)')
+    args = parser.parse_args(argv)
+    with open(os.path.join(args.raiz, 'inventario.csv'), encoding='utf-8-sig') as handle:
+        inventory = list(csv.DictReader(handle, delimiter=';'))
+    global IMAGE_DIR
+    IMAGE_DIR = os.path.join(args.saida, 'imagens')
+    os.makedirs(IMAGE_DIR, mode=0o700, exist_ok=True)
+    records, report = [], []
+    for group in args.grupo:
+        profile, edition = group.split(':', 1)
+        rows = [r for r in inventory if r['concurso_edicao'] == edition]
+        if not rows:
+            raise SystemExit(f'Grupo sem arquivos no inventário: {group}')
+        for r in rows:
+            with open(os.path.join(args.raiz, r['arquivo']), 'rb') as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()
+            if digest != r['sha256']:
+                raise SystemExit(f"sha256 divergente: {r['arquivo']}")
+        recs, rep = EXTRACTORS[profile](args.raiz, rows)
+        records += recs
+        report += [{'grupo': group, **item} for item in rep]
+    ids = [r['id_staging'] for r in records]
+    if len(ids) != len(set(ids)):
+        raise SystemExit('id_staging duplicado')
+    dedup = None
+    if args.itens:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import dedup_provas
+        qc_map = dedup_provas.load_qc_to_bank(os.path.join(args.qc_dir, 'qc_evidencia_todas.csv')) if args.qc_dir else {}
+        dedup = dedup_provas.mark(records, dedup_provas.load_bank(args.itens), dedup_provas.load_qc(args.qc_dir) if args.qc_dir else None, qc_map)
+        report.append({'deduplicacao': dedup})
+    os.makedirs(args.saida, exist_ok=True)
+    write_private(os.path.join(args.saida, 'questoes-staging.jsonl'), ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records))
+    write_private(os.path.join(args.saida, 'relatorio-extracao.json'), json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps({'questoes': len(records), 'relatorio': report}, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
