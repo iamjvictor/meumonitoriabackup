@@ -24,6 +24,12 @@ const heartbeatSchema = z.object({
   bufferingMs: z.number().int().min(0).max(3_600_000).optional(),
 }).strict();
 
+/** Heartbeat: no máximo 1 pulso a cada 20 s por aluno e aula; o delta creditado não passa do relógio desde o último pulso. */
+export const HEARTBEAT_MIN_INTERVAL_MS = 20_000;
+export const HEARTBEAT_CLOCK_SLACK_SECONDS = 2;
+export const HEARTBEAT_FIRST_PULSE_MAX_SECONDS = 120; // sem pulso anterior conhecido: dois intervalos normais do player (60 s)
+const HEARTBEAT_STATE_MAX_ENTRIES = 50_000;
+
 function fail(code: string, statusCode: number, publicMessage: string): never {
   throw new AppError({ code, statusCode, publicMessage });
 }
@@ -60,6 +66,13 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
   const courseVideoStorage = dependencies.courseVideoStorage ?? createCourseVideoGcsStorage(storageEnv);
   const videoDelivery = dependencies.videoDelivery !== undefined ? dependencies.videoDelivery : playbackDeliveryFromEnv(storageEnv);
   const telemetry = dependencies.telemetry ?? consoleVideoTelemetry;
+
+  const lastHeartbeatAt = new Map<string, number>();
+  function pruneHeartbeatState(nowMs: number) {
+    if (lastHeartbeatAt.size < HEARTBEAT_STATE_MAX_ENTRIES) return;
+    for (const [key, at] of lastHeartbeatAt) if (nowMs - at > 3_600_000) lastHeartbeatAt.delete(key);
+    if (lastHeartbeatAt.size >= HEARTBEAT_STATE_MAX_ENTRIES) lastHeartbeatAt.clear();
+  }
 
   app.addHook('onRequest', dependencies.auth ?? authMiddleware);
 
@@ -261,8 +274,21 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     });
     if (!lesson) fail('LESSON_NOT_FOUND', 404, 'Aula não encontrada.');
     const video = lesson.videos[0];
+    const nowMs = now().getTime();
+    const stateKey = `${studentId}:${lesson.id}`;
+    const previousAt = lastHeartbeatAt.get(stateKey);
+    if (previousAt !== undefined && nowMs - previousAt < HEARTBEAT_MIN_INTERVAL_MS) {
+      fail('VIDEO_HEARTBEAT_RATE_LIMITED', 429, 'Pulsos de reprodução enviados com frequência acima do permitido.'); // não registra nem renova a janela
+    }
+    pruneHeartbeatState(nowMs);
+    lastHeartbeatAt.set(stateKey, nowMs);
+    const allowedSeconds = previousAt === undefined
+      ? HEARTBEAT_FIRST_PULSE_MAX_SECONDS
+      : (nowMs - previousAt) / 1000 + HEARTBEAT_CLOCK_SLACK_SECONDS;
+    const credited = Math.min(parsed.data!.watchedSeconds, allowedSeconds);
     telemetry('video.watch_heartbeat', { studentId, courseId: enrollment.course.id, lessonId: lesson.id, videoId: video?.id ?? null,
-      delivery: videoDelivery?.provider ?? 'gcs-proxy', ...parsed.data!,
+      delivery: videoDelivery?.provider ?? 'gcs-proxy', ...parsed.data!, watchedSeconds: credited,
+      ...(credited < parsed.data!.watchedSeconds ? { watchedSecondsReported: parsed.data!.watchedSeconds, watchedClamped: true } : {}),
     });
     return reply.code(204).send();
   });

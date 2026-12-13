@@ -21,7 +21,7 @@ export interface VideoDelivery {
 }
 
 const REGION = 'auto';
-const DEFAULT_TTL_SECONDS = 6 * 60 * 60; // cobre uma aula de até 2 h com pausas; a playlist é renovada a cada abertura
+const DEFAULT_TTL_SECONDS = 60 * 60; // 1 h: o player renova pela playlist da variante (nova URL assinada a cada leitura)
 const MAX_TTL_SECONDS = 7 * 24 * 60 * 60; // limite do SigV4
 
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
