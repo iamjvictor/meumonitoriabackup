@@ -174,6 +174,24 @@ test('B6: chargeback aguardando reversão revoga e RESTAURA quando o pagamento v
       if (kind === 'COMBO') { const m = (await c.monitorAccess())!; assert.equal(m.status, 'active'); assert.ok(m.expiresAt!.getTime() > Date.now() + 300 * 86400_000, 'monitor também volta (fluxo do monitor)'); }
       // repetido não muda nada
       await c.send('PAYMENT_RECEIVED', pay); assert.equal((await c.enrollment())!.status, 'ACTIVE');
+      // ordem normal do anual: CHECKOUT_PAID -> PAYMENT_CONFIRMED (lançamento sem acesso próprio) -> disputa -> pagamento volta
+      const c2 = await setup();
+      try {
+        const i2 = await c2.buy(kind); const chk2 = await c2.checkoutIdOf(i2.purchaseId);
+        await c2.send('CHECKOUT_PAID', { checkout: { id: chk2 } });
+        const pay2 = paid({ purchaseId: i2.purchaseId, paymentId: `pay_b6o_${kind}`, checkoutId: chk2, value: i2.amountCents });
+        await c2.send('PAYMENT_CONFIRMED', pay2);
+        const end2 = (await c2.enrollment())!.endsAt!;
+        await c2.send('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', pay2);
+        assert.equal((await c2.enrollment())!.status, 'REVOKED');
+        await c2.send('PAYMENT_RECEIVED', pay2);
+        const r2 = (await c2.enrollment())!;
+        assert.equal(r2.status, 'ACTIVE', `${kind}: restaurado também com CHECKOUT_PAID antes`); assert.ok(Math.abs(r2.endsAt!.getTime() - end2.getTime()) < 5000);
+        if (kind === 'COMBO') assert.equal((await c2.monitorAccess())!.status, 'active');
+        // definitivo depois não restaura
+        await c2.send('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', pay2); await c2.send('PAYMENT_CHARGEBACK_REQUESTED', pay2); await c2.send('PAYMENT_RECEIVED', pay2);
+        assert.equal((await c2.enrollment())!.status, 'REVOKED');
+      } finally { await c2.cleanup(); }
     } finally { await c.cleanup(); }
   }
   // chargeback definitivo depois de "aguardando": fica revogado e um pagamento tardio não restaura

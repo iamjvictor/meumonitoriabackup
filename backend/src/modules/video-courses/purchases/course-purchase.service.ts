@@ -154,8 +154,11 @@ export async function applyPurchaseEvent(db: PurchaseDb, input: {
   }
   if (ledger) {
     if (ledger.status === 'REFUNDED' || (ledger.status === 'CHARGEBACK_REVERSAL_PENDING' && pendingReversal)) return ignored('DUPLICATE');
-    await db.videoCoursePurchasePayment.update({ where: { id: ledger.id }, data: { status: pendingReversal ? 'CHARGEBACK_REVERSAL_PENDING' : 'REFUNDED' } });
     const enrollment = await db.videoCourseEnrollment.findUnique({ where: { studentId_courseId: { studentId: purchase.studentId, courseId: purchase.courseId } } });
+    // CHECKOUT_PAID (anual) libera o acesso antes do PAYMENT_CONFIRMED, que então só registra o lançamento (periodEnd=agora, sem acesso próprio).
+    // Ao entrar em "aguardando reversão", guarda o fim VIGENTE da matrícula no lançamento: é até onde a restauração deve voltar, em qualquer ordem dos eventos.
+    const fimVigente = pendingReversal && enrollment?.endsAt && enrollment.endsAt.getTime() > ledger.periodEnd.getTime() ? { periodEnd: enrollment.endsAt } : {};
+    await db.videoCoursePurchasePayment.update({ where: { id: ledger.id }, data: { status: pendingReversal ? 'CHARGEBACK_REVERSAL_PENDING' : 'REFUNDED', ...fimVigente } });
     if (!pendingReversal && ledger.grantedAccess && enrollment?.endsAt && ledger.periodEnd.getTime() < enrollment.endsAt.getTime()) return { ...base, state: 'APPLIED', status: 'PAID' }; // pagamento antigo: o mais recente ainda sustenta o acesso
   }
   await revokeCourseEnrollment(db, { studentId: purchase.studentId, courseId: purchase.courseId, now, onlyPurchaseId: purchase.id });
