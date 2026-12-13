@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertAuditado, type BaseRow } from './base-reclassificada.js';
 import type { Edition } from './link.js';
-import { groups, groupsToCover, pendencia, type QueueRow } from './revisao-grupos.js';
+import { alertaGrupo, ALERTA_CANDIDATOS, groups, groupsToCover, pendencia, type QueueRow } from './revisao-grupos.js';
 import { stagingEdition, stagingRows, type StagingRecord } from './staging.js';
 
 const edition = (overrides: Partial<Edition>): Edition => ({
@@ -92,4 +92,9 @@ test('grupos de revisão: chave escola+matéria+tópico, linha majoritária reso
   const sub = withSub.find((g) => g.pendencia === 'subtópico (árvore E5)')!;
   assert.deepEqual([sub.topico, sub.n, sub.decisao, sub.resolve], ['subtópico de: Sintaxe', 4, 'aceitar o subtópico "Crase" para o grupo', 3]);
   assert.equal(withSub.reduce((s, g) => s + g.n, 0), 12);
+  assert.equal(alertaGrupo('CIAGA', 'Física'), ALERTA_CANDIDATOS);
+  assert.equal(alertaGrupo('EAM', 'Matemática'), ALERTA_CANDIDATOS);
+  assert.equal(alertaGrupo('EAM', 'Língua Portuguesa'), '');
+  assert.equal(alertaGrupo('EEAR', 'Física'), '');
+  assert.equal(groups([{ ...q('z', 'Ondas', ''), escola: 'CIAGA', materia_proposta: 'Física' }])[0]!.alerta, ALERTA_CANDIDATOS);
 });

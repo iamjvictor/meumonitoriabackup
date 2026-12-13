@@ -43,9 +43,14 @@ const SUGESTAO: Record<string, string> = {
   'matéria/programa do edital': 'completar o programa/matéria do edital (uma decisão para o grupo)',
 };
 export const MAJORITY = 0.7;
+/** TL (medição v2 do QA 2): listas de candidatos incompletas nessas escolas × matérias → alerta no grupo. */
+export const REVISAR_CANDIDATOS: ReadonlyArray<{ escola: string; materia: RegExp }> = [
+  { escola: 'CIAGA', materia: /F[IÍ]SICA|MATEM[AÁ]TICA/i }, { escola: 'EAM', materia: /F[IÍ]SICA|MATEM[AÁ]TICA/i }];
+export const ALERTA_CANDIDATOS = 'revisar lista de candidatos (QA 2 v2: candidatos faltando ou vizinhos)';
+export const alertaGrupo = (escola: string, materia: string) => (REVISAR_CANDIDATOS.some((r) => r.escola === escola && r.materia.test(materia)) ? ALERTA_CANDIDATOS : '');
 
 export type Group = { grupo: string; escola: string; materia: string; topico: string; n: number; banco: number; staging: number; pendencia: string;
-  pendencias: string; candidata: string; candidataShare: number; decisao: string; resolve: number; ids: string[] };
+  pendencias: string; candidata: string; candidataShare: number; decisao: string; resolve: number; ids: string[]; alerta: string };
 
 export function groups(rows: QueueRow[]): Group[] {
   const by = new Map<string, QueueRow[]>();
@@ -80,7 +85,7 @@ export function groups(rows: QueueRow[]): Group[] {
     } else { decisao = SUGESTAO[main]!; resolve = kinds[0]![1]; }
     out.push({ grupo: '', escola, materia, topico, n: list.length, banco: list.filter((r) => r.origem === 'banco').length,
       staging: list.filter((r) => r.origem === 'staging_e4').length, pendencia: main, pendencias: kinds.map(([k, n]) => `${k} ${n}`).join('; '),
-      candidata, candidataShare: Math.round(share * 100) / 100, decisao, resolve, ids: list.map((r) => r.id).sort() });
+      candidata, candidataShare: Math.round(share * 100) / 100, decisao, resolve, ids: list.map((r) => r.id).sort(), alerta: alertaGrupo(escola, materia) });
   }
   out.sort((a, b) => b.n - a.n || a.escola.localeCompare(b.escola) || a.materia.localeCompare(b.materia) || a.topico.localeCompare(b.topico));
   out.forEach((group, index) => { group.grupo = `G${String(index + 1).padStart(4, '0')}`; });
@@ -148,14 +153,15 @@ async function main() {
   let acc = 0;
   await Promise.all([
     write('planilha-revisao-grupos.csv', csv(['grupo', 'escola', 'materia_edital', 'topico_banco_ou_assunto_qc', 'questoes', 'banco', 'novas_e4', 'cobertura_acumulada',
-      'pendencia_principal', 'pendencias', 'linha_sugerida', 'texto_linha_sugerida', 'parcela_linha', 'decisao_sugerida', 'questoes_resolvidas', 'aprovar (sim/nao)', 'observacao'],
+      'pendencia_principal', 'pendencias', 'linha_sugerida', 'texto_linha_sugerida', 'parcela_linha', 'decisao_sugerida', 'questoes_resolvidas', 'alerta', 'aprovar (sim/nao)', 'observacao'],
     list.map((g) => { acc += g.n; return [g.grupo, g.escola, g.materia, g.topico, g.n, g.banco, g.staging, `${Math.round((acc / total) * 1000) / 10}%`, g.pendencia, g.pendencias,
-      g.candidata, lineText.get(g.candidata) ?? '', g.candidataShare, g.decisao, g.resolve, '', '']; }))),
+      g.candidata, lineText.get(g.candidata) ?? '', g.candidataShare, g.decisao, g.resolve, g.alerta, '', '']; }))),
     write('revisao-grupos-ids.csv', csv(['id', 'origem', 'grupo', 'decisao_topico', 'pendencia', 'candidata', 'motivo'],
       list.flatMap((g) => g.ids.map((id) => { const r = byId.get(id)!; return [id, r.origem, g.grupo, r.decisao_topico, pendencia(r), r.candidata, r.motivo]; })))),
     write('resumo-revisao-grupos.json', JSON.stringify({ fila: queue, grupos: list.length, gruposPara80: g80, resolvidasSeAprovar: resolves,
       leituraGrossa: { chave: 'escola + matéria do edital + tipo de pendência', grupos: coarse.size, gruposPara80: coarse80 },
       porPendencia: list.reduce((m, g) => ({ ...m, [g.pendencia]: (m[g.pendencia] ?? 0) + g.n }), {} as Record<string, number>),
+      alertaCandidatos: { grupos: list.filter((g) => g.alerta).length, questoes: list.filter((g) => g.alerta).reduce((t, g) => t + g.n, 0) },
       porOrigem: { banco: list.reduce((s, g) => s + g.banco, 0), novas_e4: list.reduce((s, g) => s + g.staging, 0) } }, null, 2) + '\n'),
   ]);
   console.log(JSON.stringify({ fila: queue, grupos: list.length, gruposPara80: g80, resolvidasSeAprovar: resolves, grossa: { grupos: coarse.size, gruposPara80: coarse80 } }));
