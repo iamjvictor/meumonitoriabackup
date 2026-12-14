@@ -184,6 +184,10 @@ export function consolidate(input: {
       if (pleno.linha_edital && lineFile !== edition.programFile) {
         return out('revisao_humana', 'hibrido_v5', `linha do híbrido (${pleno.linha_edital}) é de outro programa que o da edição v8 (${edition.programFile})`);
       }
+      // rodada 4: proxy de outra edição no mesmo arquivo não vale; a linha aceita tem de ser do programa desta edição
+      if (decisao === 'aceito' && pleno.linha_edital && !lines.some((line) => line.id === pleno.linha_edital)) {
+        return out('revisao_humana', 'hibrido_v5', `linha do híbrido (${pleno.linha_edital}) não é do programa da edição ${edition.edition}`);
+      }
       const gate = qaGate(q.escola!, pleno);
       if (gate) return out('revisao_humana', 'hibrido_v5', gate);
       const row = out(decisao, 'hibrido_v5', pleno.motivo ?? '', decisao === 'aceito' ? [pleno.materia_edital, pleno.topico_edital].filter(Boolean).join(' > ') : '',

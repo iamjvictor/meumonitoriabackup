@@ -636,17 +636,19 @@ test('E1: matéria proposta, tópico por QC confirmado ou híbrido e asserts da 
     ['qcDiv', { id: 'qcDiv', decisao: 'aceito', linha_edital: 'marinha.csv:3', motivo: 'm' }],
     ['fora', { id: 'fora', decisao: 'fora_do_programa', linha_edital: '', motivo: 'fora' }],
     ['mix', { id: 'mix', decisao: 'idioma_misto', linha_edital: '', motivo: 'idioma' }],
+    ['novo', { id: 'novo', decisao: 'aceito', linha_edital: 'marinha.csv:4', motivo: 'proxy de outra edição' }],
   ]);
   const rows = consolidate({ vinculo, items, proposta, qcConfirmed, editions: [cn], files });
   const by = new Map(rows.map((row) => [row.id, row]));
   assert.deepEqual(ids.map((id) => [id, by.get(id)!.decisao_topico, by.get(id)!.fonte_topico]), [
     ['sem', 'sem_edital', ''], ['amb', 'revisao_humana', 'vinculo_pendente'], ['qc', 'aceito', 'qconcursos_confirmado'],
     ['qcFora', 'revisao_humana', 'qconcursos_confirmado'], ['qcDiv', 'revisao_humana', 'qconcursos_confirmado'],
-    ['fora', 'revisao_humana', 'hibrido_v5'], ['mix', 'idioma_misto', 'hibrido_v5'], ['novo', 'nao_processado', ''],
+    ['fora', 'revisao_humana', 'hibrido_v5'], ['mix', 'idioma_misto', 'hibrido_v5'], ['novo', 'revisao_humana', 'hibrido_v5'],
   ]);
   assert.equal(by.get('qc')!.linha_edital_id, 'marinha.csv:2');
   assert.equal(by.get('qc')!.qc_confirmado, 'sim');
   assert.equal(by.get('novo')!.qc_confirmado, 'nao');
+  assert.match(by.get('novo')!.motivo, /não é do programa da edição CPACN 2023/, 'linha de outra edição (proxy) não é aceita');
   assert.throws(() => consolidate({ vinculo: [...vinculo, v('qc')], items, proposta, qcConfirmed, editions: [cn], files }), /id duplicado/);
   assert.throws(() => consolidate({ vinculo: [v('x')], items, proposta, qcConfirmed, editions: [cn], files }), /fora de itens/);
 });
