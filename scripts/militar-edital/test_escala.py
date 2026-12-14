@@ -79,7 +79,8 @@ class Vinculo(unittest.TestCase):
         for ano in ('2024', '2025'):
             v = program_for(r(escola='CN', especialidade='', edicao_edital=f'CPACN {ano}'))
             self.assertIn('Inglês', build_program(read_csv(v['csv']), v)); self.assertIn('Língua Portuguesa', build_program(read_csv(v['csv']), v))
-        for ano in ('2020', '2021'): self.assertIsNone(program_for(r(escola='ITA', especialidade='', edicao_edital=f'ITA {ano}')))
+        self.assertIsNone(program_for(r(escola='ITA', especialidade='', edicao_edital='ITA 2014')))   # sem programa (ITA 2020/2021 ganharam programa na rodada 4)
+        for ano in ('2020', '2021'): self.assertIsNotNone(program_for(r(escola='ITA', especialidade='', edicao_edital=f'ITA {ano}')))
         self.assertIsNotNone(program_for(r(escola='ITA', especialidade='', edicao_edital='ITA 2027')))
     def test_lotes_so_de_questoes_vinculadas(self):
         d = os.path.join(SPEC, 'escala'); lotes = sorted(glob.glob(os.path.join(d, 'lote-*-entrada.jsonl')))
@@ -133,7 +134,7 @@ class EdicoesV8(unittest.TestCase):
             p = program_for(row); self.assertIsNotNone(p, row['edicao_edital']); self.assertEqual(p['csv'], csv_); self.assertTrue(p['edicao'].startswith(pre) or pre.startswith(p['edicao']), (p['edicao'], pre))
         self.assertIsNone(program_for(r('ESA', 'CA 2024 (CFGS 2025)', 'Músico')))      # programa próprio de música: fora desta fase
         self.assertIsNone(program_for(r('EAM', 'CPAEAM 2022')))                         # edição sem catálogo (LACUNA): nunca inventa
-        self.assertIsNone(program_for(r('CIAGA', 'PS EFOMM 2023')))
+        self.assertIsNotNone(program_for(r('CIAGA', 'PS EFOMM 2023')))   # rodada 4
         self.assertIsNone(program_for(dict(r('CIAGA', 'PS EFOMM 2020'), estado='ambíguo')))
     def test_programa_de_edicoes_novas_nao_e_vazio(self):
         p = program_for(dict(estado='vinculado', escola='CIAGA', edicao_edital='PS EFOMM 2020', especialidade=''))

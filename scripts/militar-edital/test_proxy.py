@@ -12,11 +12,13 @@ class Mapeamento(unittest.TestCase):
         self.assertEqual(pl.mais_proxima(2009, [2021, 2022]), (2021, 12))
         self.assertIsNone(pl.mais_proxima(2010, []))
     def test_distancia_e_edicoes_reais(self):
-        self.assertEqual([e[0] for e in pl.edicoes('CFGS')], [2021, 2022, 2024, 2026])
+        self.assertEqual([e[0] for e in pl.edicoes('CFGS')], [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026])   # inclui as edições da rodada 4
         esc, _ = pl.escolher('ESA', '2006', 'ESA - ESA - Sargento - 2006', 'Geral', 'CFGS')
-        self.assertEqual((esc['edicao_ano'], esc['distancia'], esc['longe']), (2021, 15, True))
+        self.assertEqual((esc['edicao_ano'], esc['distancia'], esc['longe']), (2019, 13, True))
         esc, _ = pl.escolher('EsPCEx', '2025', 'Concurso de Admissão à EsPCEx', '', 'ESPCEX')   # 2024 e 2026 empatam
-        self.assertEqual((esc['edicao_ano'], esc['distancia']), (2026, 1))
+        self.assertEqual((esc['edicao_ano'], esc['distancia']), (2025, 0))   # EsPCEx 2025 ganhou edital real (rodada 4)
+        esc, _ = pl.escolher('IME', '2022', 'IME - IME - Oficial Engenheiro Militar - 2022', '', 'IME')   # 2020/2023: 2 e 1 anos => 2023
+        self.assertEqual((esc['edicao_ano'], esc['distancia']), (2023, 1))
     def test_modalidade_sem_programa_fica_pendente(self):
         esc, why = pl.escolher('ESA', '2019', 'ESA - ESA - Sargento - Especialidade: Música - 2019', 'Músico', 'CFGS')
         self.assertIsNone(esc); self.assertIn('Músico/Saúde', why)
