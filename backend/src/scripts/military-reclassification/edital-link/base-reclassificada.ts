@@ -252,6 +252,30 @@ export function applyProxy(rows: BaseRow[], proxy: Array<Record<string, string>>
   return stats;
 }
 
+// ---------- portão da rodada 4 (TL 84c5d7ec; QA 2: qa2/fp-editais-r4-20261214.md, 2/36, os 2 erros do híbrido em ITA e ESA) ----------
+export const R4_SEM_CONFIRMACAO = new Set(['ITA', 'ESA']);
+export const R4_MOTIVO = 'híbrido r4 sem confirmação (QA)';
+export const R4_PENDENTE = 'pendente_qa';
+/** Aceitos da rodada 4 vindos do híbrido: em ITA/ESA só ficam com o QC na concordância (c) — os 2 erros do QA eram a+b (banco),
+ *  então a+b sozinho não confirma; nas outras escolas ficam aceitos com flag pendente_qa até a nova medição. */
+export function applyR4Gate(rows: BaseRow[], proposta: ReadonlyMap<string, Record<string, string>>, r4Ids: ReadonlySet<string>) {
+  const stats = { revisao: {} as Record<string, number>, pendente_qa: {} as Record<string, number>, confirmados: {} as Record<string, number> };
+  const inc = (o: Record<string, number>, k: string) => (o[k] = (o[k] ?? 0) + 1);
+  for (const row of rows) {
+    if (!r4Ids.has(row.id) || row.decisao_topico !== 'aceito' || row.fonte_topico !== 'hibrido_v5') continue;
+    const comQc = (proposta.get(row.id)?.concordancia ?? '').split('+').map((s) => s.trim()).includes('c');
+    if (R4_SEM_CONFIRMACAO.has(row.escola)) {
+      if (comQc) { inc(stats.confirmados, row.escola); continue; }
+      Object.assign(row, { decisao_topico: 'revisao_humana', motivo: R4_MOTIVO, topico_proposto: '', linha_edital_id: '', flag_qa: undefined });
+      inc(stats.revisao, row.escola);
+    } else {
+      row.flag_qa = [...(row.flag_qa ? row.flag_qa.split(',') : []), R4_PENDENTE].join(',');
+      inc(stats.pendente_qa, row.escola);
+    }
+  }
+  return stats;
+}
+
 /** Critério de "auditado" (TL): nenhuma questão nao_processado; toda não aceita com motivo_pendencia legível. */
 export function assertAuditado(rows: BaseRow[]) {
   const pending = rows.filter((row) => !FINAIS.has(row.decisao_topico as Decisao));
@@ -309,7 +333,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     entrada: { type: 'string' }, vinculo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'qc-confirmadas': { type: 'string' },
     staging: { type: 'string' }, 'qc-dir': { type: 'string' }, 'exigir-auditado': { type: 'boolean' },
-    edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' }, anterior: { type: 'string' }, proxy: { type: 'string' },
+    edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' }, anterior: { type: 'string' }, proxy: { type: 'string' }, rodada4: { type: 'string' },
   } });
   for (const name of ['entrada', 'vinculo', 'proposta', 'qc-confirmadas', 'edicoes', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   if (values.staging && !values['qc-dir']) throw new Error('--staging exige --qc-dir (assuntos do QC das questões novas)');
@@ -355,6 +379,8 @@ async function main() {
     };
     proxyStats = applyProxy(rows, table(await read(values.proxy)), lineOf);
   }
+  // --rodada4: CSV do híbrido da rodada 4 (escala/atualizacao-editais-r4-por-id.csv); só os ids contam
+  const r4Stats = values.rodada4 ? applyR4Gate(rows, proposta, new Set(table(await read(values.rodada4)).map((row) => row.id!))) : null;
   const naoProcessado = rows.filter((row) => row.decisao_topico === 'nao_processado').length;
   if (values['exigir-auditado']) assertAuditado(rows);
   const contaRows = contas(conferencia);
@@ -390,7 +416,7 @@ async function main() {
     [PADRAO_QA.vizinhas]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.vizinhas)), (row) => row.escola),
     [PADRAO_QA.textoGramatica]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.textoGramatica)), (row) => row.escola),
     linhas_corrigidas: rows.filter((row) => QA_LINHAS.has(row.id)).map((row) => ({ id: row.id, linha: row.linha_edital_id, decisao: row.decisao_topico, fonte: row.fonte_topico })) };
-  const summary = { versao: VERSAO, sources, portaoQa, proxy: proxyStats, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
+  const summary = { versao: VERSAO, sources, portaoQa, proxy: proxyStats, rodada4: r4Stats, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
     auditado: naoProcessado === 0, porOrigem: { banco: count(rows.filter((r) => origem(r) === 'banco'), (r) => r.decisao_topico), staging_e4: count(rows.filter((r) => origem(r) === 'staging_e4'), (r) => r.decisao_topico) }, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),
     fonte: count(rows, (row) => row.fonte_topico || '(nenhuma)'), contas: { geral: contaTotals(contaRows),
       porEscola: Object.fromEntries([...new Set(contaRows.map((r) => r.escola))].sort().map((s) => [s, contaTotals(contaRows.filter((r) => r.escola === s))])) } };
@@ -425,7 +451,7 @@ async function main() {
     write('contas-por-prova.md', md.join('\n') + '\n'),
     write('resumo-base-reclassificada.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
-  console.log(JSON.stringify({ proxy: proxyStats, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
+  console.log(JSON.stringify({ rodada4: r4Stats, proxy: proxyStats, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
