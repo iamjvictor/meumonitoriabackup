@@ -256,10 +256,13 @@ export function applyProxy(rows: BaseRow[], proxy: Array<Record<string, string>>
 export const R4_SEM_CONFIRMACAO = new Set(['ITA', 'ESA']);
 export const R4_MOTIVO = 'híbrido r4 sem confirmação (QA)';
 export const R4_PENDENTE = 'pendente_qa';
+/** TL b9a55782 / QA 2 qa2/fp-editais-r4-v2-20261214.md: 0 erros em todo o universo (33 = v1 19 + v2 14) destas escolas → sem pendente_qa. */
+export const R4_MEDIDAS = new Set(['AFA', 'CFN', 'CIAGA', 'EPCAR', 'IME']);
+export const R4_MEDIDO = 'medido QA r4 v1+v2';
 /** Aceitos da rodada 4 vindos do híbrido: em ITA/ESA só ficam com o QC na concordância (c) — os 2 erros do QA eram a+b (banco),
  *  então a+b sozinho não confirma; nas outras escolas ficam aceitos com flag pendente_qa até a nova medição. */
 export function applyR4Gate(rows: BaseRow[], proposta: ReadonlyMap<string, Record<string, string>>, r4Ids: ReadonlySet<string>) {
-  const stats = { revisao: {} as Record<string, number>, pendente_qa: {} as Record<string, number>, confirmados: {} as Record<string, number> };
+  const stats = { revisao: {} as Record<string, number>, pendente_qa: {} as Record<string, number>, medidos: {} as Record<string, number>, confirmados: {} as Record<string, number> };
   const inc = (o: Record<string, number>, k: string) => (o[k] = (o[k] ?? 0) + 1);
   for (const row of rows) {
     if (!r4Ids.has(row.id) || row.decisao_topico !== 'aceito' || row.fonte_topico !== 'hibrido_v5') continue;
@@ -268,6 +271,9 @@ export function applyR4Gate(rows: BaseRow[], proposta: ReadonlyMap<string, Recor
       if (comQc) { inc(stats.confirmados, row.escola); continue; }
       Object.assign(row, { decisao_topico: 'revisao_humana', motivo: R4_MOTIVO, topico_proposto: '', linha_edital_id: '', flag_qa: undefined });
       inc(stats.revisao, row.escola);
+    } else if (R4_MEDIDAS.has(row.escola)) {
+      row.motivo = row.motivo ? `${row.motivo}; ${R4_MEDIDO}` : R4_MEDIDO;
+      inc(stats.medidos, row.escola);
     } else {
       row.flag_qa = [...(row.flag_qa ? row.flag_qa.split(',') : []), R4_PENDENTE].join(',');
       inc(stats.pendente_qa, row.escola);

@@ -789,21 +789,23 @@ test('E1 proxy: edital real vence o proxy; aceito_proxy separado, só até 8 ano
 });
 
 test('E1 rodada 4: híbrido em ITA/ESA sem QC na concordância vai para revisão; nas outras escolas fica aceito com pendente_qa', async () => {
-  const { applyR4Gate, R4_MOTIVO } = await import('./base-reclassificada.js');
+  const { applyR4Gate, R4_MOTIVO, R4_MEDIDO } = await import('./base-reclassificada.js');
   const row = (id: string, escola: string, fonte = 'hibrido_v5', decisao = 'aceito', flag?: string) => ({ id, escola, prova: 'P', ano: '2020', edicao_edital: 'E', confianca_vinculo: 'alta',
     materia_atual: 'M', materia_proposta: 'M', regra_materia: '', topico_atual: '', topico_proposto: 'M > T', linha_edital_id: 'x.csv:5', decisao_topico: decisao,
     fonte_topico: fonte, motivo: 'modelo estável', qc_confirmado: 'nao', versao: 'v', ...(flag ? { flag_qa: flag } : {}) });
   const rows = [row('ita-ab', 'ITA'), row('ita-ac', 'ITA'), row('esa-abc', 'ESA'), row('esa-qc', 'ESA', 'qconcursos_confirmado'), row('afa-ab', 'AFA', 'hibrido_v5', 'aceito', 'amostra_pequena_qa'),
-    row('cfn-rev', 'CFN', 'hibrido_v5', 'revisao_humana'), row('ita-velho', 'ITA')];
-  const proposta = new Map([['ita-ab', 'a+b'], ['ita-ac', 'a+c'], ['esa-abc', 'a+b+c'], ['esa-qc', 'a+b'], ['afa-ab', 'a+b'], ['cfn-rev', 'a+b'], ['ita-velho', 'a+b']]
+    row('cfn-rev', 'CFN', 'hibrido_v5', 'revisao_humana'), row('ita-velho', 'ITA'), row('esp-ab', 'EsPCEx')];
+  const proposta = new Map([['ita-ab', 'a+b'], ['ita-ac', 'a+c'], ['esa-abc', 'a+b+c'], ['esa-qc', 'a+b'], ['afa-ab', 'a+b'], ['cfn-rev', 'a+b'], ['ita-velho', 'a+b'], ['esp-ab', 'a+b']]
     .map(([id, c]) => [id!, { id: id!, concordancia: c! }]));
-  const stats = applyR4Gate(rows, proposta, new Set(['ita-ab', 'ita-ac', 'esa-abc', 'esa-qc', 'afa-ab', 'cfn-rev']));
+  const stats = applyR4Gate(rows, proposta, new Set(['ita-ab', 'ita-ac', 'esa-abc', 'esa-qc', 'afa-ab', 'cfn-rev', 'esp-ab']));
   const by = new Map(rows.map((r) => [r.id, r as Record<string, string | undefined>]));
   assert.deepEqual([by.get('ita-ab')!.decisao_topico, by.get('ita-ab')!.motivo, by.get('ita-ab')!.linha_edital_id], ['revisao_humana', R4_MOTIVO, '']);
   assert.equal(by.get('ita-ac')!.decisao_topico, 'aceito'); assert.equal(by.get('esa-abc')!.decisao_topico, 'aceito');
   assert.equal(by.get('esa-qc')!.decisao_topico, 'aceito', 'QC confirmado continua');
-  assert.deepEqual([by.get('afa-ab')!.decisao_topico, by.get('afa-ab')!.flag_qa], ['aceito', 'amostra_pequena_qa,pendente_qa']);
+  // AFA medida pelo QA (v1+v2): sem pendente_qa, motivo registra a medição; escola não medida continua pendente_qa
+  assert.deepEqual([by.get('afa-ab')!.decisao_topico, by.get('afa-ab')!.flag_qa, by.get('afa-ab')!.motivo], ['aceito', 'amostra_pequena_qa', `modelo estável; ${R4_MEDIDO}`]);
+  assert.deepEqual([by.get('esp-ab')!.decisao_topico, by.get('esp-ab')!.flag_qa], ['aceito', 'pendente_qa']);
   assert.equal(by.get('cfn-rev')!.flag_qa, undefined);
   assert.equal(by.get('ita-velho')!.decisao_topico, 'aceito', 'fora da rodada 4 não muda');
-  assert.deepEqual(stats, { revisao: { ITA: 1 }, pendente_qa: { AFA: 1 }, confirmados: { ITA: 1, ESA: 1 } });
+  assert.deepEqual(stats, { revisao: { ITA: 1 }, pendente_qa: { EsPCEx: 1 }, medidos: { AFA: 1 }, confirmados: { ITA: 1, ESA: 1 } });
 });
