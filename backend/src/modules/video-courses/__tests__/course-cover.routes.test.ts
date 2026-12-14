@@ -15,7 +15,7 @@ function baseCourse(coverKey: string | null) {
   return {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey,
     priceCents: 70000, status: 'DRAFT', updatedAt: new Date('2026-12-14T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5981, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
 }

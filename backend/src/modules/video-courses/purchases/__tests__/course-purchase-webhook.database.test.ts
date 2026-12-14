@@ -25,7 +25,7 @@ async function setup(opts: { providerDelayMs?: number } = {}) {
   const id = () => randomUUID(); const run = id().slice(0, 8);
   const ids = { tUser: id(), teacher: id(), monitor: id(), course: id(), sUser: id(), student: id(), account: id() };
   const x = (sql: string, ...p: unknown[]) => prisma.$executeRawUnsafe(sql, ...p);
-  await x(`INSERT INTO teachers (id, user_id, full_name, email, username, area, page_slug, terms_accepted_at, updated_at) VALUES ($1::uuid, $2::uuid, 'Prof', $3, $3, 'a', $3, now(), now())`, ids.teacher, ids.tUser, `p-${run}`);
+  await x(`INSERT INTO teachers (id, status, user_id, full_name, email, username, area, page_slug, terms_accepted_at, updated_at) VALUES ($1::uuid, 'active', $2::uuid, 'Prof', $3, $3, 'a', $3, now(), now())`, ids.teacher, ids.tUser, `p-${run}`);
   await x(`INSERT INTO payment_accounts (id, teacher_id, environment, status, general_status, wallet_id, updated_at) VALUES ($1::uuid, $2::uuid, 'SANDBOX', 'APPROVED', 'APPROVED', $3, now())`, ids.account, ids.teacher, `wallet-${run}`);
   await x(`INSERT INTO monitors (id, teacher_id, name, status, price_cents, updated_at) VALUES ($1::uuid, $2::uuid, 'Monitor T', 'PUBLISHED', 5990, now())`, ids.monitor, ids.teacher);
   await x(`INSERT INTO video_courses (id, teacher_id, monitor_id, title, status, price_cents, combo_extra_annual_cents, updated_at) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Curso T', 'PUBLISHED', 86304, 19200, now())`, ids.course, ids.teacher, ids.monitor);

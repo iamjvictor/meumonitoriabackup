@@ -26,7 +26,7 @@ export class PrismaCourseCheckoutRepository implements CourseCheckoutRepository 
 
   async findPurchasableCourse(courseId: string): Promise<PurchasableCourse | null> {
     const course = await prisma.videoCourse.findFirst({
-      where: { id: courseId, status: 'PUBLISHED', hiddenAt: null, priceCents: { gt: 0 } },
+      where: { id: courseId, status: 'PUBLISHED', hiddenAt: null, priceCents: { gt: 0 }, teacher: { status: { equals: 'active', mode: 'insensitive' } } },  // professor não aprovado não vende (curso nem combo)
       select: {
         id: true, title: true, priceCents: true, comboExtraAnnualCents: true, teacherId: true,
         teacher: { select: { id: true, paymentAccounts: { where: { environment: this.databaseEnvironment }, orderBy: { revision: 'desc' }, take: 1, select: { walletId: true, status: true, generalStatus: true } } } },

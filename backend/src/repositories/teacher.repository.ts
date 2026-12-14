@@ -210,7 +210,7 @@ export class TeacherRepository {
       where: {
         status: 'PUBLISHED',
         hiddenAt: null,
-        teacher: { pageSlug },
+        teacher: { pageSlug, status: { equals: 'active', mode: 'insensitive' } },  // vitrine pública só de professor aprovado
         monitor: { is: { status: 'PUBLISHED', teacher: { pageSlug } } },
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],

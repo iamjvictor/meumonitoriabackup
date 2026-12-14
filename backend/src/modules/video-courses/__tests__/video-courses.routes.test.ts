@@ -67,7 +67,7 @@ test('course update rejects a monitor owned by another teacher before persistenc
 
 test('course accepts subject from its monitor and rejects a subject from a different monitor', async () => {
   const subjectId = '44444444-4444-4444-8444-444444444444';
-  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { currentPaymentAccount: null } };
+  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { status: 'active', paymentAccounts: [] } };
   let updateCount = 0;
   let savedSubject: string | null | undefined;
   const db = {
@@ -91,7 +91,7 @@ test('course accepts subject from its monitor and rejects a subject from a diffe
 test('module accepts a subject from its course monitor and rejects a subject from another monitor', async () => {
   const subjectId = '66666666-6666-4666-8666-666666666666';
   const moduleId = '77777777-7777-4777-8777-777777777777';
-  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { currentPaymentAccount: null } };
+  const course = { id: courseId, status: 'DRAFT', teacherId: 'teacher-1', monitorId, title: 'Course', modules: [], updatedAt: new Date(), monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 0, teacherId: 'teacher-1' }, teacher: { status: 'active', paymentAccounts: [] } };
   let moduleUpdates = 0; let savedSubject: string | null | undefined;
   const db = {
     videoCourse: { async findFirst() { return course; } },
@@ -207,7 +207,7 @@ test('offer preview uses monitor annual price and exposes the teacher split only
   const course = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: null,
     priceCents: 255_680, status: 'DRAFT', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5_990, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   const { app, register } = setup({ videoCourse: { async findFirst() { return course; } } });
@@ -246,7 +246,7 @@ test('publish responds with concrete readiness blockers and does not publish an 
     const response = await app.inject({ method: 'POST', url: `/${courseId}/publish` });
     assert.equal(response.statusCode, 409);
     assert.equal(response.json().error.code, 'COURSE_PUBLISH_BLOCKED');
-    assert.deepEqual(response.json().error.details.pending.map((item: { code: string }) => item.code), ['COVER_REQUIRED', 'MONITOR_REQUIRED', 'PAYOUT_ACCOUNT_NOT_READY', 'LESSONS_REQUIRED', 'PRICE_REQUIRED']);
+    assert.deepEqual(response.json().error.details.pending.map((item: { code: string }) => item.code), ['COVER_REQUIRED', 'MONITOR_REQUIRED', 'TEACHER_NOT_ACTIVE', 'PAYOUT_ACCOUNT_NOT_READY', 'LESSONS_REQUIRED', 'PRICE_REQUIRED']);
     assert.equal(updates, 0);
   } finally { await app.close(); }
 });
@@ -280,7 +280,7 @@ test('curso usa o piso anual configurado no cadastro, na alteração, na publica
   const course = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
     priceCents: 70000, status: 'DRAFT', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5981, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   let writes = 0;
@@ -323,7 +323,7 @@ test('curso com política ausente continua editável como rascunho e não public
   const course = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
     priceCents: 255_680, status: 'DRAFT', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5980, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   const { app, register } = setup({ videoCourse: {
@@ -346,7 +346,7 @@ test('curso publicado não muda de preço sem política de curso; rascunho segue
   const course = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
     priceCents: 255_680, status: 'PUBLISHED', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 5980, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   let writes = 0;
@@ -372,7 +372,7 @@ test('preço legado acima do teto de catálogo recebe CATALOG_PRICE_OUT_OF_RANGE
   const course = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
     priceCents: 80_000, status: 'DRAFT', updatedAt: new Date('2026-11-26T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet-1' }] },
     monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 100_000_001, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   const { app, register } = setup({ videoCourse: { async findFirst() { return course; } } }, 'teacher', {}, undefined, { courseFloor: { annual: 24000 }, comboFloor: { annual: 50000 } });
@@ -403,7 +403,7 @@ test('combo próprio: PATCH valida contra o piso e a prévia usa curso + acrésc
   const course: Record<string, any> = {
     id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso Pré-IFF', description: '', coverKey: 'capa',
     priceCents: 86304, comboExtraAnnualCents: null, status: 'PUBLISHED', updatedAt: new Date('2026-12-12T12:00:00Z'), modules: [],
-    teacher: { currentPaymentAccount: null },
+    teacher: { status: 'active', paymentAccounts: [] },
     monitor: { id: monitorId, name: 'Pré-IFF', status: 'PUBLISHED', priceCents: 5990, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
   };
   let writes = 0;

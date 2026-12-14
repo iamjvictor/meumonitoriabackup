@@ -28,7 +28,7 @@ test('GCS video E2E: teacher upload, verified completion, FFmpeg HLS, authentica
   const course = () => ({
     id: courseId, teacherId: 'teacher-db-id', title: 'Curso de teste GCS', description: '', priceCents: 100000,
     status: courseStatus, coverKey: null, monitorId: 'monitor-id', updatedAt: new Date(),
-    teacher: { currentPaymentAccount: { status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet' } },
+    teacher: { status: 'active', paymentAccounts: [{ status: 'APPROVED', generalStatus: 'APPROVED', walletId: 'wallet' }] },
     monitor: { id: 'monitor-id', name: 'Monitor', status: 'PUBLISHED', teacherId: 'teacher-db-id', priceCents: 5000, teacher: { teacherPercentage: 50 } },
     modules: [{ id: randomUUID(), title: 'Módulo', position: 0, lessons: [{ id: lessonId, title: 'Aula', position: 0, durationSeconds, videos: video ? [video] : [] }] }],
   });

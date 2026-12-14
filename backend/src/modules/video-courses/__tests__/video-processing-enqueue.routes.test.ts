@@ -11,7 +11,7 @@ const videoId = '44444444-4444-4444-8444-444444444444';
 function harness(video: Record<string, unknown>, sizeBytes = 1024) {
   const enqueued: Array<{ videoId: string; version: number; requestId: string }> = [];
   let jobKey = 0;
-  const course = { id: courseId, status: 'DRAFT', title: 'C', description: null, priceCents: 0, coverKey: null, monitorId: null, updatedAt: new Date(), teacher: { currentPaymentAccount: null }, monitor: null, modules: [] };
+  const course = { id: courseId, status: 'DRAFT', title: 'C', description: null, priceCents: 0, coverKey: null, monitorId: null, updatedAt: new Date(), teacher: { status: 'active', paymentAccounts: [] }, monitor: null, modules: [] };
   const db = {
     videoCourse: { async findFirst() { return course; } },
     videoCourseLesson: { async findFirst() { return { id: lessonId, videos: [video] }; } },
