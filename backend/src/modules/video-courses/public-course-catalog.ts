@@ -1,4 +1,5 @@
-import { createPresignedVideoReadUrl } from './storage/s3-upload.service.js';
+import { resolveCourseCoverUrl } from './storage/course-cover-url.js';
+import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
 import type { PricingPolicy } from '../payments/domain/gross-pricing.js';
 import { evaluateCourseOffer, resolveComboExtraAnnualCents as resolveExtra, type OfferCourse } from './purchases/course-offer-eligibility.js';
 
@@ -54,13 +55,9 @@ export function monthlyReferenceCents(annualCents: number): number {
 // Ponto único de cálculo do combo: course-offer-eligibility (compartilhado com o checkout).
 export const resolveComboExtraAnnualCents = resolveExtra;
 
-export function publicCourseCoverUrl(coverKey: string | null, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): string | null {
-  if (!coverKey) return null;
-  try {
-    return createPresignedVideoReadUrl({ env, objectKey: coverKey, now });
-  } catch {
-    return null;
-  }
+export function publicCourseCoverUrl(coverKey: string | null, env: NodeJS.ProcessEnv = process.env, now: Date = new Date(), storage?: CourseVideoStorage): Promise<string | null> {
+  if (!coverKey) return Promise.resolve(null);
+  return resolveCourseCoverUrl(storage ?? createCourseVideoGcsStorage(env), coverKey, now);
 }
 
 type PeriodFlags = { MONTHLY: boolean; ANNUAL: boolean };

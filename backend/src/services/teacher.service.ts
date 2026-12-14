@@ -81,9 +81,9 @@ export class TeacherService {
       const rows = await this.repository.findPublicCoursesByPageSlug(pageSlug);
       const now = new Date();
       const policy = this.pricingPolicy ?? loadGrossPricingPolicy(z.object(pricingPolicyEnvFields).parse(process.env));
-      return rows
+      return await Promise.all(rows
         .filter((row) => row.priceCents > 0)
-        .map((row) => buildPublicCourseItem(toPublicCourseRow(row), publicCourseCoverUrl(row.coverKey, process.env, now), policy));
+        .map(async (row) => buildPublicCourseItem(toPublicCourseRow(row), await publicCourseCoverUrl(row.coverKey, process.env, now), policy)));
     } catch (error) {
       console.warn('Falha ao buscar cursos públicos do professor', {
         event: 'teacher.public_courses_lookup_failed',

@@ -14,6 +14,8 @@ export interface CourseVideoStorage {
   readStream(objectKey: string): Readable;
   downloadToFile(objectKey: string, destination: string): Promise<void>;
   uploadFromFile(objectKey: string, sourcePath: string, contentType: string): Promise<void>;
+  uploadBuffer(objectKey: string, contents: Buffer, contentType: string): Promise<void>;
+  createSignedReadUrl(objectKey: string, expiresAt: Date): Promise<string>;
 }
 
 function validKey(key: string) {
@@ -78,6 +80,16 @@ export function createCourseVideoGcsStorage(env: CourseVideoStorageEnv = process
     readStream(key) { return file(key).createReadStream(); },
     async downloadToFile(key, destination) {
       await pipeline(file(key).createReadStream(), createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+    },
+    async uploadBuffer(key, contents, contentType) {
+      await file(key).save(contents, { resumable: false, validation: 'crc32c', metadata: { contentType, cacheControl: 'private, no-store' } });
+    },
+    async createSignedReadUrl(key, expiresAt) {
+      const target = file(key);
+      const emulatorEndpoint = env.STORAGE_EMULATOR_HOST?.trim();
+      if (emulatorEndpoint) return `${emulatorEndpoint.replace(/\/$/, '')}/download/storage/v1/b/${encodeURIComponent(target.bucket.name)}/o/${encodeURIComponent(key)}?alt=media`;
+      const [url] = await target.getSignedUrl({ version: 'v4', action: 'read', expires: expiresAt });
+      return url;
     },
     async uploadFromFile(key, sourcePath, contentType) {
       await pipeline(createReadStream(sourcePath), file(key).createWriteStream({

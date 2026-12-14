@@ -18,6 +18,8 @@ function memoryStorage() {
     readStream() { throw new Error('not used'); },
     async downloadToFile(_key, destination) { await writeFile(destination, Buffer.from('synthetic source')); },
     async uploadFromFile(key, source, contentType) { objects.set(key, { bytes: await readFile(source), contentType }); },
+    async uploadBuffer(key, bytes, contentType) { objects.set(key, { bytes, contentType }); },
+    async createSignedReadUrl() { throw new Error('not used'); },
   };
   return { objects, storage };
 }

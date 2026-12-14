@@ -15,6 +15,8 @@ export class FakeCourseVideoStorage implements CourseVideoStorage {
   readStream(key: string) { const object = this.objects.get(key); if (!object) throw new Error('FAKE_GCS_NOT_FOUND'); return Readable.from([object.data]); }
   async downloadToFile(key: string, destination: string) { const object = this.objects.get(key); if (!object) throw new Error('FAKE_GCS_NOT_FOUND'); await pipeline(Readable.from([object.data]), createWriteStream(destination, { flags: 'wx', mode: 0o600 })); }
   async uploadFromFile(key: string, sourcePath: string, contentType: string) { await pipeline(createReadStream(sourcePath), new WritableBuffer((data) => this.objects.set(key, { data, contentType }))); }
+  async uploadBuffer(key: string, data: Buffer, contentType: string) { this.objects.set(key, { data: Buffer.from(data), contentType }); }
+  async createSignedReadUrl(key: string, expiresAt: Date) { return `https://storage.googleapis.com/fake-bucket/${key}?X-Goog-Signature=fake&expires=${expiresAt.getTime()}`; }
   seed(key: string, data: Buffer, contentType = 'video/mp4') { this.objects.set(key, { data: Buffer.from(data), contentType }); }
 }
 
