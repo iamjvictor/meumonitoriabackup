@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
 import { authMiddleware } from '../../middleware/auth.middleware.js';
-import { createPresignedVideoReadUrl } from './storage/s3-upload.service.js';
+import { resolveCourseCoverUrl } from './storage/course-cover-url.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
 import { courseMaterialContentDisposition } from './services/course-material-validation.js';
@@ -143,15 +143,6 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     return enrollment;
   }
 
-  function coverUrl(coverKey: string | null) {
-    if (!coverKey) return null;
-    try {
-      return createPresignedVideoReadUrl({ env: storageEnv, objectKey: coverKey, now: now() });
-    } catch {
-      return null;
-    }
-  }
-
   function shapeLesson(lesson: any) {
     const video = lesson.videos?.[0];
     const status = !video ? 'NONE' : video.processingStatus === 'READY' ? 'READY' : video.processingStatus === 'FAILED' || video.uploadStatus === 'FAILED' || video.uploadStatus === 'EXPIRED' ? 'FAILED' : video.processingStatus === 'QUEUED' || video.processingStatus === 'PROCESSING' || video.uploadStatus === 'UPLOADED' ? 'PROCESSING' : 'UPLOADING';
@@ -164,14 +155,14 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     };
   }
 
-  function shapeSummary(course: any, acquiredAt: Date, accessEndsAt: Date | null) {
+  async function shapeSummary(course: any, acquiredAt: Date, accessEndsAt: Date | null) {
     const lessons = (course.modules ?? []).flatMap((module: any) => module.lessons);
     const videos = lessons.map((lesson: any) => lesson.videos?.[0]).filter(Boolean);
     return {
       id: course.id,
       title: course.title,
       description: course.description ?? '',
-      coverUrl: coverUrl(course.coverKey),
+      coverUrl: await resolveCourseCoverUrl(courseVideoStorage, course.coverKey, now()),
       teacherName: course.teacher?.fullName ?? null,
       monitorId: course.monitor?.id ?? null,
       monitorName: course.monitor?.name ?? null,
@@ -198,13 +189,13 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
         },
       },
     });
-    return { data: rows.map((row: any) => shapeSummary(row.course, row.startsAt, row.endsAt)) };
+    return { data: await Promise.all(rows.map((row: any) => shapeSummary(row.course, row.startsAt, row.endsAt))) };
   });
 
   app.get<{ Params: { courseId: string } }>('/:courseId', async (request) => {
     const studentId = await studentIdFor(request.user);
     const enrollment = await accessibleCourse(studentId, request.params.courseId, true);
-    const summary = shapeSummary(enrollment.course, enrollment.startsAt, enrollment.endsAt);
+    const summary = await shapeSummary(enrollment.course, enrollment.startsAt, enrollment.endsAt);
     return {
       data: {
         ...summary,

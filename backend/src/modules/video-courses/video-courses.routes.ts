@@ -11,7 +11,7 @@ import { authMiddleware } from '../../middleware/auth.middleware.js';
 import { env } from '../../config/env.js';
 import { CatalogPriceOutOfRangeError, CatalogPricingError, MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
 import { loadGrossPricingPolicy } from '../payments/gross-pricing-policy.js';
-import { createPresignedVideoReadUrl, createPresignedVideoUpload } from './storage/s3-upload.service.js';
+import { COURSE_COVER_CONTENT_TYPES, COURSE_COVER_MAX_BYTES, courseCoverKey, resolveCourseCoverUrl } from './storage/course-cover-url.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
 import { validateCourseCover } from './services/cover-validation.js';
@@ -220,11 +220,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     const lessons = modules.flatMap((module) => module.lessons);
     const latestVideo = course.modules.flatMap((module: any) => module.lessons.flatMap((lesson: any) => lesson.videos)).filter(Boolean);
     const readyLessonCount = latestVideo.filter((video: any) => video.processingStatus === 'READY').length;
-    let coverUrl: string | null = null;
-    if (course.coverKey) {
-      try { coverUrl = createPresignedVideoReadUrl({ env: storageEnv, objectKey: course.coverKey, now: now() }); }
-      catch { coverUrl = null; }
-    }
+    const coverUrl = await resolveCourseCoverUrl(courseVideoStorage, course.coverKey, now());
     return {
       id: course.id, title: course.title, description: course.description ?? '', priceCents: course.priceCents, comboExtraAnnualCents: course.comboExtraAnnualCents ?? null, status: course.status,
       coverUrl, monitorId: course.monitorId, monitorName: course.monitor?.name ?? null,
@@ -309,18 +305,19 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     const { courseId } = request.params as { courseId: string };
     const course = await ownedCourse(userId, courseId);
     if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
-    const part = await request.file({ limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+    const part = await request.file({ limits: { fileSize: COURSE_COVER_MAX_BYTES, files: 1 } });
     if (!part) fail('COVER_FILE_REQUIRED', 400, 'Selecione uma imagem de capa.');
-    const bytes = await part.toBuffer();
     const contentType = part.mimetype.toLowerCase();
+    if (!(COURSE_COVER_CONTENT_TYPES as readonly string[]).includes(contentType)) { part.file.resume(); fail('COVER_TYPE_INVALID', 400, 'Envie uma imagem JPEG, PNG ou WebP.'); }
+    let bytes: Buffer;
+    try { bytes = await part.toBuffer(); }
+    catch (error) { if ((error as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') fail('COVER_TOO_LARGE', 400, 'A capa deve ter no máximo 5 MB.'); throw error; }
+    if (part.file.truncated || bytes.length > COURSE_COVER_MAX_BYTES) fail('COVER_TOO_LARGE', 400, 'A capa deve ter no máximo 5 MB.');
     try { await validateCourseCover(bytes, contentType); }
     catch (error) { fail(error instanceof Error && error.message === 'COVER_ASPECT_RATIO_INVALID' ? 'COVER_ASPECT_RATIO_INVALID' : 'INVALID_COVER_FILE', 422, error instanceof Error && error.message === 'COVER_ASPECT_RATIO_INVALID' ? 'A imagem de capa deve ter proporção 16:9.' : 'Envie uma imagem JPEG, PNG ou WebP válida.'); }
-    const key = `video-courses/${courseId}/covers/${randomUUID()}`;
-    let upload: ReturnType<typeof createPresignedVideoUpload>;
-    try { upload = createPresignedVideoUpload({ env: storageEnv, objectKey: key, contentType, now: now() }); }
-    catch (error) { storageError(error); }
-    const response = await (dependencies.fetcher ?? fetch)(upload.url, { method: 'PUT', headers: upload.headers, body: new Uint8Array(bytes), redirect: 'error' });
-    if (!response.ok) fail('COVER_UPLOAD_FAILED', 502, 'Não foi possível enviar a capa ao armazenamento privado.');
+    const key = courseCoverKey(courseId, randomUUID());
+    try { await courseVideoStorage.uploadBuffer(key, bytes, contentType); }
+    catch (error) { app.log.error({ err: error, courseId }, 'Course cover upload failed'); courseVideoStorageError(error); }
     await db.videoCourse.update({ where: { id: courseId }, data: { coverKey: key } });
     return { data: await shapeCourse(userId, courseId) };
   });
