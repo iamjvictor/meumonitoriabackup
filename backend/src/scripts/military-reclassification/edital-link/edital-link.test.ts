@@ -621,6 +621,12 @@ test('E1: matéria proposta, tópico por QC confirmado ou híbrido e asserts da 
   assert.equal(mapQcToLines('Matemática', 'Geometria Plana: Triângulos', lines).lines[0]!.id, 'marinha.csv:2');
   assert.match(mapQcToLines('Matemática', 'Trigonometria', lines).reason, /não cabe/);
   assert.match(mapQcToLines('Direito Civil', 'Contratos', lines).reason, /sem disciplina/);
+  // rodada 4: prova sem especialidade num programa de especialidade única (C-FSD-FN) usa as linhas dessa especialidade
+  const fn = (espec: string) => ({ concurso: 'CFN (C-FSD-FN)', edicao: 'C-FSD-FN 2018 (aplicação 2017)', especialidade: espec, disciplina: 'Matemática', materia: 'Álgebra', topico: 'Equações', subtopico: '' });
+  const cfn = { ...cn, programFile: 'marinha-exercito.csv', programContest: 'CFN (C-FSD-FN)', programEdition: 'C-FSD-FN 2018 (' };
+  assert.equal(programLines(cfn, { family: 'CFSDFN', specialty: null }, new Map([['marinha-exercito.csv', [fn('Soldado Fuzileiro Naval'), fn('Soldado Fuzileiro Naval')]]])).length, 2);
+  assert.equal(programLines(cfn, { family: 'CFSDFN', specialty: null }, new Map([['marinha-exercito.csv', [fn('Soldado Fuzileiro Naval'), fn('Músico')]]])).length, 0,
+    'duas especialidades na edição: sem especialidade na prova continua sem linha');
 
   const v = (id: string, estado = 'vinculado') => ({ id, escola: 'CN', escola_edicao: 'CN', prova: 'CN 2023', ano: '2023', estado, criterio: 'c', familia: 'CPACN',
     especialidade: '', edicao_edital: estado === 'vinculado' ? 'CPACN 2023' : '', confianca: 'alta', materia_banco: 'Matemática', materia_edital: 'Matemática', regra_materia: 'idêntica' });

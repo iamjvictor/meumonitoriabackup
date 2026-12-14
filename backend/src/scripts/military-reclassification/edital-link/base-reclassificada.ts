@@ -41,11 +41,16 @@ export type ProgramLine = { id: string; discipline: string; materia: string; top
 export function programLines(edition: Edition, prova: Pick<Prova, 'specialty' | 'family'> & Partial<Prova>, files: ReadonlyMap<string, Array<Record<string, string>>>) {
   const rows = files.get(edition.programFile) ?? [];
   const specific = (especialidade: string) => !/^(COMUM|GERAL)|TODAS/.test(fold(especialidade));
+  const inEdition = (row: Record<string, string>) => row.concurso === edition.programContest && !!edition.programEdition
+    && row.edicao!.trim().startsWith(edition.programEdition.trim()) && !!row.disciplina?.trim() && !!(row.materia?.trim() || row.topico?.trim());
+  // Rodada 4: prova sem especialidade no título (C-FSD-FN, CPCAR) num programa de especialidade única ("Soldado Fuzileiro Naval",
+  // "Cadetes do Ar (CPCAR)") — a única especialidade da edição é a da prova; antes a edição parecia "sem programa extraído".
+  const specialties = new Set(rows.filter(inEdition).map((row) => fold(row.especialidade ?? '')));
+  const single = !prova.specialty && specialties.size === 1 && !specialties.has('');
   return rows.flatMap((row, index): ProgramLine[] => {
-    if (row.concurso !== edition.programContest || !edition.programEdition || !row.edicao!.trim().startsWith(edition.programEdition.trim())) return [];
-    if (!row.disciplina?.trim() || !(row.materia?.trim() || row.topico?.trim())) return [];
-    if (!specialtyMatches(row.especialidade!, prova as Prova)) return [];
-    const discipline = edition.family === 'EAGS' && specific(row.especialidade!) && prova.specialty ? `Específica: ${prova.specialty}` : row.disciplina;
+    if (!inEdition(row)) return [];
+    if (!single && !specialtyMatches(row.especialidade!, prova as Prova)) return [];
+    const discipline = edition.family === 'EAGS' && specific(row.especialidade!) && prova.specialty ? `Específica: ${prova.specialty}` : row.disciplina!;
     return [{ id: `${edition.programFile}:${index + 2}`, discipline, materia: row.materia ?? '', topico: row.topico ?? '',
       text: [row.disciplina, row.materia, row.topico, row.subtopico].filter((value) => value?.trim()).join(' | ') }];
   });
