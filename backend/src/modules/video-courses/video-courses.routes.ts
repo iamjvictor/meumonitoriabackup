@@ -141,7 +141,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (!uuid.safeParse(courseId).success) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado.');
     const course = await db.videoCourse.findFirst({
       where: { id: courseId, teacher: { userId } },
-      ...(include ? { include: { teacher: { select: { currentPaymentAccount: { select: { status: true, generalStatus: true, walletId: true } } } }, monitor: { select: { id: true, name: true, status: true, priceCents: true, teacherId: true, teacher: { select: { teacherPercentage: true } } } }, modules: { orderBy: { position: 'asc' }, include: { lessons: { orderBy: { position: 'asc' }, include: { videos: { orderBy: { version: 'desc' }, take: 1 } } } } } } } : {}),
+      ...(include ? { include: { teacher: { select: { status: true, paymentAccounts: { where: { environment: (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase() }, orderBy: { revision: 'desc' }, take: 1, select: { status: true, generalStatus: true, walletId: true } } } }, monitor: { select: { id: true, name: true, status: true, priceCents: true, teacherId: true, teacher: { select: { teacherPercentage: true } } } }, modules: { orderBy: { position: 'asc' }, include: { lessons: { orderBy: { position: 'asc' }, include: { videos: { orderBy: { version: 'desc' }, take: 1 } } } } } } } : {}),
     });
     if (!course) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado.');
     return course as any;
@@ -168,7 +168,9 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     if (!course.monitorId) pending.push({ code: 'MONITOR_REQUIRED', message: 'Vincule um monitor próprio ao curso.' });
     else if (!course.monitor || course.monitor.teacherId !== course.teacherId) pending.push({ code: 'MONITOR_NOT_OWNED', message: 'O monitor vinculado precisa pertencer a este professor.' });
     else if (course.monitor.status !== 'PUBLISHED') pending.push({ code: 'MONITOR_UNAVAILABLE', message: 'O monitor vinculado precisa estar publicado.' });
-    const account = course.teacher?.currentPaymentAccount;
+    // Conta do ambiente atual (maior revisão), a mesma regra do monitor e do checkout; o FK current_payment_account_id não é ciente de ambiente.
+    if (String(course.teacher?.status ?? '').toLowerCase() !== 'active') pending.push({ code: 'TEACHER_NOT_ACTIVE', message: 'Seu perfil de professor ainda não foi aprovado.' });
+    const account = course.teacher?.paymentAccounts?.[0];
     const payoutEligible = account?.walletId && (account.status?.toUpperCase() === 'APPROVED' || account.generalStatus?.toUpperCase() === 'APPROVED') && account.status?.toUpperCase() !== 'SUSPENDED';
     if (!payoutEligible) pending.push({ code: 'PAYOUT_ACCOUNT_NOT_READY', message: 'Conclua a aprovação da conta de recebimento antes de publicar.' });
     const lessons = course.modules.flatMap((module: any) => module.lessons.map((lesson: any) => ({ ...lesson, moduleId: module.id })));
