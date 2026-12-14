@@ -17,10 +17,20 @@ test('estrutura final: caminho por estado, soma = total, aceitas × em revisão 
   assert.equal(total, rows.length);
   const fis = escolas.get('EEAR')!.filhos.get('Física')!;
   assert.deepEqual([fis.total, fis.aceitas, fis.filhos.get('Ondas')!.filhos.get('Som')!.total], [3, 1, 2]);
-  assert.match(md, /\| EEAR \| 4 \| 1 \| 1 \| 1 \| 0 \| 1 \| 1 \| 25% \| 100% \|/);
+  assert.match(md, /\| EEAR \| 4 \| 1 \| 0 \| 1 \| 1 \| 0 \| 1 \| 1 \| 25% \| 100% \|/);
   assert.equal(resumo(rows).get('ESA')!.idioma_misto, 1);
   assert.deepEqual(problemas(escolas), []);
   assert.equal(estrutura([L('x'), L('y', { escola: 'ESA' })]).size, 2);
+});
+
+test('estrutura final: aceito_proxy separado de aceito (coluna própria, não conta como aceita)', () => {
+  const rows = [L('a'), L('p', { escola: 'IME', decisao: 'aceito_proxy', estado_subtopico: 'pendente' }), L('q', { escola: 'IME', decisao: 'sem_edital', estado_subtopico: 'pendente' })];
+  const { md, escolas, total } = markdown(rows);
+  assert.equal(total, 3);
+  assert.equal(escolas.get('IME')!.aceitas, 0);
+  assert.deepEqual([resumo(rows).get('IME')!.aceito, resumo(rows).get('IME')!.aceito_proxy], [0, 1]);
+  assert.match(md, /\| IME \| 2 \| 0 \| 1 \| 0 \| 0 \| 0 \| 1 \|/);
+  assert.match(md, /\| \*\*Total\*\* \| 3 \| 1 \| 1 \|/);
 });
 
 test('estrutura final: nome duplicado entre irmãos e artefato são problemas', () => {

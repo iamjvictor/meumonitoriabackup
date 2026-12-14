@@ -15,7 +15,7 @@ import { fold } from './subjects.js';
 
 export type Linha = { id: string; escola: string; edicao: string; materia: string; topico: string; subtopico: string; estado_materia: string;
   estado_topico: string; estado_subtopico: string; decisao: string };
-export const DECISOES = ['aceito', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital'] as const;
+export const DECISOES = ['aceito', 'aceito_proxy', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital'] as const;
 export const SEM_MATERIA: Record<string, string> = { sem_materia: '(sem matéria do edital)', fora_do_edital: '(matéria fora do edital)', duplicata: '(duplicata de outra questão)' };
 export const SEM_TOPICO = '(tópico pendente)';
 export const SEM_SUBTOPICO: Record<string, string> = { pendente: '(subtópico pendente)', nao_se_aplica: '(tópico sem subtópicos)' };
@@ -112,17 +112,17 @@ export function markdown(rows: Linha[]) {
   const res = resumo(rows);
   const nomes = [...escolas.keys()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   const md = ['# Estrutura final militar (E5)', '', 'Gerado por `edital-link/estrutura-final.ts` a partir da base consolidada E4 e dos mapeamentos da árvore E5. Sem enunciados.',
-    'Contagem em cada nó: questões (aceitas · em revisão). "Aceitas" = decisão aceito na base; "em revisão" = todas as outras (revisao_humana, imagem, idioma_misto, sem_edital).',
+    'Contagem em cada nó: questões (aceitas · em revisão). "Aceitas" = decisão aceito na base; "em revisão" = todas as outras (aceito_proxy, revisao_humana, imagem, idioma_misto, sem_edital). aceito_proxy (tópico por edital proxy de outro ano, confiança média) fica separado de aceito.',
     'A questão fica no subtópico só quando o subtópico está aceito ou sugerido; senão, no balde de pendência do nível. A escola é a da árvore (provas reatribuídas contam na escola de destino). Só aparecem nós com questões; a árvore completa de cada escola está em `<escola>.md`.', '',
-    '## Resumo por escola', '', '| Escola | Questões | Aceitas | revisao_humana | imagem | idioma_misto | sem_edital | Com subtópico aceito | % com subtópico (do total) | % com subtópico (das aceitas) |',
-    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|'];
+    '## Resumo por escola', '', '| Escola | Questões | Aceitas | aceito_proxy | revisao_humana | imagem | idioma_misto | sem_edital | Com subtópico aceito | % com subtópico (do total) | % com subtópico (das aceitas) |',
+    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|'];
   const tot: Record<string, number> = {};
   for (const e of nomes) {
     const r = res.get(e)!;
     for (const [k, v] of Object.entries(r)) tot[k] = (tot[k] ?? 0) + v;
-    md.push(`| ${e} | ${r.total} | ${r.aceito} | ${r.revisao_humana} | ${r.imagem} | ${r.idioma_misto} | ${r.sem_edital} | ${r.comSubtopico} | ${pct(r.comSubtopico!, r.total!)} | ${pct(r.aceitasComSubtopico!, r.aceito!)} |`);
+    md.push(`| ${e} | ${r.total} | ${r.aceito} | ${r.aceito_proxy} | ${r.revisao_humana} | ${r.imagem} | ${r.idioma_misto} | ${r.sem_edital} | ${r.comSubtopico} | ${pct(r.comSubtopico!, r.total!)} | ${pct(r.aceitasComSubtopico!, r.aceito!)} |`);
   }
-  md.push(`| **Total** | ${tot.total} | ${tot.aceito} | ${tot.revisao_humana} | ${tot.imagem} | ${tot.idioma_misto} | ${tot.sem_edital} | ${tot.comSubtopico} | ${pct(tot.comSubtopico!, tot.total!)} | ${pct(tot.aceitasComSubtopico!, tot.aceito!)} |`);
+  md.push(`| **Total** | ${tot.total} | ${tot.aceito} | ${tot.aceito_proxy} | ${tot.revisao_humana} | ${tot.imagem} | ${tot.idioma_misto} | ${tot.sem_edital} | ${tot.comSubtopico} | ${pct(tot.comSubtopico!, tot.total!)} | ${pct(tot.aceitasComSubtopico!, tot.aceito!)} |`);
   const fmt = (n: No) => `${n.total} (${n.aceitas} · ${n.total - n.aceitas})`;
   const ordenar = (m: Map<string, No>) => [...m.values()].sort((a, b) => Number(a.nome.startsWith('(')) - Number(b.nome.startsWith('(')) || a.nome.localeCompare(b.nome, 'pt-BR'));
   for (const e of nomes) {
