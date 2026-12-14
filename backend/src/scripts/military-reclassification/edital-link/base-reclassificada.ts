@@ -17,9 +17,9 @@ import { readdir } from 'node:fs/promises';
 export const VERSAO = 'E1-v8';
 export const VERSAO_STAGING = 'E4-v8';
 /** Decisões finais (critério de "auditado": toda questão termina numa delas, com motivo legível quando não é aceito). */
-export const FINAIS = new Set<Decisao>(['aceito', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital']);
-export type Decisao = 'aceito' | 'revisao_humana' | 'imagem' | 'idioma_misto' | 'sem_edital' | 'nao_processado';
-const DECISOES = new Set<Decisao>(['aceito', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital', 'nao_processado']);
+export const FINAIS = new Set<Decisao>(['aceito', 'aceito_proxy', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital']);
+export type Decisao = 'aceito' | 'aceito_proxy' | 'revisao_humana' | 'imagem' | 'idioma_misto' | 'sem_edital' | 'nao_processado';
+const DECISOES = new Set<Decisao>(['aceito', 'aceito_proxy', 'revisao_humana', 'imagem', 'idioma_misto', 'sem_edital', 'nao_processado']);
 
 // ---------- regra textual (mesma do híbrido v5 do Pleno: hibrido_lib.py / escala_lib.py) ----------
 const STOP = new Set(['questao', 'texto', 'enunciado', 'conteudo', 'programa', 'edital', 'tema', 'assunto', 'sobre', 'quando', 'entre', 'esta', 'este',
@@ -85,7 +85,7 @@ export function proposedSubject(q: { estado: string; familia: string; especialid
 
 export type BaseRow = Record<'id' | 'escola' | 'prova' | 'ano' | 'edicao_edital' | 'confianca_vinculo' | 'materia_atual' | 'materia_proposta'
   | 'regra_materia' | 'topico_atual' | 'topico_proposto' | 'linha_edital_id' | 'decisao_topico' | 'fonte_topico' | 'motivo' | 'qc_confirmado' | 'versao', string>
-  & { flag_qa?: string };
+  & { flag_qa?: string; edicao_proxy?: string; distancia_anos?: string };
 
 // ---------- portão do QA 2 sobre os aceitos do híbrido v8 (TL, 13/12: qa2/fp-hibrido-v8-20261213.md) ----------
 /** Escolas reprovadas no FP do QA v8: aceitos do híbrido voltam para revisão. */
@@ -217,15 +217,52 @@ export function consolidate(input: {
   return rows;
 }
 
+// ---------- proxy das questões sem edital (TL f8086821; QA 2: qa2/fp-proxy-20261214.md, 1/32) ----------
+export const PROXY_MAX_DISTANCIA = 8;
+/** id8 reprovados pelo QA 2 no proxy: vão para revisão em qualquer rodada. */
+export const PROXY_REPROVADOS_ID8 = new Set(['4b10fe49']);
+export const PROXY_MOTIVO_REPROVADO = 'proxy reprovado QA';
+
+/** Aplica o proxy (escala/proxy-sem-edital.csv) só às questões que continuam sem edital: o edital real (vínculo) sempre vence.
+ *  aceito_proxy é uma decisão separada de aceito (fonte edital_proxy, confiança média), só até PROXY_MAX_DISTANCIA anos e com
+ *  linha existente no programa; o resto vai para revisão com motivo. */
+export function applyProxy(rows: BaseRow[], proxy: Array<Record<string, string>>, lineOf: (id: string) => { disciplina: string; materia: string; topico: string } | null) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const stats = { aceito_proxy: 0, edital_real_vence: 0, revisao_distancia: 0, revisao_reprovado: 0, revisao_linha: 0, revisao_escola: 0 };
+  for (const p of proxy) {
+    if (p.decisao !== 'aceito_proxy') continue;
+    const row = byId.get(p.id!);
+    if (!row) throw new Error(`proxy com id fora da base: ${p.id}`);
+    if (row.decisao_topico !== 'sem_edital' || row.edicao_edital) { stats.edital_real_vence++; continue; }
+    const distancia = Number(p.distancia_anos);
+    const marca = { edicao_proxy: p.edicao_proxy ?? '', distancia_anos: p.distancia_anos ?? '', fonte_topico: 'edital_proxy', confianca_vinculo: 'média' };
+    const revisao = (motivo: string) => Object.assign(row, marca, { decisao_topico: 'revisao_humana', motivo, topico_proposto: '', linha_edital_id: '' });
+    const line = p.linha_edital ? lineOf(p.linha_edital) : null;
+    if (PROXY_REPROVADOS_ID8.has(row.id.slice(0, 8))) { revisao(PROXY_MOTIVO_REPROVADO); stats.revisao_reprovado++; continue; }
+    if (!p.distancia_anos?.trim() || !Number.isFinite(distancia) || distancia > PROXY_MAX_DISTANCIA) {
+      revisao(`proxy a ${p.distancia_anos || '?'} anos da prova (> ${PROXY_MAX_DISTANCIA}): revisão`); stats.revisao_distancia++; continue;
+    }
+    // prova reatribuída depois do proxy (ex.: CFOAV triada como EPCAR → AFA): o programa proxy é de outra escola
+    if (p.escola && p.escola !== row.escola) { revisao(`proxy da escola ${p.escola}, mas a prova agora é da ${row.escola}`); stats.revisao_escola++; continue; }
+    if (!line) { revisao(`linha do proxy (${p.linha_edital || 'vazia'}) não existe no programa`); stats.revisao_linha++; continue; }
+    Object.assign(row, marca, { decisao_topico: 'aceito_proxy', linha_edital_id: p.linha_edital!, materia_proposta: row.materia_proposta || line.disciplina,
+      topico_proposto: [line.materia, line.topico].filter(Boolean).join(' > '), motivo: `edital proxy ${p.edicao_proxy} a ${p.distancia_anos} ano(s): ${p.motivo ?? ''}`.trim() });
+    stats.aceito_proxy++;
+  }
+  return stats;
+}
+
 /** Critério de "auditado" (TL): nenhuma questão nao_processado; toda não aceita com motivo_pendencia legível. */
 export function assertAuditado(rows: BaseRow[]) {
   const pending = rows.filter((row) => !FINAIS.has(row.decisao_topico as Decisao));
   if (pending.length) throw new Error(`base não auditada: ${pending.length} questão(ões) sem decisão final (ex.: ${pending[0]!.id} = ${pending[0]!.decisao_topico})`);
+  const semLinha = rows.filter((row) => row.decisao_topico === 'aceito_proxy' && !row.linha_edital_id);
+  if (semLinha.length) throw new Error(`base não auditada: ${semLinha.length} aceita(s) sem linha do edital (ex.: ${semLinha[0]!.id})`);
   const silent = rows.filter((row) => row.decisao_topico !== 'aceito' && row.motivo.trim().length < 5);
   if (silent.length) throw new Error(`base não auditada: ${silent.length} pendência(s) sem motivo legível (ex.: ${silent[0]!.id})`);
 }
 export const origem = (row: BaseRow) => (row.id.startsWith('pa-') ? 'staging_e4' : 'banco');
-export const motivoPendencia = (row: BaseRow) => (row.decisao_topico === 'aceito' ? '' : row.motivo);
+export const motivoPendencia = (row: BaseRow) => (row.decisao_topico === 'aceito' || row.decisao_topico === 'aceito_proxy' ? '' : row.motivo);
 
 // ---------- contas por prova ----------
 export type ContaRow = { escola: string; ano: string; prova: string; edicao: string; materia: string; previsto: number | null; banco: number;
@@ -272,7 +309,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     entrada: { type: 'string' }, vinculo: { type: 'string' }, proposta: { type: 'string', multiple: true }, 'qc-confirmadas': { type: 'string' },
     staging: { type: 'string' }, 'qc-dir': { type: 'string' }, 'exigir-auditado': { type: 'boolean' },
-    edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' }, anterior: { type: 'string' },
+    edicoes: { type: 'string' }, programa: { type: 'string', multiple: true }, saida: { type: 'string' }, anterior: { type: 'string' }, proxy: { type: 'string' },
   } });
   for (const name of ['entrada', 'vinculo', 'proposta', 'qc-confirmadas', 'edicoes', 'saida'] as const) if (!values[name]) throw new Error(`--${name} obrigatório`);
   if (values.staging && !values['qc-dir']) throw new Error('--staging exige --qc-dir (assuntos do QC das questões novas)');
@@ -309,6 +346,15 @@ async function main() {
   }
   const rows = bankRows;
   if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error('id duplicado entre banco e staging');
+  let proxyStats: ReturnType<typeof applyProxy> | null = null;
+  if (values.proxy) {
+    const lineOf = (id: string) => {
+      const [file, n] = [id.split(':')[0]!, Number(id.split(':')[1])];
+      const row = files.get(file)?.[n - 2];
+      return row?.disciplina?.trim() ? { disciplina: row.disciplina, materia: row.materia ?? '', topico: row.topico ?? '' } : null;
+    };
+    proxyStats = applyProxy(rows, table(await read(values.proxy)), lineOf);
+  }
   const naoProcessado = rows.filter((row) => row.decisao_topico === 'nao_processado').length;
   if (values['exigir-auditado']) assertAuditado(rows);
   const contaRows = contas(conferencia);
@@ -319,7 +365,7 @@ async function main() {
   await mkdir(saida, { recursive: true });
   const write = (name: string, text: string) => writeFile(join(saida, name), text, { mode: 0o600, flag: 'wx' });
   const header = ['id', 'escola', 'prova', 'ano', 'edicao_edital', 'confianca_vinculo', 'materia_atual', 'materia_proposta', 'regra_materia', 'topico_atual',
-    'topico_proposto', 'linha_edital_id', 'decisao_topico', 'fonte_topico', 'motivo', 'qc_confirmado', 'versao', 'flag_qa'] as const;
+    'topico_proposto', 'linha_edital_id', 'decisao_topico', 'fonte_topico', 'motivo', 'qc_confirmado', 'versao', 'flag_qa', 'edicao_proxy', 'distancia_anos'] as const;
   const outHeader = ['origem', ...header, 'motivo_pendencia'];
   const count = (list: BaseRow[], key: (row: BaseRow) => string) => {
     const out: Record<string, number> = {};
@@ -344,7 +390,7 @@ async function main() {
     [PADRAO_QA.vizinhas]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.vizinhas)), (row) => row.escola),
     [PADRAO_QA.textoGramatica]: count(rows.filter((row) => row.flag_qa?.includes(PADRAO_QA.textoGramatica)), (row) => row.escola),
     linhas_corrigidas: rows.filter((row) => QA_LINHAS.has(row.id)).map((row) => ({ id: row.id, linha: row.linha_edital_id, decisao: row.decisao_topico, fonte: row.fonte_topico })) };
-  const summary = { versao: VERSAO, sources, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
+  const summary = { versao: VERSAO, sources, portaoQa, proxy: proxyStats, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado,
     auditado: naoProcessado === 0, porOrigem: { banco: count(rows.filter((r) => origem(r) === 'banco'), (r) => r.decisao_topico), staging_e4: count(rows.filter((r) => origem(r) === 'staging_e4'), (r) => r.decisao_topico) }, porEscola: bySchool, decisao: count(rows, (row) => row.decisao_topico),
     fonte: count(rows, (row) => row.fonte_topico || '(nenhuma)'), contas: { geral: contaTotals(contaRows),
       porEscola: Object.fromEntries([...new Set(contaRows.map((r) => r.escola))].sort().map((s) => [s, contaTotals(contaRows.filter((r) => r.escola === s))])) } };
@@ -379,7 +425,7 @@ async function main() {
     write('contas-por-prova.md', md.join('\n') + '\n'),
     write('resumo-base-reclassificada.json', JSON.stringify(summary, null, 2) + '\n'),
   ]);
-  console.log(JSON.stringify({ portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
+  console.log(JSON.stringify({ proxy: proxyStats, portaoQa, linhas: rows.length, banco: items.size, staging: stagingCount, naoProcessado, decisao: summary.decisao, porOrigem: summary.porOrigem, fonte: summary.fonte, contas: summary.contas.geral }, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

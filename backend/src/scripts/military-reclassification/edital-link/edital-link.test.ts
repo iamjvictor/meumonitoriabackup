@@ -753,3 +753,37 @@ test('reatribuição de escola por origem-provas.csv: só reatribuir sem ediçã
   assert.throws(() => applyReassign(new Map(schools), [row('X')]), /fora da triagem/);
   assert.throws(() => applyReassign(new Map([['P2\u0000b', 'ESA']]), [row('P2')]), /está em ESA/);
 });
+
+test('E1 proxy: edital real vence o proxy; aceito_proxy separado, só até 8 anos, reprovado do QA e linha inexistente vão para revisão', async () => {
+  const { applyProxy, assertAuditado, motivoPendencia, PROXY_MAX_DISTANCIA, PROXY_MOTIVO_REPROVADO } = await import('./base-reclassificada.js');
+  const row = (id: string, decisao: string, edicao = '') => ({ id, escola: 'IME', prova: 'IME 2017', ano: '2017', edicao_edital: edicao, confianca_vinculo: '',
+    materia_atual: 'Matemática', materia_proposta: '', regra_materia: '', topico_atual: '', topico_proposto: '', linha_edital_id: edicao ? 'm.csv:9' : '',
+    decisao_topico: decisao, fonte_topico: '', motivo: decisao === 'sem_edital' ? 'sem edital do ano' : 'tópico em revisão', qc_confirmado: 'nao', versao: 'v' });
+  const rows = [row('real0001', 'aceito', 'CA CFG 2020/21'), row('realrev1', 'revisao_humana', 'CA CFG 2020/21'), row('ok000001', 'sem_edital'),
+    row('lim00008', 'sem_edital'), row('lim00009', 'sem_edital'), row('escola01', 'sem_edital'), row('4b10fe49-x', 'sem_edital'), row('linha001', 'sem_edital'), row('semdist1', 'sem_edital'), row('rev00001', 'sem_edital')];
+  const p = (id: string, distancia: string, linha = 'm.csv:5', decisao = 'aceito_proxy') => ({ id, edicao_proxy: 'CA CFG 2020/2021', distancia_anos: distancia, linha_edital: linha, decisao, motivo: 'modelo estável' });
+  const proxy = [p('real0001', '1', 'm.csv:7'), p('realrev1', '1'), p('ok000001', '3'), p(`lim0000${PROXY_MAX_DISTANCIA}`, String(PROXY_MAX_DISTANCIA)),
+    p('lim00009', '9'), p('4b10fe49-x', '2'), p('linha001', '1', 'm.csv:999'), p('semdist1', ''), { ...p('escola01', '1'), escola: 'EPCAR' }, p('rev00001', '1', 'm.csv:5', 'revisao_humana')];
+  const lineOf = (id: string) => (id === 'm.csv:5' ? { disciplina: 'Matemática', materia: 'Álgebra', topico: 'Funções' } : null);
+  const stats = applyProxy(rows, proxy, lineOf);
+  const by = new Map(rows.map((r) => [r.id, r as Record<string, string>]));
+  // prioridade: edital real > proxy (aceito e revisão reais ficam como estão)
+  assert.equal(by.get('real0001')!.decisao_topico, 'aceito'); assert.equal(by.get('real0001')!.linha_edital_id, 'm.csv:9');
+  assert.equal(by.get('realrev1')!.decisao_topico, 'revisao_humana'); assert.equal(by.get('realrev1')!.edicao_proxy, undefined);
+  const ok = by.get('ok000001')!;
+  assert.deepEqual([ok.decisao_topico, ok.fonte_topico, ok.confianca_vinculo, ok.edicao_proxy, ok.distancia_anos, ok.linha_edital_id, ok.topico_proposto, ok.materia_proposta],
+    ['aceito_proxy', 'edital_proxy', 'média', 'CA CFG 2020/2021', '3', 'm.csv:5', 'Álgebra > Funções', 'Matemática']);
+  assert.equal(motivoPendencia(ok as never), '');
+  // limite de distância: 8 entra, 9 e vazio vão para revisão
+  assert.equal(by.get('lim00008')!.decisao_topico, 'aceito_proxy');
+  assert.equal(by.get('lim00009')!.decisao_topico, 'revisao_humana'); assert.match(by.get('lim00009')!.motivo ?? '', /9 anos.*> 8/);
+  assert.equal(by.get('semdist1')!.decisao_topico, 'revisao_humana');
+  assert.deepEqual([by.get('4b10fe49-x')!.decisao_topico, by.get('4b10fe49-x')!.motivo], ['revisao_humana', PROXY_MOTIVO_REPROVADO]);
+  assert.match(by.get('linha001')!.motivo ?? '', /não existe no programa/);
+  assert.equal(by.get('rev00001')!.decisao_topico, 'sem_edital', 'proxy em revisão não muda a questão sem edital');
+  assert.match(by.get('escola01')!.motivo ?? '', /proxy da escola EPCAR, mas a prova agora é da IME/);
+  assert.deepEqual(stats, { aceito_proxy: 2, edital_real_vence: 2, revisao_distancia: 2, revisao_reprovado: 1, revisao_linha: 1, revisao_escola: 1 });
+  assert.doesNotThrow(() => assertAuditado(rows as never));
+  assert.throws(() => applyProxy(rows, [p('fora', '1')], lineOf), /fora da base/);
+  assert.throws(() => assertAuditado([{ ...ok, linha_edital_id: '' }] as never), /sem linha/);
+});
