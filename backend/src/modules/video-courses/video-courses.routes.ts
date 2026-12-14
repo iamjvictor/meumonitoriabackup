@@ -9,7 +9,7 @@ import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
 import { authMiddleware } from '../../middleware/auth.middleware.js';
 import { env } from '../../config/env.js';
-import { CatalogPriceOutOfRangeError, CatalogPricingError, MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
+import { CatalogPriceOutOfRangeError, CatalogPricingError, ComboMonitorBelowFloorError, MAX_CATALOG_PRICE_CENTS, PriceBelowPlatformFloorError, quoteGrossPricing, type PricingPolicy } from '../payments/domain/gross-pricing.js';
 import { loadGrossPricingPolicy } from '../payments/gross-pricing-policy.js';
 import { COURSE_COVER_CONTENT_TYPES, COURSE_COVER_MAX_BYTES, courseCoverKey, resolveCourseCoverUrl } from './storage/course-cover-url.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
@@ -121,8 +121,9 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
       throw error;
     }
     if (!quote.isValid) {
-      const error = new PriceBelowPlatformFloorError(quote);
-      fail(error.code, 422, error.message);
+      const monitorQuote = quoteGrossPricing({ type: 'MONITOR', priceCents: full.monitor.priceCents, monitorTeacherPercentage: full.monitor.teacher.teacherPercentage.toString() });
+      const error = monitorQuote.isValid ? new PriceBelowPlatformFloorError(quote) : new ComboMonitorBelowFloorError(monitorQuote);
+      fail(error.code, 422, error.message, error instanceof ComboMonitorBelowFloorError ? { monitorPriceCents: error.monitorPriceCents, minimumMonthlyCents: error.minimumMonthlyCents } : undefined);
     }
   }
   const storageEnv = dependencies.storageEnv ?? process.env;
@@ -559,7 +560,7 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
     }
     const failed = [monitorPricing, coursePricing, pricing].find((quote) => !quote.isValid);
     if (failed) {
-      const error = new PriceBelowPlatformFloorError(failed);
+      const error = failed === monitorPricing ? new ComboMonitorBelowFloorError(monitorPricing) : new PriceBelowPlatformFloorError(failed);
       fail(error.code, 409, error.message);
     }
     return { data: {

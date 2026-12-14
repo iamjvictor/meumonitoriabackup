@@ -447,3 +447,38 @@ test('combo próprio: PATCH valida contra o piso e a prévia usa curso + acrésc
     assert.equal(noMonitor.json().error.code, 'COMBO_MONITOR_REQUIRED');
   } finally { await app.close(); }
 });
+
+test('combo próprio com monitor abaixo do piso: PATCH e prévia dizem que o problema é o preço do monitor, com o mínimo em reais', async () => {
+  const course: Record<string, any> = {
+    id: courseId, teacherId: 'teacher-1', monitorId, title: 'Curso', description: '', coverKey: 'capa',
+    priceCents: 86304, comboExtraAnnualCents: null, status: 'DRAFT', updatedAt: new Date('2026-12-14T12:00:00Z'), modules: [],
+    teacher: { currentPaymentAccount: null },
+    monitor: { id: monitorId, name: 'Monitor', status: 'PUBLISHED', priceCents: 1000, teacherId: 'teacher-1', teacher: { teacherPercentage: 50 } },
+  };
+  let writes = 0;
+  const db = { videoCourse: {
+    async findFirst() { return course; },
+    async update({ data }: { data: Record<string, unknown> }) { writes += 1; Object.assign(course, data); },
+  } };
+  const policy = { courseFloor: { monthly: 2697, annual: 25891 }, comboFloor: { monthly: 3697, annual: 35491 } };
+  const { app, register } = setup(db, 'teacher', {}, undefined, policy);
+  await register;
+  try {
+    const response = await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { comboExtraAnnualCents: 20000 } });
+    assert.equal(response.statusCode, 422, response.body);
+    const error = response.json().error;
+    assert.equal(error.code, 'COMBO_MONITOR_PRICE_BELOW_FLOOR');
+    assert.match(error.message, /combo exige que o monitor do professor tenha preço mensal de pelo menos R\$\s?59,80/);
+    assert.match(error.message, /monitor vinculado está em R\$\s?10,00\/mês/);
+    assert.doesNotMatch(error.message, /Preço mínimo anual/);
+    assert.equal(writes, 0);
+    course.comboExtraAnnualCents = 20000;
+    const preview = await app.inject(`/${courseId}/offer-preview`);
+    assert.equal(preview.statusCode, 409, preview.body);
+    assert.equal(preview.json().error.code, 'COMBO_MONITOR_PRICE_BELOW_FLOOR');
+    // Com o monitor no piso ou acima, o mesmo acréscimo passa.
+    course.comboExtraAnnualCents = null; course.monitor.priceCents = 9900;
+    const ok = await app.inject({ method: 'PATCH', url: `/${courseId}`, payload: { comboExtraAnnualCents: 20000 } });
+    assert.equal(ok.statusCode, 200, ok.body);
+  } finally { await app.close(); }
+});
