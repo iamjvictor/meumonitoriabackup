@@ -72,6 +72,23 @@ export function parseProgram(file: string, input: string): ProgramRow[] {
 }
 
 /** Escola por (prova, banca) a partir da triagem: "Prova: X | banca: Y" e sigla proposta ou atual. */
+/** Reatribuição de escola registrada em origem-provas.csv (decisão do TL; reversível apagando a linha): só linhas
+ *  decisao=reatribuir, com escola_destino, sem edicao_destino e aplicar_no_vinculo=sim. Muda a escola da prova na triagem em memória
+ *  (nunca no banco); o vínculo escolhe a edição pelas regras normais. Devolve as provas reatribuídas. */
+export function applyReassign(schools: Map<string, string>, rows: Array<Record<string, string>>) {
+  const done: Array<{ prova: string; de: string; para: string }> = [];
+  for (const row of rows.filter((r) => /^reatribu/i.test(r.decisao ?? '') && r.escola_destino && !r.edicao_destino && r.aplicar_no_vinculo === 'sim')) {
+    const keys = [...schools.keys()].filter((key) => key.split('\u0000')[0] === row.prova!.trim());
+    if (!keys.length) throw new Error(`Reatribuição de prova fora da triagem: ${row.prova}`);
+    for (const key of keys) {
+      if (schools.get(key) !== row.escola_catalogada) throw new Error(`Reatribuição: ${row.prova} está em ${schools.get(key)}, não em ${row.escola_catalogada}`);
+      schools.set(key, row.escola_destino!);
+    }
+    done.push({ prova: row.prova!, de: row.escola_catalogada!, para: row.escola_destino! });
+  }
+  return done;
+}
+
 export function parseTriage(input: string) {
   const [header, ...rows] = readSemicolon(input);
   if (!header?.includes('observação')) throw new Error('Triagem sem coluna observação');

@@ -736,3 +736,14 @@ test('CFS: Inglês "nível básico (demais especialidades)" entra para prova com
   assert.equal(specialtyMatches(basic, bct), false);
   assert.equal(specialtyMatches('Sargento (CFS): comum a todas as especialidades', comum), true);
 });
+
+test('reatribuição de escola por origem-provas.csv: só reatribuir sem edição de destino e aplicar_no_vinculo=sim; prova tem de existir', async () => {
+  const { applyReassign } = await import('./build.js');
+  const schools = new Map([['P1\u0000b', 'EPCAR'], ['P1\u0000c', 'EPCAR'], ['P2\u0000b', 'EPCAR'], ['P3\u0000b', 'Escola Naval']]);
+  const row = (prova: string, extra: Record<string, string> = {}) => ({ prova, escola_catalogada: 'EPCAR', decisao: 'reatribuir', escola_destino: 'AFA', edicao_destino: '', aplicar_no_vinculo: 'sim', ...extra });
+  const done = applyReassign(schools, [row('P1'), row('P2', { aplicar_no_vinculo: 'nao' }), row('P3', { escola_catalogada: 'Escola Naval', edicao_destino: 'CPACN 2020' })]);
+  assert.deepEqual(done, [{ prova: 'P1', de: 'EPCAR', para: 'AFA' }]);
+  assert.deepEqual([...schools.values()], ['AFA', 'AFA', 'EPCAR', 'Escola Naval']);
+  assert.throws(() => applyReassign(new Map(schools), [row('X')]), /fora da triagem/);
+  assert.throws(() => applyReassign(new Map([['P2\u0000b', 'ESA']]), [row('P2')]), /está em ESA/);
+});

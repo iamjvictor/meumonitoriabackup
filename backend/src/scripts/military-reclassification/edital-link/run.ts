@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { decideQc, parseQcAllSchools, parseQcEvidence } from './qconcursos.js';
 import { parseProva } from './link.js';
-import { build, normalizationRows, parseEditions, parseProgram, parseStructure, parseTriage, table, type BankItem } from './build.js';
+import { applyReassign, build, normalizationRows, parseEditions, parseProgram, parseStructure, parseTriage, table, type BankItem } from './build.js';
 import type { Link } from './link.js';
 
 const csvCell = (value: unknown) => {
@@ -29,7 +29,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     entrada: { type: 'string' }, saida: { type: 'string' }, edicoes: { type: 'string' }, estrutura: { type: 'string' },
     programa: { type: 'string', multiple: true }, cadernos: { type: 'string', multiple: true }, 'cadernos-edicao': { type: 'string', multiple: true },
-    qconcursos: { type: 'string' }, 'qconcursos-todas': { type: 'string' },
+    qconcursos: { type: 'string' }, 'qconcursos-todas': { type: 'string' }, reatribuicoes: { type: 'string' },
   } });
   if (!values.entrada || !values.saida || !values.edicoes) {
     throw new Error('Uso: --entrada DIR --saida DIR_NOVO --edicoes edicoes-edital.csv [--estrutura CSV] [--programa CSV...] [--cadernos JSONL --cadernos-edicao CSV]');
@@ -51,6 +51,7 @@ async function main() {
       alternatives: ((row as { alternatives?: Array<{ text?: string | null }> }).alternatives ?? []).map((alt) => alt.text ?? null) };
   });
   const schools = parseTriage(await read(join(entrada, 'triagem.csv')));
+  const reatribuidas = values.reatribuicoes ? applyReassign(schools, table(await read(values.reatribuicoes))) : [];
   const editions = parseEditions(await read(values.edicoes));
   const structure = values.estrutura ? parseStructure(await read(values.estrutura)) : [];
   const program = (await Promise.all((values.programa ?? []).map(async (path) => parseProgram(basename(path), await read(path))))).flat();
@@ -138,7 +139,7 @@ async function main() {
   );
 
   const stateOf = (value: string) => /^faltam/.test(value) ? 'faltam' : /^sobram/.test(value) ? 'sobram' : value;
-  const summary = {
+  const summary = { reatribuidas,
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))),
     items: items.length,
     provas: new Set(result.provas.map(({ prova }) => JSON.stringify([prova.examName, prova.year, prova.board, prova.institution]))).size,
