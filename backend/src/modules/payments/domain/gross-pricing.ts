@@ -21,13 +21,31 @@ export type PricingPolicy = {
 
 /** Base comum dos erros de preço de catálogo, para os controladores mapearem num único ponto. */
 export abstract class CatalogPricingError extends Error {
-  abstract readonly code: 'PRICE_BELOW_PLATFORM_FLOOR' | 'CATALOG_PRICE_OUT_OF_RANGE';
+  abstract readonly code: 'PRICE_BELOW_PLATFORM_FLOOR' | 'CATALOG_PRICE_OUT_OF_RANGE' | 'COMBO_MONITOR_PRICE_BELOW_FLOOR';
 }
 
 export class PriceBelowPlatformFloorError extends CatalogPricingError {
   readonly code = 'PRICE_BELOW_PLATFORM_FLOOR';
   constructor(readonly quote: PricingQuote) {
     super(`O preço está abaixo do mínimo para a parte da plataforma. ${formatMinimum(quote)}`.trim());
+  }
+}
+
+/**
+ * O combo soma o curso com a parte da plataforma no monitor; se o próprio monitor do professor está abaixo do
+ * piso mensal, nenhum acréscimo de combo resolve. A mensagem aponta o monitor, não o preço do curso.
+ */
+export class ComboMonitorBelowFloorError extends CatalogPricingError {
+  readonly code = 'COMBO_MONITOR_PRICE_BELOW_FLOOR';
+  readonly monitorPriceCents: number;
+  readonly minimumMonthlyCents: number | null;
+  constructor(monitorQuote: PricingQuote) {
+    const monitorPriceCents = monitorQuote.monthly.saleCents ?? 0;
+    const minimum = monitorQuote.monthly.minimumSaleCents;
+    const brl = (cents: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
+    super(`O combo exige que o monitor do professor tenha preço mensal de pelo menos ${minimum === null ? 'o piso da plataforma' : brl(minimum)}. O monitor vinculado está em ${brl(monitorPriceCents)}/mês. Aumente o preço do monitor antes de definir o combo.`);
+    this.monitorPriceCents = monitorPriceCents;
+    this.minimumMonthlyCents = minimum;
   }
 }
 
