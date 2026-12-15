@@ -22,7 +22,7 @@ export type OpenRouterChatGatewayConfig = {
   maxTokens: number;
   temperature: number;
   timeoutMs: number;
-  /** Fornecedores do OpenRouter em ordem de preferência (vazio/ausente = sem campo provider: comportamento anterior). */
+  /** Fornecedores do OpenRouter em ordem de preferência (vazio/ausente = sem ordem, mas sempre zdr + data_collection=deny). */
   providerOrder?: string[];
   /** allow_fallbacks; padrão false quando há providerOrder. */
   providerFallbacks?: boolean;

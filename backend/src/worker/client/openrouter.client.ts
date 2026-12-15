@@ -4,6 +4,18 @@ import { zdrProviderPreferences } from '../../config/openrouter-provider.js';
 
 const EMBEDDINGS_URL = 'https://openrouter.ai/api/v1/embeddings';
 
+/** 404 "No endpoints found matching your data policy (Zero data retention)": o modelo/ordem configurado não tem endpoint ZDR. */
+export function isDataPolicyRejection(payload: unknown) {
+  const message = (payload as { error?: { message?: unknown } } | null)?.error?.message;
+  return typeof message === 'string' && /data policy|zero data retention/i.test(message);
+}
+function logZdrNoEndpoint(call: 'chat' | 'embedding', model: string, statusCode: number, provider: unknown) {
+  console.error('[openrouter.client.ts] Nenhum fornecedor ZDR para o modelo configurado; a chamada falhou sem cair em fornecedor que guarda dados', {
+    event: 'monitor.openrouter_zdr_no_endpoint', call, model, statusCode, provider,
+    action: 'trocar o modelo/ordem por um com endpoint ZDR (https://openrouter.ai/api/v1/endpoints/zdr)',
+  });
+}
+
 type EmbeddingResponse = {
   /** Fornecedor que atendeu (OpenRouter devolve no corpo). */
   provider?: string;
@@ -228,6 +240,8 @@ export class OpenRouterClient {
       });
 
       if (!response.ok) {
+        const errorPayload = await response.json().catch(() => null);
+        if (isDataPolicyRejection(errorPayload)) logZdrNoEndpoint('embedding', env.OPENROUTER_EMBEDDING_MODEL, response.status, env.OPENROUTER_EMBEDDING_PROVIDER_ORDER);
         console.log('OpenRouter retornou erro de embeddings', {
           event: 'monitor.embedding_request_failed',
           statusCode: response.status,
@@ -353,6 +367,10 @@ export class OpenRouterClient {
 
       if (!response.ok) {
         const code = response.status === 429 ? 'RATE_LIMITED' : 'PROVIDER_ERROR';
+        if (isDataPolicyRejection(payload)) {
+          logZdrNoEndpoint('chat', model, response.status, input.provider);
+          throw new StructuredCompletionError('PROVIDER_ERROR', `Nenhum fornecedor com retenção zero (ZDR) disponível para ${model}; requisição não enviada a outro fornecedor.`, { model, statusCode: response.status, finishReason });
+        }
         throw new StructuredCompletionError(
           code,
           `OpenRouter chat falhou (${response.status}).`,

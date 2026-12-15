@@ -58,6 +58,26 @@ test('geração principal: corpo HTTP com provider ZDR + deny e a ordem fixa (de
   assert.ok(isZdr(bodies[0]!.body.provider)); assert.deepEqual(bodies[0]!.body.provider.order, ['deepinfra/fp8']);
 });
 
+test('geração principal com CHAT_AI_PROVIDER_ORDER vazio: ainda ZDR + deny, sem ordem (privacidade por padrão)', async () => {
+  bodies.length = 0;
+  const gateway = new OpenRouterChatGateway(new OpenRouterClient(), new ChatPromptBuilder('mm-zdr-test-canary'), { model: 'qwen/qwen3-30b-a3b', maxTokens: 100, temperature: 0.2, timeoutMs: 1000 });
+  await quiet(() => gateway.generate({ message: 'O que é força?', history: [], questionContext: null } as never));
+  assert.deepEqual(bodies[0]!.body.provider, { data_collection: 'deny', zdr: true });
+});
+
+test('modelo sem endpoint ZDR: a geração FALHA com log claro, sem tentar outro fornecedor fora da política', async () => {
+  const previous = globalThis.fetch; let calls = 0;
+  globalThis.fetch = (async () => { calls += 1; return new Response(JSON.stringify({ error: { message: 'No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy', code: 404 } }), { status: 404 }); }) as typeof fetch;
+  const errors: string[] = [];
+  const err = console.error; console.error = (...args: unknown[]) => { errors.push(JSON.stringify(args)); };
+  try {
+    const gateway = new OpenRouterChatGateway(new OpenRouterClient(), new ChatPromptBuilder('mm-zdr-test-canary'), { model: 'vendor/sem-zdr', maxTokens: 100, temperature: 0.2, timeoutMs: 1000 });
+    await assert.rejects(() => quiet(() => gateway.generate({ message: 'O que é força?', history: [], questionContext: null } as never)));
+  } finally { console.error = err; globalThis.fetch = previous; }
+  assert.ok(errors.some((line) => line.includes('monitor.openrouter_zdr_no_endpoint') && line.includes('vendor/sem-zdr')), 'log claro');
+  assert.ok(calls >= 1);
+});
+
 test('embedding (texto da busca): corpo HTTP com ZDR + deny, ordem padrão primeintellect→deepinfra sem nebius, e o log traz o fornecedor (sem texto)', async () => {
   bodies.length = 0;
   const lines: string[] = [];
