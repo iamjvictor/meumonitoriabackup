@@ -33,7 +33,7 @@ const lessonId = '22222222-2222-4222-8222-222222222222';
 
 type Account = { id: string; role: 'student' | 'teacher' };
 
-async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number }; revoke?: boolean; sameSecondLogins?: boolean }) {
+async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number }; revoke?: boolean; sameSecondLogins?: boolean; raceDelays?: boolean }) {
   const accounts = new Map<string, Account>(); // e-mail → conta
   const refreshTokens = new Map<string, { userId: string; sessionId: string; authTime: number; role: string }>();
   let loginSeq = 0;
@@ -53,6 +53,8 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
   configureStudentSessionGuard(guard);
   t.after(() => configureStudentSessionGuard(null));
 
+  // Latência aleatória do Supabase (0–25 ms) para os logins paralelos se intercalarem de verdade (criar sessão, revogar as outras).
+  const jitter = () => (options.raceDelays ? new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 25))) : Promise.resolve());
   const issue = (session: { userId: string; sessionId: string; authTime: number; role: string }) => {
     const iat = Math.floor(options.clock.now / 1000);
     const accessToken = fakeJwt({ sub: session.userId, sessionId: session.sessionId, authTime: session.authTime, role: session.role, iat, exp: iat + 3600 });
@@ -65,6 +67,7 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
   // Dublês do Supabase: login por senha, getUser (papel do app_metadata) e signOut.
   t.mock.method(supabaseAuth.auth, 'signInWithPassword', async ({ email }: { email: string }) => {
     const account = accounts.get(email);
+    await jitter();
     if (!account) return { data: { user: null, session: null }, error: { message: 'Invalid login credentials', status: 400 } };
     loginSeq += 1;
     const session = { userId: account.id, sessionId: randomUUID(), authTime: Math.floor(options.clock.now / 1000) + (options.sameSecondLogins ? 0 : loginSeq), role: account.role };
@@ -79,7 +82,9 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
     return { data: { user: { id: claims.sub, email_confirmed_at: '2026-01-01T00:00:00Z', app_metadata: { role: claims.app_metadata?.role } } }, error: null };
   });
   t.mock.method(supabaseAuth.auth.admin, 'signOut', async (token: string, scope?: string) => {
+    await jitter();
     const claims = decodeFakeJwt(token);
+    // como o GoTrue: revoga TODAS as outras sessões do usuário que existem neste instante (inclusive uma recém-criada por login paralelo)
     if (scope === 'others') for (const sid of sessionsByUser.get(claims.sub) ?? []) if (sid !== claims.session_id) revokedSessions.add(sid);
     return { data: null, error: null };
   });
@@ -350,6 +355,30 @@ test('dois logins no MESMO segundo (amr.timestamp igual, achado do QA 2 no hmg 0
     assert.equal(JSON.parse((await redis.get(ctx.guard.key(aluno.id)))!).sid, decodeFakeJwt(b.access).session_id);
   }
 });
+
+for (const parallel of [2, 3]) {
+  test(`${parallel} logins REALMENTE paralelos (achado do QA 2, hmg 00078): em 10 rodadas sobra exatamente 1 sessão viva, a ativa no Redis; as outras SESSION_REPLACED`, { skip }, async (t) => {
+    const redis = new Redis(REDIS_URL!, { maxRetriesPerRequest: 1 });
+    const clock = { now: Date.UTC(2026, 11, 15, 23, 0, 0) };
+    const ctx = await buildApp(t, { redis, clock, revoke: true, sameSecondLogins: true, raceDelays: true });
+    const keysToClean: string[] = [];
+    t.after(async () => { if (keysToClean.length) await redis.del(...keysToClean); await redis.quit(); });
+    for (let round = 1; round <= 10; round += 1) {
+      const aluno = ctx.addAccount('student'); keysToClean.push(ctx.guard.key(aluno.id), ctx.guard.replacedKey(aluno.id), ctx.guard.loginLockKey(aluno.email));
+      // sessão anterior já registrada: assim CADA login paralelo derruba alguém e chama signOut('others') (cenário da revogação cruzada)
+      const previous = await ctx.login(aluno.email);
+      const logins = await Promise.all(Array.from({ length: parallel }, () => ctx.login(aluno.email)));
+      const all = [previous, ...logins];
+      const responses = await Promise.all(all.map((session) => ctx.get('/api/v1/student/dashboard', session.access)));
+      const alive = all.filter((_, index) => responses[index]!.statusCode === 200);
+      assert.equal(alive.length, 1, `rodada ${round}: vivas = ${alive.length} (${responses.map(code).join(', ')})`);
+      assert.equal(decodeFakeJwt(alive[0]!.access).session_id, JSON.parse((await redis.get(ctx.guard.key(aluno.id)))!).sid, `rodada ${round}: a viva é a ativa no Redis`);
+      assert.ok(logins.some((session) => session === alive[0]), `rodada ${round}: a viva é de um dos logins paralelos`);
+      assert.deepEqual(responses.filter((response) => response.statusCode !== 200).map(code), Array(parallel).fill('SESSION_REPLACED'), `rodada ${round}: perdedores`);
+      assert.equal(await redis.exists(ctx.guard.loginLockKey(aluno.email)), 0, `rodada ${round}: lock liberado`);
+    }
+  });
+}
 
 test('A4: Redis fora do ar → fail-open (aluno passa) com métrica session_check_fail_open, sem esperar a cada pedido', { skip }, async (t) => {
   const down = new Redis('redis://127.0.0.1:1', { lazyConnect: true, maxRetriesPerRequest: 0, commandTimeout: 200, connectTimeout: 200, retryStrategy: () => null, enableOfflineQueue: false });

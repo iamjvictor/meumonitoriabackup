@@ -20,6 +20,7 @@ export function decodeFakeJwt(token: string) {
 export class FakeSessionRedis {
   store = new Map<string, string>();
   replaced = new Map<string, Map<string, string>>();
+  locks = new Map<string, string>();
   calls = 0;
   failWith: Error | null = null;
   async eval(script: string, numKeys: number, ...rest: (string | number)[]) {
@@ -29,6 +30,14 @@ export class FakeSessionRedis {
     const args = rest.slice(numKeys);
     const current = this.store.get(key);
     const stored = current ? (JSON.parse(current) as { sid: string; at: number }) : null;
+    if (script.includes("'NX'")) {
+      if (this.locks.has(key)) return 0;
+      this.locks.set(key, String(args[0])); return 1;
+    }
+    if (script.includes("redis.call('GET', KEYS[1]) == ARGV[1]")) {
+      if (this.locks.get(key) === String(args[0])) { this.locks.delete(key); return 1; }
+      return 0;
+    }
     if (script.includes("'HEXISTS'")) {
       const tomb = this.replaced.get(replacedKey!);
       if (tomb?.has(String(args[0]))) return 'tombstone';

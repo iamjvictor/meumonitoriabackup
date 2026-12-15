@@ -20,7 +20,7 @@
  *   esse registro (o sid é segredo do token, então um token forjado não descobre nada) e, só nas 2 h depois de uma troca, também aceita
  *   "sid diferente do ativo e login mais antigo que o ativo" (cobre uma 3ª sessão revogada junto que nunca foi registrada).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { environmentScopedRedisKey, type RedisEnvironment } from '../redis-environment.js';
 
 export const SESSION_REPLACED_CODE = 'SESSION_REPLACED';
@@ -129,6 +129,17 @@ end
 return ''
 `;
 
+/** Lock do login por e-mail. ARGV: token, ttl em ms. */
+const LOCK_ACQUIRE_SCRIPT = `
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then return 1 end
+return 0
+`;
+const LOCK_RELEASE_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+`;
+export const LOGIN_LOCK_TTL_MS = 5_000;
+
 export type StudentSessionGuardOptions = {
   redis: ActiveSessionRedis;
   environment: RedisEnvironment;
@@ -137,6 +148,8 @@ export type StudentSessionGuardOptions = {
   cacheTtlMs?: number;
   breakerOpenMs?: number;
   log?: LogFn;
+  /** Espera máxima pelo lock do login antes de seguir sem ele (fail-open). Padrão 6 s (> TTL do lock). */
+  loginLockWaitMs?: number;
   /** Chamado quando uma sessão nova derruba a anterior (ex.: revogar as outras sessões no Supabase). Erros são engolidos. */
   onReplaced?: (claims: SessionClaims, accessToken: string) => Promise<void> | void;
 };
@@ -160,6 +173,42 @@ export class StudentSessionGuard {
 
   key(userId: string) {
     return environmentScopedRedisKey(`auth:active_session:v1:${userId}`, this.options.environment);
+  }
+
+  loginLockKey(email: string) {
+    return environmentScopedRedisKey(`auth:login_lock:v1:${userHash(email.trim().toLowerCase())}`, this.options.environment);
+  }
+
+  /**
+   * Serializa os logins da MESMA conta (lock por e-mail, SET NX PX 5 s com token; libera só o próprio). Dentro: criar a sessão no Supabase,
+   * registrar a ativa e revogar as outras. Assim o signOut('others') de um login nunca pega a sessão recém-criada de um login paralelo e sobra
+   * exatamente uma sessão, a do último registrado. Redis fora ou espera > loginLockWaitMs → segue sem lock (fail-open, com log).
+   */
+  async withLoginLock<T>(email: string, fn: () => Promise<T>): Promise<T> {
+    if (this.mode === 'off') return fn();
+    const key = this.loginLockKey(email);
+    const token = randomUUID();
+    const waitMs = this.options.loginLockWaitMs ?? 6_000;
+    const started = Date.now();
+    let acquired = false;
+    try {
+      while (!acquired) {
+        acquired = Number(await this.options.redis.eval(LOCK_ACQUIRE_SCRIPT, 1, key, token, LOGIN_LOCK_TTL_MS)) === 1;
+        if (acquired) break;
+        if (Date.now() - started >= waitMs) {
+          this.log('Lock do login não liberou a tempo: segue sem lock', { event: 'auth.login_lock_timeout', metric: 'login_lock_timeout' });
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25 + Math.floor(Math.random() * 25)));
+      }
+    } catch (error) {
+      this.log('Lock do login indisponível: segue sem lock (fail-open)', { event: 'auth.login_lock_fail_open', metric: 'session_check_fail_open', errorType: error instanceof Error ? error.name : 'UNKNOWN' });
+    }
+    try {
+      return await fn();
+    } finally {
+      if (acquired) await this.options.redis.eval(LOCK_RELEASE_SCRIPT, 1, key, token).catch(() => undefined);
+    }
   }
 
   replacedKey(userId: string) {
