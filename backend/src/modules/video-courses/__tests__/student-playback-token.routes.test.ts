@@ -5,6 +5,7 @@ import test from 'node:test';
 import { AppError } from '../../../core/errors/app-error.js';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { studentVideoCoursesRoutes } from '../student-video-courses.routes.js';
+import { InMemoryLessonProgressStore } from '../progress/lesson-progress.store.js';
 import { createR2VideoDelivery } from '../storage/r2-video-delivery.js';
 import { absoluteApiUrl } from '../services/public-api-url.js';
 import { PLAYBACK_TOKEN_PARAM, redactPlaybackToken, signPlaybackToken, verifyPlaybackToken } from '../services/playback-token.js';
@@ -40,6 +41,7 @@ function build(options: { env?: Record<string, string | undefined>; delivery?: a
   const app = Fastify();
   app.setErrorHandler(createErrorHandler((entry) => logs.push(JSON.stringify(entry))));
   const register = app.register(studentVideoCoursesRoutes, {
+    progressStore: new InMemoryLessonProgressStore(),
     db: db(options.allowed) as never,
     storageEnv: { COURSE_VIDEOS_GCS_BUCKET: 'bucket-teste', VIDEO_PLAYBACK_TOKEN_SECRET: SECRET, ...(options.env ?? {}) },
     courseVideoStorage: { readStream: (key: string) => Readable.from([key.endsWith('.m3u8') ? (PLAYLISTS[key.replace('video-courses/v1/hls/', '')] ?? PLAYLISTS['720p/index.m3u8']!) : Buffer.from('segment')]) },

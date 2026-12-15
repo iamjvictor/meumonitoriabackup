@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { studentVideoCoursesRoutes } from '../student-video-courses.routes.js';
+import { InMemoryLessonProgressStore } from '../progress/lesson-progress.store.js';
 import { createR2VideoDelivery } from '../storage/r2-video-delivery.js';
 
 const courseId = '11111111-1111-4111-8111-111111111111';
@@ -16,6 +17,7 @@ function setup(db: Record<string, any>, user: { id: string; role?: string } | nu
   const app = Fastify();
   app.setErrorHandler(createErrorHandler(() => undefined));
   return { app, register: app.register(studentVideoCoursesRoutes, {
+    progressStore: new InMemoryLessonProgressStore(),
     db: db as never,
     storageEnv,
     courseVideoStorage: { readStream: (key: string) => Readable.from([key.endsWith('.m3u8') ? '#EXTM3U\n#EXT-X-VERSION:3\nsegments/0001.ts\n' : Buffer.from('segment')]) },

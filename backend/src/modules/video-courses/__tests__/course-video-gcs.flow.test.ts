@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import test from 'node:test';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { studentVideoCoursesRoutes } from '../student-video-courses.routes.js';
+import { InMemoryLessonProgressStore } from '../progress/lesson-progress.store.js';
 import { videoCoursesRoutes } from '../video-courses.routes.js';
 import { VideoCourseProcessingWorker } from '../services/video-course-processing-worker.js';
 import { createCourseVideoGcsStorage } from '../storage/course-video-gcs.storage.js';
@@ -72,6 +73,7 @@ test('GCS video E2E: teacher upload, verified completion, FFmpeg HLS, authentica
   const studentApp = Fastify();
   studentApp.setErrorHandler(createErrorHandler(() => undefined));
   await studentApp.register(studentVideoCoursesRoutes, {
+    progressStore: new InMemoryLessonProgressStore(),
     prefix: '/api/v1/student/courses', db: studentDb as never, storageEnv: env,
     auth: async (request: any) => { request.user = { id: studentId, role: 'student' }; },
   } as any);

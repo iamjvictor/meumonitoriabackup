@@ -1747,6 +1747,7 @@ model Student {
   weeklySimulations          WeeklySimulation[]
   videoCourseEnrollments     VideoCourseEnrollment[]
   videoCoursePurchases       VideoCoursePurchase[]
+  videoLessonProgress        VideoCourseLessonProgress[]
 
   @@index([userId])
   @@index([email])
@@ -2226,6 +2227,7 @@ model VideoCourse {
   modules     VideoCourseModule[]
   enrollments VideoCourseEnrollment[]
   purchases   VideoCoursePurchase[]
+  lessonProgress VideoCourseLessonProgress[]
   materials   VideoCourseMaterial[]
   transcriptDocuments MonitorDocument[]
 
@@ -2382,10 +2384,36 @@ model VideoCourseLesson {
 
   module VideoCourseModule  @relation(fields: [moduleId], references: [id], onDelete: Cascade)
   videos VideoCourseVideo[]
+  progress VideoCourseLessonProgress[]
 
   @@unique([moduleId, position])
   @@index([moduleId])
   @@map("video_course_lessons")
+}
+
+/// Progresso do aluno por aula (uma linha por aluno+aula). Gravado pelo heartbeat; fica mesmo se a matrícula acabar.
+model VideoCourseLessonProgress {
+  id              String    @id @default(uuid()) @db.Uuid
+  studentId       String    @map("student_id") @db.Uuid
+  courseId        String    @map("course_id") @db.Uuid
+  lessonId        String    @map("lesson_id") @db.Uuid
+  /// Última posição do player (segundos), usada na retomada.
+  positionSeconds Float     @default(0) @map("position_seconds")
+  /// Tempo assistido creditado, acumulado (cada pulso é recortado pelo relógio entre pulsos).
+  watchedSeconds  Float     @default(0) @map("watched_seconds")
+  /// Último pulso aceito: base do limite de 1 pulso/20 s e do recorte do crédito (vale entre instâncias).
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at")
+  completedAt     DateTime? @map("completed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  student Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course  VideoCourse       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lesson  VideoCourseLesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, lessonId])
+  @@index([studentId, courseId])
+  @@map("video_course_lesson_progress")
 }
 
 model VideoCourseVideo {
