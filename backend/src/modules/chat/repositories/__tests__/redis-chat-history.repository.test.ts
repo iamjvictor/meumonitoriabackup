@@ -28,10 +28,12 @@ test('salva mensagem, limita histórico e renova TTL de cinco horas', async () =
     id: 'message-1', role: 'student', content: 'Olá', createdAt: '2026-09-07T12:00:00.000Z',
   });
 
+  // rpush devolve 1 (abaixo de 40): sem corte; o corte em bloco (40 → 20) está testado em chat-deepseek-cache.test.ts
   assert.equal(calls[0]?.command, 'rpush');
-  assert.equal(calls[1]?.command, 'ltrim');
-  assert.deepEqual(calls[1]?.args.slice(1), [-CHAT_HISTORY_MAX_MESSAGES, -1]);
-  assert.deepEqual(calls[2]?.args.slice(1), [CHAT_HISTORY_TTL_SECONDS]);
+  assert.equal(calls[1]?.command, 'expire');
+  assert.deepEqual(calls[1]?.args.slice(1), [CHAT_HISTORY_TTL_SECONDS]);
+  assert.equal(calls.some((call) => call.command === 'ltrim'), false);
+  assert.equal(CHAT_HISTORY_MAX_MESSAGES, 40);
 });
 
 test('lista mensagens em ordem e remove somente o escopo informado', async () => {

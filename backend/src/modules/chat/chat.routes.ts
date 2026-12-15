@@ -61,7 +61,7 @@ const sendMessageBody = z.object({
   imageAttachmentIds: z.array(z.string().uuid()).max(1).optional(),
 });
 
-const chatHistory = new RedisChatHistoryRepository(chatHistoryRedis, env.ASAAS_ENV);
+const chatHistory = new RedisChatHistoryRepository(chatHistoryRedis, env.ASAAS_ENV, { maxMessages: env.CHAT_HISTORY_MAX, keepMessages: env.CHAT_HISTORY_KEEP });
 const chatEvidenceCache = new RedisChatEvidenceRepository(chatHistoryRedis, env.ASAAS_ENV);
 const questionEvidenceProvider = new PrismaQuestionEvidenceProvider(prisma);
 const flashcardEvidenceProvider = new PrismaFlashcardEvidenceProvider(prisma);
@@ -78,6 +78,9 @@ const chatModule = createChatModule({
       maxTokens: aiModels.chatMaxTokens,
       temperature: aiModels.chatTemperature,
       timeoutMs: aiModels.chatTimeoutMs,
+      providerOrder: aiModels.chatProviderOrder,
+      providerFallbacks: aiModels.chatProviderFallbacks,
+      reasoningEffort: aiModels.chatReasoningEffort,
     },
   ),
   knowledge: new KnowledgeRetrievalChatProvider(
