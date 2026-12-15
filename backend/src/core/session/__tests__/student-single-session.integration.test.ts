@@ -3,6 +3,8 @@
  * App Fastify com as peças de produção: authMiddleware, rota /auth/login + /auth/logout, renovação por cookie (hook) e POST /auth/refresh,
  * rotas de vídeo do aluno (heartbeat, playback e link ?pt=). Supabase é dublê (tokens fictícios); nenhum dado de cliente real.
  * Critérios: A1, A2, A3, A4, A5, A9 e R7 da spec sessao-unica-aluno-20261215.
+ * `revoke: true` imita o hmg/prod com STUDENT_SINGLE_SESSION_REVOKE_OTHERS: o login novo chama signOut('others') e o Supabase passa a recusar o
+ * getUser e o refresh das sessões revogadas (achado do QA 2 no hmg 00074: só a 1ª chamada vinha SESSION_REPLACED).
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -31,17 +33,22 @@ const lessonId = '22222222-2222-4222-8222-222222222222';
 
 type Account = { id: string; role: 'student' | 'teacher' };
 
-async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number } }) {
+async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number }; revoke?: boolean }) {
   const accounts = new Map<string, Account>(); // e-mail → conta
   const refreshTokens = new Map<string, { userId: string; sessionId: string; authTime: number; role: string }>();
   let loginSeq = 0;
   const revokedOthers: string[] = [];
+  const sessionsByUser = new Map<string, Set<string>>();
+  const revokedSessions = new Set<string>();
   const logs: Array<Record<string, unknown>> = [];
 
   const guard = new StudentSessionGuard({
     redis: options.redis, environment: 'sandbox', now: () => options.clock.now,
     log: (_message, details) => logs.push(details),
-    onReplaced: async (claims) => { revokedOthers.push(claims.sessionId); },
+    onReplaced: async (claims, accessToken) => {
+      revokedOthers.push(claims.sessionId);
+      if (options.revoke) await supabaseAuth.auth.admin.signOut(accessToken, 'others');
+    },
   });
   configureStudentSessionGuard(guard);
   t.after(() => configureStudentSessionGuard(null));
@@ -51,6 +58,7 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
     const accessToken = fakeJwt({ sub: session.userId, sessionId: session.sessionId, authTime: session.authTime, role: session.role, iat, exp: iat + 3600 });
     const refreshToken = `rt-${randomUUID()}`;
     refreshTokens.set(refreshToken, session);
+    const sids = sessionsByUser.get(session.userId) ?? new Set<string>(); sids.add(session.sessionId); sessionsByUser.set(session.userId, sids);
     return { accessToken, refreshToken, expiresIn: 3600 };
   };
 
@@ -65,19 +73,27 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
   });
   t.mock.method(supabaseAuth.auth, 'getUser', async (token: string) => {
     const claims = decodeFakeJwt(token);
+    if (claims.session_id && revokedSessions.has(claims.session_id)) {
+      return { data: { user: null }, error: { name: 'AuthApiError', message: 'Session from session_id claim in JWT does not exist', status: 403, code: 'session_not_found' } };
+    }
     return { data: { user: { id: claims.sub, email_confirmed_at: '2026-01-01T00:00:00Z', app_metadata: { role: claims.app_metadata?.role } } }, error: null };
   });
-  t.mock.method(supabaseAuth.auth.admin, 'signOut', async () => ({ data: null, error: null }));
+  t.mock.method(supabaseAuth.auth.admin, 'signOut', async (token: string, scope?: string) => {
+    const claims = decodeFakeJwt(token);
+    if (scope === 'others') for (const sid of sessionsByUser.get(claims.sub) ?? []) if (sid !== claims.session_id) revokedSessions.add(sid);
+    return { data: null, error: null };
+  });
 
   const sessionRefresh = createSessionRefresh({
     refresh: async (refreshToken) => {
       const session = refreshTokens.get(refreshToken);
-      if (!session) return null;
+      if (!session || revokedSessions.has(session.sessionId)) return null;
       refreshTokens.delete(refreshToken); // rotação, como o Supabase
       return issue(session); // mesmo session_id e mesma hora de login
     },
     isOriginAllowed: (origin) => origin === ORIGIN, now: () => options.clock.now, log: () => undefined,
     checkSession: async (accessToken) => (await guard.check(accessToken)).allowed,
+    isReplacedSession: (accessToken) => guard.wasReplaced(accessToken),
   });
 
   const app = Fastify({ trustProxy: true });
@@ -114,7 +130,8 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
   const get = (url: string, access: string) => app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${access}` } });
   const refreshRoute = (refresh: string) => app.inject({ method: 'POST', url: '/api/v1/auth/refresh', headers: { origin: ORIGIN, cookie: `mm_refresh_token=${refresh}`, 'x-forwarded-proto': 'https' } });
   const addAccount = (role: Account['role']) => { const email = `${role}-${randomUUID()}@exemplo.test`; const id = randomUUID(); accounts.set(email.toLowerCase(), { id, role }); return { email, id }; };
-  return { app, login, get, refreshRoute, addAccount, revokedOthers, logs, guard, issue };
+  const refreshWithCookies = (refresh: string, access?: string) => app.inject({ method: 'POST', url: '/api/v1/auth/refresh', headers: { origin: ORIGIN, cookie: `mm_refresh_token=${refresh}${access ? `; mm_access_token=${access}` : ''}`, 'x-forwarded-proto': 'https' } });
+  return { app, login, get, refreshRoute, refreshWithCookies, addAccount, revokedOthers, revokedSessions, logs, guard, issue };
 }
 
 const code = (response: { json(): any }) => { const body = response.json(); return typeof body.error === 'string' ? body.error : body.error?.code; };
@@ -229,6 +246,88 @@ test('sessão única do aluno com Redis real', { skip }, async (t) => {
     assert.equal(JSON.parse((await redis.get(ctx.guard.key(aluno.id)))!).sid, decodeFakeJwt(b.access).session_id, 'logout da sessão derrubada não mexe na ativa');
     await ctx.app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { authorization: `Bearer ${b.access}`, 'x-forwarded-proto': 'https' } });
     assert.equal(await redis.exists(ctx.guard.key(aluno.id)), 0);
+  });
+});
+
+test('revogação no Supabase (hmg/prod): TODA chamada do token derrubado responde SESSION_REPLACED até o JWT vencer', { skip }, async (t) => {
+  const redis = new Redis(REDIS_URL!, { maxRetriesPerRequest: 1 });
+  const clock = { now: Date.UTC(2026, 11, 15, 21, 0, 0) };
+  const ctx = await buildApp(t, { redis, clock, revoke: true });
+  const keysToClean: string[] = [];
+  const track = (userId: string) => keysToClean.push(ctx.guard.key(userId), ctx.guard.replacedKey(userId));
+  t.after(async () => { if (keysToClean.length) await redis.del(...keysToClean); await redis.quit(); });
+  const sid = (access: string) => decodeFakeJwt(access).session_id!;
+
+  await t.test('sequencial: A já usado (cache de 60 s quente) → login B → 6 chamadas seguidas de A: todas SESSION_REPLACED; B segue 200', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    assert.equal((await ctx.get('/api/v1/student/dashboard', a.access)).statusCode, 200);
+    const b = await ctx.login(aluno.email);
+    assert.ok(ctx.revokedSessions.has(sid(a.access)), 'o dublê revogou a sessão A no Supabase');
+    for (let call = 1; call <= 6; call += 1) {
+      const response = await ctx.get(call % 2 ? '/api/v1/student/dashboard' : `/api/v1/student/courses/${courseId}/lessons/${lessonId}/playback`, a.access);
+      assert.equal(response.statusCode, 401, `chamada ${call}`);
+      assert.equal(code(response), 'SESSION_REPLACED', `chamada ${call}`);
+    }
+    assert.equal((await ctx.get('/api/v1/student/dashboard', b.access)).statusCode, 200);
+  });
+
+  await t.test('paralelo: 8 chamadas simultâneas de A depois do login B → todas SESSION_REPLACED', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    assert.equal((await ctx.get('/api/v1/student/dashboard', a.access)).statusCode, 200);
+    await ctx.login(aluno.email);
+    const responses = await Promise.all(Array.from({ length: 8 }, () => ctx.get('/api/v1/student/dashboard', a.access)));
+    assert.deepEqual(responses.map(code), Array(8).fill('SESSION_REPLACED'));
+    const again = await Promise.all(Array.from({ length: 4 }, () => ctx.get('/api/v1/student/dashboard', a.access)));
+    assert.deepEqual(again.map(code), Array(4).fill('SESSION_REPLACED'), 'segunda leva também');
+  });
+
+  await t.test('A sem nenhuma chamada antes do login B: a 1ª já é SESSION_REPLACED (Bearer e cookie)', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    await ctx.login(aluno.email);
+    const first = await ctx.get('/api/v1/student/dashboard', a.access);
+    assert.equal(first.statusCode, 401);
+    assert.equal(code(first), 'SESSION_REPLACED');
+    assert.match(first.json().error.message, /acessada em outro dispositivo/);
+    const viaCookie = await ctx.app.inject({ method: 'GET', url: '/api/v1/student/dashboard', headers: { cookie: `mm_access_token=${a.access}`, 'sec-fetch-site': 'same-site', 'x-forwarded-proto': 'https' } });
+    assert.equal(code(viaCookie), 'SESSION_REPLACED');
+  });
+
+  await t.test('/auth/refresh com os cookies antigos (refresh A recusado pelo Supabase) → 401 SESSION_REPLACED e limpa os cookies; o de B renova', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    const b = await ctx.login(aluno.email);
+    for (let call = 1; call <= 2; call += 1) {
+      const refreshA = await ctx.refreshWithCookies(a.refresh, a.access);
+      assert.equal(refreshA.statusCode, 401, `refresh ${call}`);
+      assert.equal(code(refreshA), 'SESSION_REPLACED', `refresh ${call}`);
+      assert.deepEqual(refreshA.cookies.map((item) => [item.name, item.maxAge]).sort(), [['mm_access_token', 0], ['mm_refresh_token', 0]]);
+    }
+    assert.equal((await ctx.refreshWithCookies(b.refresh, b.access)).statusCode, 200);
+  });
+
+  await t.test('3ª sessão nunca registrada, revogada junto pelo signOut(others) → SESSION_REPLACED', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    const tablet = ctx.issue({ userId: aluno.id, sessionId: randomUUID(), authTime: decodeSession(a.access).authTime, role: 'student' });
+    await ctx.login(aluno.email);
+    assert.equal(code(await ctx.get('/api/v1/student/dashboard', tablet.accessToken)), 'SESSION_REPLACED');
+    assert.equal(code(await ctx.get('/api/v1/student/dashboard', a.access)), 'SESSION_REPLACED');
+  });
+
+  await t.test('depois que o JWT antigo vence: 401 genérico (sessão expirada); token inválido de verdade continua UNAUTHENTICATED', async () => {
+    const aluno = ctx.addAccount('student'); track(aluno.id);
+    const a = await ctx.login(aluno.email);
+    await ctx.login(aluno.email);
+    assert.equal(code(await ctx.get('/api/v1/student/dashboard', a.access)), 'SESSION_REPLACED');
+    clock.now += 3_601_000;
+    assert.equal(code(await ctx.get('/api/v1/student/dashboard', a.access)), 'UNAUTHENTICATED');
+    const outro = ctx.addAccount('student'); track(outro.id);
+    const forjado = fakeJwt({ sub: outro.id, sessionId: randomUUID(), authTime: Math.floor(clock.now / 1000), role: 'student' });
+    ctx.revokedSessions.add(decodeFakeJwt(forjado).session_id!);
+    assert.equal(code(await ctx.get('/api/v1/student/dashboard', forjado)), 'UNAUTHENTICATED', 'sem troca registrada: 401 genérico');
   });
 });
 

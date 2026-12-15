@@ -16,16 +16,25 @@ export function decodeFakeJwt(token: string) {
   return JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as { sub: string; session_id?: string; app_metadata?: { role?: string } };
 }
 
-/** Redis em memória que entende os 3 scripts Lua do guard (testes unitários; a integração usa Redis real). */
+/** Redis em memória que entende os scripts Lua do guard (testes unitários; a integração usa Redis real). `replaced` = hash dos sids derrubados. */
 export class FakeSessionRedis {
   store = new Map<string, string>();
+  replaced = new Map<string, Map<string, string>>();
   calls = 0;
   failWith: Error | null = null;
-  async eval(script: string, _numKeys: number, key: string, ...args: (string | number)[]) {
+  async eval(script: string, numKeys: number, ...rest: (string | number)[]) {
     this.calls += 1;
     if (this.failWith) throw this.failWith;
+    const [key, replacedKey] = rest.slice(0, numKeys).map(String) as [string, string | undefined];
+    const args = rest.slice(numKeys);
     const current = this.store.get(key);
     const stored = current ? (JSON.parse(current) as { sid: string; at: number }) : null;
+    if (script.includes("'HEXISTS'")) {
+      const tomb = this.replaced.get(replacedKey!);
+      if (tomb?.has(String(args[0]))) return 'tombstone';
+      if (!tomb) return '';
+      return stored && stored.sid !== args[0] && Number(args[1]) < stored.at ? 'older' : '';
+    }
     if (script.includes("'DEL'")) {
       if (stored?.sid === args[0]) { this.store.delete(key); return 1; }
       return 0;
@@ -34,7 +43,12 @@ export class FakeSessionRedis {
     const value = JSON.stringify({ sid: String(args[0]), at: Number(args[1]) });
     if (!stored) { this.store.set(key, value); return ['registered', '']; }
     if (stored.sid === args[0]) return ['active', ''];
-    if (Number(args[1]) > stored.at) { this.store.set(key, value); return ['replaced_previous', stored.sid]; }
+    if (Number(args[1]) > stored.at) {
+      this.store.set(key, value);
+      const tomb = this.replaced.get(replacedKey!) ?? new Map<string, string>();
+      tomb.set(stored.sid, String(stored.at)); this.replaced.set(replacedKey!, tomb);
+      return ['replaced_previous', stored.sid];
+    }
     return ['rejected', stored.sid];
   }
 }

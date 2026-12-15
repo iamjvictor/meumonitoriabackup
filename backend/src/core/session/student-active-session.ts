@@ -12,6 +12,10 @@
  * - Redis fora do ar/lento → fail-open (deixa passar) com métrica `session_check_fail_open`; um disjuntor curto evita somar a espera em todo pedido.
  * - Cache em memória ≤ 5 s só para resultado POSITIVO (sid ativo); uma troca vista nesta instância atualiza o cache na hora.
  * - Logs sem e-mail e sem token: só hash do userId.
+ * - Token derrubado E revogado no Supabase (signOut 'others'): o getUser falha antes do guard. Para a tela ver SESSION_REPLACED em TODA chamada
+ *   até o JWT vencer, a troca grava o sid derrubado em `auth:replaced_sessions:v1:{userId}` (hash, TTL 2 h > vida do JWT); `wasReplaced` consulta
+ *   esse registro (o sid é segredo do token, então um token forjado não descobre nada) e, só nas 2 h depois de uma troca, também aceita
+ *   "sid diferente do ativo e login mais antigo que o ativo" (cobre uma 3ª sessão revogada junto que nunca foi registrada).
  */
 import { createHash } from 'node:crypto';
 import { environmentScopedRedisKey, type RedisEnvironment } from '../redis-environment.js';
@@ -20,8 +24,10 @@ export const SESSION_REPLACED_CODE = 'SESSION_REPLACED';
 export const SESSION_REPLACED_MESSAGE = 'Sua conta foi acessada em outro dispositivo. Entre novamente para continuar.';
 /** Igual ao cookie de refresh (30 dias): a chave some sozinha quando nenhuma sessão do aluno pode mais ser renovada. */
 export const ACTIVE_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+/** Registro dos sids derrubados: maior que a vida do access token do Supabase (1 h), para cobrir o JWT antigo até ele vencer. */
+export const REPLACED_SESSIONS_TTL_SECONDS = 60 * 60 * 2;
 
-export type SessionClaims = { userId: string; sessionId: string; authTime: number; role: string | null };
+export type SessionClaims = { userId: string; sessionId: string; authTime: number; role: string | null; expiresAtMs: number | null };
 export type ActiveSessionDecision = 'active' | 'registered' | 'replaced_previous' | 'rejected' | 'fail_open' | 'skipped';
 export type ActiveSessionRedis = {
   eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
@@ -37,7 +43,7 @@ export function readSessionClaims(accessToken: string | undefined | null): Sessi
     const segment = accessToken.split('.')[1];
     if (!segment) return null;
     const payload = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as {
-      sub?: unknown; session_id?: unknown; amr?: unknown; app_metadata?: { role?: unknown } | null;
+      sub?: unknown; session_id?: unknown; amr?: unknown; exp?: unknown; app_metadata?: { role?: unknown } | null;
     };
     if (typeof payload.sub !== 'string' || typeof payload.session_id !== 'string' || !payload.session_id) return null;
     const times = Array.isArray(payload.amr)
@@ -45,7 +51,8 @@ export function readSessionClaims(accessToken: string | undefined | null): Sessi
       : [];
     if (times.length === 0) return null;
     const role = typeof payload.app_metadata?.role === 'string' ? payload.app_metadata.role : null;
-    return { userId: payload.sub, sessionId: payload.session_id, authTime: Math.max(...times), role };
+    const expiresAtMs = typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+    return { userId: payload.sub, sessionId: payload.session_id, authTime: Math.max(...times), role, expiresAtMs };
   } catch {
     return null;
   }
@@ -55,7 +62,7 @@ export const isStudentRole = (role: string | null | undefined) => role?.trim().t
 
 /**
  * Decisão atômica no Redis. Retorna { decisão, sid anterior }.
- * ARGV: sid, authTime, ttl. Valor guardado: JSON {sid, at}.
+ * KEYS: sessão ativa, sids derrubados. ARGV: sid, authTime, ttl, ttl dos derrubados. Valor guardado: JSON {sid, at}.
  */
 const CHECK_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
@@ -74,6 +81,8 @@ if stored.sid == ARGV[1] then
 end
 if tonumber(ARGV[2]) > (tonumber(stored.at) or 0) then
   redis.call('SET', KEYS[1], value, 'EX', tonumber(ARGV[3]))
+  redis.call('HSET', KEYS[2], stored.sid, tostring(stored.at or 0))
+  redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
   return { 'replaced_previous', stored.sid }
 end
 return { 'rejected', stored.sid }
@@ -96,6 +105,22 @@ local current = redis.call('GET', KEYS[1])
 if not current then return '' end
 local ok, stored = pcall(cjson.decode, current)
 if ok and type(stored) == 'table' and type(stored.sid) == 'string' then return stored.sid end
+return ''
+`;
+
+/**
+ * Token recusado pelo Supabase: foi derrubado por login mais novo? KEYS: sessão ativa, sids derrubados. ARGV: sid, authTime.
+ * 'tombstone' = sid registrado como derrubado; 'older' = houve troca nas últimas 2 h e este sid é outro, com login mais antigo que o ativo.
+ */
+const WAS_REPLACED_SCRIPT = `
+if redis.call('HEXISTS', KEYS[2], ARGV[1]) == 1 then return 'tombstone' end
+if redis.call('EXISTS', KEYS[2]) == 0 then return '' end
+local current = redis.call('GET', KEYS[1])
+if not current then return '' end
+local ok, stored = pcall(cjson.decode, current)
+if ok and type(stored) == 'table' and type(stored.sid) == 'string' and stored.sid ~= ARGV[1] and tonumber(ARGV[2]) < (tonumber(stored.at) or 0) then
+  return 'older'
+end
 return ''
 `;
 
@@ -132,6 +157,10 @@ export class StudentSessionGuard {
     return environmentScopedRedisKey(`auth:active_session:v1:${userId}`, this.options.environment);
   }
 
+  replacedKey(userId: string) {
+    return environmentScopedRedisKey(`auth:replaced_sessions:v1:${userId}`, this.options.environment);
+  }
+
   /**
    * Checa um token de aluno já validado. `true` = pode seguir; `false` = sessão substituída (o chamador responde 401 SESSION_REPLACED).
    * Nunca lança: erro de Redis vira fail-open.
@@ -151,7 +180,7 @@ export class StudentSessionGuard {
 
     let result: unknown;
     try {
-      result = await this.options.redis.eval(CHECK_SCRIPT, 1, this.key(claims.userId), claims.sessionId, Math.floor(claims.authTime), ACTIVE_SESSION_TTL_SECONDS);
+      result = await this.options.redis.eval(CHECK_SCRIPT, 2, this.key(claims.userId), this.replacedKey(claims.userId), claims.sessionId, Math.floor(claims.authTime), ACTIVE_SESSION_TTL_SECONDS, REPLACED_SESSIONS_TTL_SECONDS);
     } catch (error) {
       this.breakerOpenUntil = this.now() + this.breakerOpenMs;
       return this.failOpen(claims, error instanceof Error ? error.name : 'UNKNOWN');
@@ -196,6 +225,29 @@ export class StudentSessionGuard {
     if (typeof stored !== 'string' || stored === '' || stored === sessionId) return true;
     this.log('Link de vídeo de sessão substituída recusado', { event: 'auth.session_replaced_request', metric: 'session_replaced_request', user: userHash(userId), channel: 'playback_token', mode: this.mode });
     return this.mode !== 'enforce';
+  }
+
+  /**
+   * O Supabase RECUSOU este token (getUser/refresh falhou). `true` = é uma sessão de aluno derrubada por login mais novo e o JWT ainda não venceu:
+   * o chamador responde SESSION_REPLACED em vez de UNAUTHENTICATED. Só leitura; nunca lança (Redis fora → false, o 401 segue genérico).
+   * Só em `enforce` (em monitor/off ninguém é derrubado nem revogado).
+   */
+  async wasReplaced(accessToken: string | undefined | null): Promise<boolean> {
+    if (this.mode !== 'enforce') return false;
+    const claims = readSessionClaims(accessToken);
+    if (!claims || claims.expiresAtMs === null || claims.expiresAtMs <= this.now()) return false;
+    if (this.now() < this.breakerOpenUntil) return false;
+    let result: unknown;
+    try {
+      result = await this.options.redis.eval(WAS_REPLACED_SCRIPT, 2, this.key(claims.userId), this.replacedKey(claims.userId), claims.sessionId, Math.floor(claims.authTime));
+    } catch (error) {
+      this.breakerOpenUntil = this.now() + this.breakerOpenMs;
+      this.log('Checagem de sessão derrubada indisponível: 401 genérico', { event: 'auth.session_check_fail_open', metric: 'session_check_fail_open', user: userHash(claims.userId), reason: error instanceof Error ? error.name : 'UNKNOWN', channel: 'revoked_token' });
+      return false;
+    }
+    if (result !== 'tombstone' && result !== 'older') return false;
+    this.log('Sessão de aluno substituída por login mais novo', { event: 'auth.session_replaced_request', metric: 'session_replaced_request', user: userHash(claims.userId), mode: this.mode, channel: 'revoked_token', match: result });
+    return true;
   }
 
   private failOpenPeek(userId: string, reason: string) {
