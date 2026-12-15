@@ -20,6 +20,7 @@ export type HybridRetrievalCandidate = {
   reason: string | null;
   visualAssetIds?: string[];
   sourceCourseId?: string | null;
+  injectionSuspicious?: boolean;
 };
 
 export type KnowledgeContextBlock = {

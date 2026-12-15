@@ -22,6 +22,8 @@ export type KnowledgeRetrievalChatOptions = {
   searchTimeoutMs?: number;
   /** G6: relevância mínima do trecho (fusedScore/similaridade); null = sem corte. */
   minScore?: number | null;
+  /** R3: 'exclude' descarta trechos marcados na ingestão; 'neutralize' (padrão) só repassa a flag. */
+  suspiciousChunks?: 'neutralize' | 'exclude';
 };
 
 class RetrievalTimeoutError extends Error {
@@ -109,7 +111,10 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       }
       const minScore = this.options.minScore ?? null;
       const seenContent = new Set<string>();
+      const excludeSuspicious = this.options.suspiciousChunks === 'exclude';
+      let suspiciousExcluded = 0;
       const relevant = retrievalResult.citations.filter((candidate) => {
+        if (excludeSuspicious && candidate.injectionSuspicious) { suspiciousExcluded += 1; return false; }
         const score = candidate.fusedScore ?? candidate.similarity;
         if (minScore !== null && typeof score === 'number' && score < minScore) return false;
         const key = candidate.content.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -117,6 +122,9 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         seenContent.add(key);
         return true;
       });
+      if (suspiciousExcluded > 0) {
+        console.log(JSON.stringify({ event: 'chat.guardrail', metric: 'chat_suspicious_chunk_excluded', requestId: input.requestId ?? null, count: suspiciousExcluded }));
+      }
       if (!relevant.length) {
         return this.fallback(baseResult, startedAt, 'NO_AUTHORIZED_MATCH', input.requestId);
       }
@@ -132,6 +140,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         score: candidate.fusedScore ?? candidate.similarity,
         content: candidate.content,
         visualAssetIds: candidate.visualAssetIds ?? [],
+        ...(candidate.injectionSuspicious ? { suspicious: true } : {}),
       }));
       const context = citations
         .map((citation, index) => [

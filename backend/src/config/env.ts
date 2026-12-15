@@ -136,6 +136,8 @@ const envSchema = z.object({
   CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS: z.coerce.number().int().positive().default(8_000),
   // Relevância mínima do trecho (fusedScore/similaridade). Vazio = sem corte (comportamento atual).
   CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.coerce.number().optional()),
+  // R3: o que fazer com trecho marcado como suspeito na ingestão: neutralize (padrão, assembler trata) ou exclude (descarta).
+  CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS: z.enum(['neutralize', 'exclude']).default('neutralize'),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
   FLASHCARD_GENERATION_FALLBACK_MODEL: z.string().min(1).nullable().optional().default('google/gemini-3.7-flash'),
   QUESTION_EXTRACTION_MODEL: z.string().min(1).optional(),
