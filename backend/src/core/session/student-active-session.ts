@@ -6,6 +6,9 @@
  * - `auth:active_session:v1:{userId}` (Redis, com prefixo por ambiente) guarda { sid, at } da sessão ativa;
  * - pedido com o mesmo sid → passa; sid diferente com login MAIS NOVO que o ativo → vira a ativa (a antiga é derrubada); sid diferente com login
  *   mais antigo ou igual → SESSION_REPLACED. Sem registro → registra a sessão atual (migração suave: ninguém cai no deploy).
+ * - Empate (dois logins no MESMO segundo: amr.timestamp só tem segundos): o login feito pelo backend chama o guard com `freshLogin` e,
+ *   no empate, toma a vaga (é o mais novo, pela ordem de chegada ao registro, atômica no Lua). Pedidos comuns no empate NÃO trocam a vaga,
+ *   então não há pingue-pongue entre as duas sessões.
  * - Comparar pela hora do login (e não por "quem chegou por último") evita o pingue-pongue entre dois aparelhos e torna a regra autocurável:
  *   se o Redis perder a chave, o próximo pedido de qualquer sessão registra e a de login mais novo volta a vencer. Por isso não há tabela-espelho
  *   (nem migração de banco).
@@ -62,7 +65,8 @@ export const isStudentRole = (role: string | null | undefined) => role?.trim().t
 
 /**
  * Decisão atômica no Redis. Retorna { decisão, sid anterior }.
- * KEYS: sessão ativa, sids derrubados. ARGV: sid, authTime, ttl, ttl dos derrubados. Valor guardado: JSON {sid, at}.
+ * KEYS: sessão ativa, sids derrubados. ARGV: sid, authTime, ttl, ttl dos derrubados, freshLogin ('1' = login acabou de acontecer: vence o empate).
+ * Valor guardado: JSON {sid, at}.
  */
 const CHECK_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
@@ -79,7 +83,8 @@ end
 if stored.sid == ARGV[1] then
   return { 'active', '' }
 end
-if tonumber(ARGV[2]) > (tonumber(stored.at) or 0) then
+local storedAt = tonumber(stored.at) or 0
+if tonumber(ARGV[2]) > storedAt or (ARGV[5] == '1' and tonumber(ARGV[2]) == storedAt) then
   redis.call('SET', KEYS[1], value, 'EX', tonumber(ARGV[3]))
   redis.call('HSET', KEYS[2], stored.sid, tostring(stored.at or 0))
   redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
@@ -165,7 +170,7 @@ export class StudentSessionGuard {
    * Checa um token de aluno já validado. `true` = pode seguir; `false` = sessão substituída (o chamador responde 401 SESSION_REPLACED).
    * Nunca lança: erro de Redis vira fail-open.
    */
-  async check(accessToken: string, fallbackRole?: string | null): Promise<{ allowed: boolean; decision: ActiveSessionDecision }> {
+  async check(accessToken: string, fallbackRole?: string | null, options: { freshLogin?: boolean } = {}): Promise<{ allowed: boolean; decision: ActiveSessionDecision }> {
     if (this.mode === 'off') return { allowed: true, decision: 'skipped' };
     const claims = readSessionClaims(accessToken);
     if (!claims) {
@@ -177,10 +182,11 @@ export class StudentSessionGuard {
     const cached = this.positive.get(claims.userId);
     if (cached && cached.sid === claims.sessionId && this.now() - cached.at < this.cacheTtlMs) return { allowed: true, decision: 'active' };
     if (this.now() < this.breakerOpenUntil) return this.failOpen(claims, 'breaker_open');
+    const freshLogin = options.freshLogin ? '1' : '0';
 
     let result: unknown;
     try {
-      result = await this.options.redis.eval(CHECK_SCRIPT, 2, this.key(claims.userId), this.replacedKey(claims.userId), claims.sessionId, Math.floor(claims.authTime), ACTIVE_SESSION_TTL_SECONDS, REPLACED_SESSIONS_TTL_SECONDS);
+      result = await this.options.redis.eval(CHECK_SCRIPT, 2, this.key(claims.userId), this.replacedKey(claims.userId), claims.sessionId, Math.floor(claims.authTime), ACTIVE_SESSION_TTL_SECONDS, REPLACED_SESSIONS_TTL_SECONDS, freshLogin);
     } catch (error) {
       this.breakerOpenUntil = this.now() + this.breakerOpenMs;
       return this.failOpen(claims, error instanceof Error ? error.name : 'UNKNOWN');
