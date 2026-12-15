@@ -8,6 +8,12 @@ export { buildProviderPreferences } from './chat-provider-preferences.js';
 import { buildProviderPreferences } from './chat-provider-preferences.js';
 import { errorCode, isTransientError, withTransientRetry } from '../transient-retry.js';
 
+/**
+ * R1 — menor privilégio: o chat NÃO tem ferramentas. Nenhuma chamada do chat (geração, classificador, checagem de resposta) envia
+ * tools, tool_choice, functions ou function_call, e o modelo não tem nenhuma ação com efeito (gravar, enviar, apagar, chamar URL).
+ * Injeção que passar por todas as camadas só consegue produzir TEXTO, que ainda passa pelo filtro de saída.
+ * Travado por teste (chat-guardrails-reforco.test.ts). Adicionar ferramenta exige revisão de segurança e nova spec.
+ */
 type ChatClient = Pick<OpenRouterClient, 'createChatCompletion'>;
 
 export type OpenRouterChatGatewayConfig = {

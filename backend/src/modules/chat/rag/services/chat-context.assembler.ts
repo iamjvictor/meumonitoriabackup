@@ -1,7 +1,7 @@
 import type { AuthorizedQuestionContext } from '../../models/chat-generation.model.js';
 import type { ChatHistoryMessage } from '../../models/chat-history.model.js';
 import type { ChatRagResult } from '../models/chat-rag.model.js';
-import { createBlockNonce, DEFAULT_CHUNK_MAX_CHARS, NEUTRALIZED_INSTRUCTION, sanitizeUntrusted, wrapUntrusted, type UntrustedBlockMeta } from '../../guardrails/untrusted-content.js';
+import { createBlockNonce, datamark, DEFAULT_CHUNK_MAX_CHARS, NEUTRALIZED_INSTRUCTION, pickDatamark, sanitizeUntrusted, wrapUntrusted, type UntrustedBlockMeta } from '../../guardrails/untrusted-content.js';
 import { logGuardrail } from '../../guardrails/guardrail-log.js';
 
 const DEFAULT_MAX_CHARS = 12_000;
@@ -25,7 +25,8 @@ type Section = { header: string; blocks: Block[] };
  * limpo de marcadores de papel/template e texto invisível, com limite por trecho e total (12k). O corte nunca deixa um bloco aberto.
  */
 export class ChatContextAssembler {
-  constructor(private readonly options: { maxChars?: number; chunkMaxChars?: number; nonce?: () => string } = {}) {}
+  /** datamarking (R2): o módulo liga pela env CHAT_GUARDRAIL_DATAMARKING (padrão on); construído sem opção fica desligado (testes de conteúdo e scripts). random = sorteio do marcador. */
+  constructor(private readonly options: { maxChars?: number; chunkMaxChars?: number; nonce?: () => string; datamarking?: boolean; random?: () => number } = {}) {}
 
   assemble(input: ChatContextAssemblyInput) {
     const nonce = (this.options.nonce ?? createBlockNonce)();
@@ -45,6 +46,13 @@ export class ChatContextAssembler {
       ? { header: '[HISTÓRICO RELEVANTE]', blocks: [{ meta: { kind: 'historico' }, content: sanitizeUntrusted(recent.map((message) => `${message.role === 'assistant' ? 'Tutor' : 'Aluno'}: ${message.content}`).join('\n'), chunkMax * 2) }] }
       : { header: '[HISTÓRICO RELEVANTE]\nNenhuma mensagem anterior.', blocks: [] };
     const evidence = evidenceSection(input.rag, chunkMax);
+    // R2: só trechos do material (trecho/material_oficial) recebem a marca; questão, histórico e a mensagem do aluno ficam como estão.
+    if (this.options.datamarking === true && evidence.blocks.length > 0) {
+      const marker = pickDatamark(evidence.blocks.map((block) => block.content), this.options.random);
+      evidence.blocks = evidence.blocks.map((block) => ({ meta: { ...block.meta, marker }, content: datamark(block.content, marker) }));
+    }
+    const suspicious = evidence.blocks.filter((block) => block.meta.suspicious).length;
+    if (suspicious > 0) logGuardrail('chat.guardrail_suspicious_chunk', { metric: 'chat_suspicious_chunk_used', layer: 'documents', count: suspicious });
     const currentSection = `[DÚVIDA ATUAL DO ALUNO]\n${input.message.trim()}`;
     const sections = hasOfficialEvidenceMarker(input.rag.context)
       ? [evidence, question, history]
@@ -97,7 +105,8 @@ function evidenceSection(rag: ChatRagResult, chunkMax: number): Section {
     if (seenBlocks.has(key) || seenContent.has(contentKey) || !content) return [];
     seenBlocks.add(key); seenContent.add(contentKey);
     if (!documents.has(citation.documentId)) documents.set(citation.documentId, documents.size + 1);
-    return [{ meta: { kind: 'trecho', document: documents.get(citation.documentId)!, page: formatPageRange(citation.pageStart, citation.pageEnd) }, content }];
+    // R3: trecho marcado na ingestão (modo neutralize) entra com suspeito=sim; o system prompt manda tratá-lo só como fonte de conteúdo.
+    return [{ meta: { kind: 'trecho', document: documents.get(citation.documentId)!, page: formatPageRange(citation.pageStart, citation.pageEnd), ...(citation.suspicious ? { suspicious: true } : {}) }, content }];
   });
   return blocks.length > 0 ? { header: '[EVIDÊNCIAS RECUPERADAS]', blocks } : { header: NO_EVIDENCE, blocks: [] };
 }

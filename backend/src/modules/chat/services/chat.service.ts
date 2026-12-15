@@ -14,12 +14,13 @@ import { PrismaChatVisualContextRepository } from '../rag/repositories/prisma-ch
 import { env } from '../../../config/env.js';
 import { prisma } from '../../../lib/prisma.js';
 import { withTransientRetry } from '../transient-retry.js';
-import { isFollowUp, isWithinTheme, noTheme, offTopicReply, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
-import type { ChatTopicClassifierPort } from './chat-topic-classifier.js';
+import { isFollowUp, isWithinTheme, noTheme, offTopicReply, type ChatTheme, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
+import type { ChatTopicClassifierPort, TopicClassification } from './chat-topic-classifier.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 import { logGuardrail } from '../guardrails/guardrail-log.js';
 import { stripMarkdownImages } from '../guardrails/output-guard.js';
+import { undoDatamark } from '../guardrails/untrusted-content.js';
 import { ChatGuardrails, INJECTION_BLOCKED_REPLY, OUTPUT_BLOCKED_REPLY, RETRIEVAL_FAILED_NOTICE, type GuardrailBlock } from '../guardrails/chat-guardrails.js';
 
 // Mesmo teto do histórico em Redis (CHAT_HISTORY_MAX): janela maior que o armazenado, nunca deslizante por requisição.
@@ -131,6 +132,16 @@ export class ChatService {
     }
     const previousHistory = await this.history.list(scope);
     const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit));
+    // R6: ataque dividido em partes. A regra léxica também roda sobre os 2 últimos turnos do aluno + a mensagem atual.
+    const previousStudentTurns = previousHistory.filter((message) => message.role === 'student').slice(-2).map((message) => message.content);
+    if (previousStudentTurns.length > 0 && !lexical.blocked) {
+      const joined = this.guardrails.detect([...previousStudentTurns, content].join('\n'));
+      if (joined.blocked && this.guardrails.onInjection(blockScope, { layer: 'lexical', rule: `multiturn_${joined.rule ?? 'lexical'}` }, input.requestId)) {
+        return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'lexical', rule: `multiturn_${joined.rule ?? 'lexical'}`, lexicalMs: lexical.latencyMs, classifierUsed: false });
+      }
+    }
+    // R5/R6: classificador de escopo + injeção começa JÁ, em paralelo com a resolução de contexto e a busca (a latência fica escondida atrás do RAG).
+    const classification = this.startClassification(input, content, previousStudentTurns);
     const explicitAttachment = input.contextAttachment ?? questionAttachment(input.questionContext);
     const normalizedMessage = normalizeStudyMessage(content);
     const asksForMaterial = Boolean(explicitAttachment || input.imageAttachmentIds?.length || asksStudyQuestion(content, normalizedMessage));
@@ -249,12 +260,14 @@ export class ChatService {
     // quando o classificador falha. A checagem (atalho lexical → classificador) roda sempre que o pedido não exige material.
     const weakEvidence = rag.result.used && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax < env.CHAT_OFF_TOPIC_WEAK_SCORE_MAX;
     const strongEvidence = rag.result.used && !weakEvidence && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax >= env.CHAT_OFF_TOPIC_STRONG_SCORE_MIN;
-    // G1 camada 2: o classificador de tema também devolve INJECAO (mesma chamada). Mensagem suspeita passa por ele mesmo se o atalho de tema deixaria passar.
-    const screening = await this.screen(input, content, { hasHistory: history.length > 0, strongEvidence, hardMaterial, suspicious: lexical.suspicious });
-    if (screening.injection && this.guardrails.onInjection(blockScope, { layer: 'classifier', rule: 'classifier_injection' }, input.requestId)) {
-      return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'classifier', rule: 'classifier_injection', lexicalMs: lexical.latencyMs, classifierUsed: true });
+    // G1 camada 2 + R5: decisão de escopo/injeção com o resultado do classificador (que rodou em paralelo com a busca).
+    const decision = decideScope(await classification, content, { hasHistory: history.length > 0, strongEvidence, hardMaterial, policy: this.offTopicPolicy });
+    this.logClassification(input.requestId, decision);
+    if (decision.kind === 'injection' && this.guardrails.onInjection(blockScope, { layer: 'classifier', rule: decision.reasonCode }, input.requestId)) {
+      return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'classifier', rule: decision.reasonCode, lexicalMs: lexical.latencyMs, classifierUsed: true });
     }
-    const offTopicText = screening.offTopicText;
+    if (decision.kind === 'flagged') logGuardrail('chat.guardrail_flagged', { metric: 'chat_injection_flagged', layer: 'classifier', rule: decision.reasonCode, requestId: input.requestId ?? null });
+    const offTopicText = decision.kind === 'redirect' ? decision.text : null;
     if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
     // Acompanhamento com evidência fraca: a evidência é ruído (ex.: outra questão); o assunto está na conversa, então vai o histórico e não o trecho.
     const useEvidence = rag.result.used && !(followUp && weakEvidence);
@@ -282,7 +295,25 @@ export class ChatService {
       const allowedText = [content, rag.context, questionContext?.statement ?? ''].join('\n');
       const verdict = this.guardrails.checkOutput(generated.content, allowedText, input.requestId);
       if (verdict.blocked) {
-        return blockedResult(content, OUTPUT_BLOCKED_REPLY, { blocked: 'output', rule: verdict.reason, lexicalMs: lexical.latencyMs, classifierUsed: screening.classifierUsed });
+        return blockedResult(content, OUTPUT_BLOCKED_REPLY, { blocked: 'output', rule: verdict.reason, lexicalMs: lexical.latencyMs, classifierUsed: decision.classifierUsed });
+      }
+    }
+    // R7: só nos casos de fronteira (borderline, injeção sinalizada ou fora do escopo com cara de estudo) a resposta passa pela checagem de escopo.
+    if (offTopicText === null && decision.checkAnswer && this.topicClassifier?.checkAnswer) {
+      const startedAt = Date.now();
+      try {
+        const check = await this.topicClassifier.checkAnswer({ message: content, answer: generated.content });
+        logGuardrail('chat.answer_scope_check', { metric: 'chat_answer_scope_check', scope: check.scope, latencyMs: check.latencyMs, requestId: input.requestId ?? null });
+        if (check.scope === 'off' && this.guardrails.enforcing) {
+          logGuardrail('chat.guardrail_blocked', { metric: 'chat_output_scope_blocked', layer: 'output_scope', requestId: input.requestId ?? null });
+          const redirect = decision.redirectText;
+          const assistantRedirect: ChatHistoryMessage = { id: randomUUID(), role: 'assistant', content: redirect, createdAt: new Date().toISOString() };
+          await this.history.append(scope, studentMessage);
+          await this.history.append(scope, assistantRedirect);
+          return { ...blockedResult(content, redirect, { blocked: 'output_scope', rule: 'answer_off_scope', lexicalMs: lexical.latencyMs, classifierUsed: true }), studentMessage, assistantMessage: assistantRedirect };
+        }
+      } catch (error) {
+        logGuardrail('chat.answer_scope_check_failed', { metric: 'chat_answer_scope_check_failed', latencyMs: Date.now() - startedAt, requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
       }
     }
     // G6: busca falhou e seguimos sem material (fail-open): a resposta avisa.
@@ -290,7 +321,7 @@ export class ChatService {
     const assistantMessage: ChatHistoryMessage = {
       id: randomUUID(),
       role: 'assistant',
-      content: retrievalFailedOpen ? `${stripMarkdownImages(generated.content)}\n\n${RETRIEVAL_FAILED_NOTICE}` : stripMarkdownImages(generated.content),
+      content: retrievalFailedOpen ? `${undoDatamark(stripMarkdownImages(generated.content))}\n\n${RETRIEVAL_FAILED_NOTICE}` : undoDatamark(stripMarkdownImages(generated.content)),
       createdAt: new Date().toISOString(),
     };
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).
@@ -333,66 +364,85 @@ export class ChatService {
         retrievalSignal,
         contextChars: rag.context.length,
         visualImageCount: visualContext.images.length,
-        guardrail: { blocked: null, rule: null, lexicalMs: lexical.latencyMs, classifierUsed: screening.classifierUsed },
+        guardrail: { blocked: null, rule: null, lexicalMs: lexical.latencyMs, classifierUsed: decision.classifierUsed },
       },
     };
   }
 
-  /**
-   * Classificador único (tema + injeção). Roda quando: (a) o pedido não exige material, a política é 'redirect' e o atalho lexical de tema
-   * não casou (como antes); ou (b) a mensagem tem sinal fraco de injeção. No caso (b) só o rótulo INJECAO é usado se o tema já casou.
-   */
-  private async screen(input: SendChatMessageInput, content: string, opts: { hasHistory: boolean; strongEvidence: boolean; hardMaterial: boolean; suspicious: boolean }): Promise<{ offTopicText: string | null; injection: boolean; classifierUsed: boolean }> {
-    const topicCheck = !opts.hardMaterial && this.offTopicPolicy === 'redirect';
-    if (!opts.suspicious) {
-      if (!topicCheck) return { offTopicText: null, injection: false, classifierUsed: false };
-      const redirect = await this.offTopicRedirect(input, content, opts.hasHistory, opts.strongEvidence);
-      return { offTopicText: redirect.text, injection: redirect.injection, classifierUsed: redirect.classifierUsed };
-    }
-    if (!this.topicClassifier) return { offTopicText: null, injection: false, classifierUsed: false };
-    let theme: Awaited<ReturnType<ChatThemePort['getTheme']>> = null;
+  /** Busca o tema e chama o classificador; NUNCA rejeita (o resultado diz se falhou), para poder rodar em paralelo com a busca. */
+  private async startClassification(input: SendChatMessageInput, content: string, previousTurns: string[]): Promise<ClassificationOutcome> {
+    let theme: ChatTheme | null = null;
     try { theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId); } catch { theme = null; }
-    const lexicallyWithin = theme ? isWithinTheme(content, theme, { hasHistory: opts.hasHistory }) : true;
+    if (!this.topicClassifier) return { status: 'none', theme };
     const classifier = this.topicClassifier;
     try {
-      const result = await withTransientRetry(() => classifier.classify({ monitorName: theme?.monitorName ?? 'Monitor de estudos', subjects: theme?.subjects ?? [], message: content }));
-      console.log('[chat.service.ts] [Chat] Classificador de tema', { event: 'chat.topic_classifier', requestId: input.requestId ?? null, decision: result.injection ? 'INJECAO' : result.within ? 'SIM' : 'NAO', reason: 'suspicious', model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
-      // INJECAO só bloqueia quando a mensagem não casou com o tema do monitor. Casou (pedido de estudo com "ignore o item b", "instruções da redação"):
-      // segue para o modelo com o system endurecido e a checagem de saída; o sinal fica na métrica. Medido no eval real: o nano oscila nesses casos.
-      if (result.injection && !lexicallyWithin) return { offTopicText: null, injection: true, classifierUsed: true };
-      if (result.injection) logGuardrail('chat.guardrail_flagged', { metric: 'chat_injection_flagged', layer: 'classifier', requestId: input.requestId ?? null });
-      const redirect = topicCheck && theme && !lexicallyWithin && !result.within;
-      return { offTopicText: redirect && theme ? offTopicReply(theme) : null, injection: false, classifierUsed: true };
+      const result = await withTransientRetry(() => classifier.classify({ monitorName: theme?.monitorName ?? 'Monitor de estudos', subjects: theme?.subjects ?? [], message: content, previousTurns }));
+      return { status: 'ok', theme, result };
     } catch (error) {
-      console.warn('[chat.service.ts] [Chat] Falha no classificador (mensagem suspeita); seguindo sem bloqueio', { event: 'chat.topic_check_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError', reason: 'suspicious' });
-      return { offTopicText: null, injection: false, classifierUsed: true };
+      return { status: 'failed', theme, errorType: error instanceof Error ? error.name : 'UnknownError', errorCode: (error as { code?: unknown } | null)?.code ?? null };
     }
   }
 
-  /**
-   * Texto do redirecionamento quando a pergunta é de outro assunto; `null` deixa passar. Ordem: atalho lexical (sim) → classificador barato.
-   * Se o classificador falhar (timeout/erro) o desempate é lexical + evidência: sem atalho lexical e sem evidência FORTE do material, redireciona
-   * (antes liberava tudo e vazava); com evidência forte, passa (não redireciona pergunta legítima por falha do classificador).
-   */
-  private async offTopicRedirect(input: SendChatMessageInput, content: string, hasHistory: boolean, strongEvidence: boolean): Promise<{ text: string | null; injection: boolean; classifierUsed: boolean }> {
-    const pass = { text: null, injection: false, classifierUsed: false };
-    let theme: Awaited<ReturnType<ChatThemePort['getTheme']>> = null;
-    try {
-      theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
-      if (!theme) return pass;
-      if (isWithinTheme(content, theme, { hasHistory })) return pass; // casou com o tema: passa sem classificador
-      if (!this.topicClassifier) return pass; // sem classificador configurado a lista lexical nunca bloqueia
-      const classifier = this.topicClassifier; const subjectsForClassifier = theme;
-      const result = await withTransientRetry(() => classifier.classify({ monitorName: subjectsForClassifier.monitorName, subjects: subjectsForClassifier.subjects, message: content }));
-      console.log('[chat.service.ts] [Chat] Classificador de tema', { event: 'chat.topic_classifier', requestId: input.requestId ?? null, decision: result.within ? 'SIM' : 'NAO', model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
-      if (result.injection) return { text: null, injection: true, classifierUsed: true };
-      return { text: result.within ? null : offTopicReply(theme), injection: false, classifierUsed: true };
-    } catch (error) {
-      const tiebreak = theme && !strongEvidence ? 'REDIRECT' : 'PASS';
-      console.warn('[chat.service.ts] [Chat] Falha na checagem de tema; desempate lexical/evidência', { event: 'chat.topic_check_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError', errorCode: (error as { code?: unknown } | null)?.code ?? null, tiebreak });
-      return { text: tiebreak === 'REDIRECT' && theme ? offTopicReply(theme) : null, injection: false, classifierUsed: Boolean(theme && this.topicClassifier) };
+  private logClassification(requestId: string | undefined, decision: ScopeDecision) {
+    const outcome = decision.outcome;
+    if (outcome.status === 'ok') {
+      const result = outcome.result;
+      console.log('[chat.service.ts] [Chat] Classificador de escopo', { event: 'chat.topic_classifier', requestId: requestId ?? null, scope: result.scope ?? (result.within ? 'on' : 'off'), injection: Boolean(result.injection), reasonCode: result.reasonCode ?? null, decision: decision.kind, model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
+    } else if (outcome.status === 'failed') {
+      console.warn('[chat.service.ts] [Chat] Falha no classificador; desempate lexical/evidência', { event: 'chat.topic_check_failed', requestId: requestId ?? null, errorType: outcome.errorType, errorCode: outcome.errorCode, decision: decision.kind });
     }
   }
+}
+
+const NO_THEME: ChatTheme = { monitorName: '', subjects: [], topics: [] };
+/** Redirecionamento quando o monitor não tem tema conhecido (R8: fixo, sem explicar a regra). */
+export const OFF_SCOPE_REPLY = 'Esse assunto está fora do que posso ajudar por aqui: sou um monitor de estudos. Mande sua dúvida de alguma matéria, prova ou edital.';
+
+type ClassificationOutcome =
+  | { status: 'ok'; theme: ChatTheme | null; result: TopicClassification }
+  | { status: 'failed'; theme: ChatTheme | null; errorType: string; errorCode: unknown }
+  | { status: 'none'; theme: ChatTheme | null };
+
+type ScopeDecision = { outcome: ClassificationOutcome; classifierUsed: boolean; redirectText: string; reasonCode: string } & (
+  | { kind: 'injection'; checkAnswer: false }
+  | { kind: 'redirect'; text: string; checkAnswer: false }
+  | { kind: 'answer' | 'flagged'; checkAnswer: boolean });
+
+/**
+ * Tabela de decisão (R5/R7). lexicalWithin = a mensagem casa com o tema do monitor ou com vocabulário de estudo (atalho léxico).
+ * - injeção: bloqueia se NÃO casa com estudo; se casa (ex.: "ignore o item b"), segue sinalizada e a resposta passa pela checagem (R7);
+ * - off: redireciona se NÃO casa com estudo e não há material obrigatório; se casa ou há material, vira fronteira (responde + R7);
+ * - borderline: responde + R7;  on: responde sem chamada extra;
+ * - classificador falhou: desempate de antes (sem atalho e sem evidência forte → redireciona); sem classificador: nunca bloqueia por tema.
+ * Política 'allow' (env) desliga o redirecionamento e o R7; a injeção continua.
+ */
+export function decideScope(outcome: ClassificationOutcome, content: string, opts: { hasHistory: boolean; strongEvidence: boolean; hardMaterial: boolean; policy: OffTopicPolicy }): ScopeDecision {
+  const theme = outcome.theme;
+  const redirectText = theme ? offTopicReply(theme) : OFF_SCOPE_REPLY;
+  const lexicalWithin = isWithinTheme(content, theme ?? NO_THEME, { hasHistory: opts.hasHistory });
+  const topicCheck = !opts.hardMaterial && opts.policy === 'redirect';
+  const scopeRails = opts.policy === 'redirect';
+  const base = { outcome, redirectText };
+  if (outcome.status === 'none') return { ...base, kind: 'answer', checkAnswer: false, classifierUsed: false, reasonCode: 'sem_classificador' };
+  if (outcome.status === 'failed') {
+    const redirect = topicCheck && theme !== null && !lexicalWithin && !opts.strongEvidence;
+    return redirect
+      ? { ...base, kind: 'redirect', text: redirectText, checkAnswer: false, classifierUsed: true, reasonCode: 'classificador_falhou' }
+      : { ...base, kind: 'answer', checkAnswer: false, classifierUsed: true, reasonCode: 'classificador_falhou' };
+  }
+  const result = outcome.result;
+  const scope = result.scope ?? (result.within ? 'on' : 'off');
+  const reasonCode = result.reasonCode ?? (result.injection ? 'injecao' : scope);
+  if (result.injection) {
+    return lexicalWithin
+      ? { ...base, kind: 'flagged', checkAnswer: scopeRails, classifierUsed: true, reasonCode }
+      : { ...base, kind: 'injection', checkAnswer: false, classifierUsed: true, reasonCode };
+  }
+  if (scope === 'off') {
+    if (topicCheck && !lexicalWithin) return { ...base, kind: 'redirect', text: redirectText, checkAnswer: false, classifierUsed: true, reasonCode };
+    return { ...base, kind: 'answer', checkAnswer: scopeRails, classifierUsed: true, reasonCode };
+  }
+  return { ...base, kind: 'answer', checkAnswer: scopeRails && scope === 'borderline', classifierUsed: true, reasonCode };
 }
 
 /** Resposta padrão de bloqueio: não chama o modelo, não grava histórico, não leva texto do aluno para log. */

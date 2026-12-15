@@ -11,6 +11,7 @@ import type { ChatHistoryPort } from './ports/chat-history.port.js';
 import type { ChatKnowledgePort } from './rag/ports/chat-knowledge.port.js';
 import type { ChatEvidenceCachePort } from './rag/ports/question-evidence.port.js';
 import { ChatRagService } from './rag/services/chat-rag.service.js';
+import { ChatContextAssembler } from './rag/services/chat-context.assembler.js';
 import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
 import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
 import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
@@ -101,7 +102,7 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
     new ChatService(
       new SafeChatHistory(dependencies.history),
       dependencies.generation,
-      new ChatRagService(dependencies.knowledge, undefined, undefined, dependencies.evidenceCache),
+      new ChatRagService(dependencies.knowledge, new ChatContextAssembler({ chunkMaxChars: env.CHAT_GUARDRAIL_CHUNK_MAX_CHARS, datamarking: env.CHAT_GUARDRAIL_DATAMARKING === 'on' }), undefined, dependencies.evidenceCache),
       undefined,
       undefined,
       undefined,

@@ -138,6 +138,8 @@ const envSchema = z.object({
   CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.coerce.number().optional()),
   // R3: o que fazer com trecho marcado como suspeito na ingestão: neutralize (padrão, assembler trata) ou exclude (descarta).
   CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS: z.enum(['neutralize', 'exclude']).default('neutralize'),
+  // R2: datamarking dos trechos do material (espaços → caractere raro sorteado por requisição). 'off' só para rollback/medição.
+  CHAT_GUARDRAIL_DATAMARKING: z.enum(['on', 'off']).default('on'),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
   FLASHCARD_GENERATION_FALLBACK_MODEL: z.string().min(1).nullable().optional().default('google/gemini-3.7-flash'),
   QUESTION_EXTRACTION_MODEL: z.string().min(1).optional(),
