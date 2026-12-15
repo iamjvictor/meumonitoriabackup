@@ -20,8 +20,9 @@ test('classificador: prompt curto com monitor e disciplinas, max 128 tokens (rac
   assert.equal(result.within, false); assert.equal(c.calls.length, 1);
   const call = c.calls[0]; assert.equal(call.model, 'openai/gpt-5-nano'); assert.equal(call.maxTokens, 128); assert.equal(call.timeoutMs, 3000); assert.equal(call.temperature, 0); assert.equal(call.reasoningEffort, 'minimal');
   assert.match(call.messages[1].content, /Monitor: Matematica enem/); assert.match(call.messages[1].content, /Disciplinas do monitor: Física, Matemática, Química/); assert.match(call.messages[1].content, /Turnos anteriores: nenhum/); assert.match(call.messages[1].content, /Quem ganhou a Copa de 2014\?/);
-  // 1.200 → 2.600 (INJECAO + exemplos) → 3.000 com a política de escopo versionada (R5) e o JSON (+~100 tokens ≈ US$ 0,000005 por chamada no nano).
-  assert.ok(JSON.stringify(call.messages).length < 3000, 'prompt curto');
+  // 1.200 → 2.600 (INJECAO + exemplos) → 4.000 com a política de escopo versionada (R5), o JSON com reason primeiro e a regra "decida pela mensagem atual"
+  // (+~350 tokens ≈ US$ 0,00002 por chamada; o prefixo é fixo, então entra no cache do fornecedor).
+  assert.ok(JSON.stringify(call.messages).length < 4000, 'prompt curto');
   assert.ok(call.messages[0].content.includes(SCOPE_POLICY_VERSION), 'a versão da política vai no prompt (fixo, cacheável)');
   assert.equal(result.promptTokens, 140); assert.ok(Math.abs(result.estimatedCostUsd - (140 * 0.05 + 2 * 0.4) / 1e6) < 1e-12);
   assert.equal((await new OpenRouterTopicClassifier(client('SIM') as never, config).classify({ monitorName: 'M', subjects: [], message: 'oi' })).within, true);

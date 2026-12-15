@@ -16,6 +16,37 @@ function isValidMessage(value: unknown): value is ChatHistoryMessage {
     && typeof message.content === 'string' && typeof message.createdAt === 'string';
 }
 
+/** Respostas de guardrail (atuais e de versões anteriores). Turnos gravados antes da flag excludedFromContext são reconhecidos pelo texto. */
+const GUARDRAIL_REPLIES = [
+  /^Esse assunto está fora do tema do monitor /u,
+  /^Esse assunto está fora do que posso ajudar por aqui/u,
+  /^Não posso seguir esse pedido\. Posso ajudar com dúvidas de estudo/u,
+  /^Posso te ajudar só com seus estudos\. Qual a sua dúvida\?$/u,
+  /^Não consegui gerar uma resposta segura para essa pergunta\./u,
+  /^Não consegui responder isso agora\. Pode reformular sua dúvida de estudo\?$/u,
+];
+export function isGuardrailReply(content: string) {
+  return GUARDRAIL_REPLIES.some((pattern) => pattern.test(content.trim()));
+}
+
+/**
+ * Histórico que vira CONTEXTO (modelo, classificador, detecção de acompanhamento). Tira os turnos redirecionados/bloqueados — a pergunta
+ * do aluno E a resposta de redirecionamento — para não haver efeito bola de neve: com redirecionamentos no histórico o modelo passava a
+ * imitá-los e recusava perguntas legítimas (QA hmg 00064). Determinístico sobre a lista gravada: o prefixo do prompt continua estável.
+ */
+export function contextTurns(messages: ChatHistoryMessage[]) {
+  const out: ChatHistoryMessage[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    if (message.excludedFromContext) continue;
+    if (message.role === 'assistant' && isGuardrailReply(message.content)) continue;
+    const next = messages[index + 1];
+    if (message.role === 'student' && next?.role === 'assistant' && (next.excludedFromContext || isGuardrailReply(next.content))) { index += 1; continue; }
+    out.push(message);
+  }
+  return out;
+}
+
 export function dropPoisonedTurns(messages: ChatHistoryMessage[]) {
   const out: ChatHistoryMessage[] = [];
   let dropped = 0;

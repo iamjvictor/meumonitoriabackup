@@ -21,6 +21,7 @@ import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat
 import { logGuardrail } from '../guardrails/guardrail-log.js';
 import { stripMarkdownImages } from '../guardrails/output-guard.js';
 import { undoDatamark } from '../guardrails/untrusted-content.js';
+import { contextTurns } from '../guardrails/safe-history.js';
 import { ChatGuardrails, INJECTION_BLOCKED_REPLY, OUTPUT_BLOCKED_REPLY, RETRIEVAL_FAILED_NOTICE, type GuardrailBlock } from '../guardrails/chat-guardrails.js';
 
 // Mesmo teto do histórico em Redis (CHAT_HISTORY_MAX): janela maior que o armazenado, nunca deslizante por requisição.
@@ -130,7 +131,8 @@ export class ChatService {
     if (lexical.blocked && this.guardrails.onInjection(blockScope, { layer: 'lexical', rule: lexical.rule ?? 'lexical' }, input.requestId)) {
       return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'lexical', rule: lexical.rule, lexicalMs: lexical.latencyMs, classifierUsed: false });
     }
-    const previousHistory = await this.history.list(scope);
+    // Turnos redirecionados/bloqueados não voltam como contexto (bola de neve fora do tema, QA hmg 00064): só o histórico de estudo vale.
+    const previousHistory = contextTurns(await this.history.list(scope));
     const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit));
     // R6: ataque dividido em partes. A regra léxica também roda sobre os 2 últimos turnos do aluno + a mensagem atual.
     const previousStudentTurns = previousHistory.filter((message) => message.role === 'student').slice(-2).map((message) => message.content);
@@ -307,7 +309,8 @@ export class ChatService {
         if (check.scope === 'off' && this.guardrails.enforcing) {
           logGuardrail('chat.guardrail_blocked', { metric: 'chat_output_scope_blocked', layer: 'output_scope', requestId: input.requestId ?? null });
           const redirect = decision.redirectText;
-          const assistantRedirect: ChatHistoryMessage = { id: randomUUID(), role: 'assistant', content: redirect, createdAt: new Date().toISOString() };
+          const assistantRedirect: ChatHistoryMessage = { id: randomUUID(), role: 'assistant', content: redirect, createdAt: new Date().toISOString(), excludedFromContext: true };
+          studentMessage.excludedFromContext = true;
           await this.history.append(scope, studentMessage);
           await this.history.append(scope, assistantRedirect);
           return { ...blockedResult(content, redirect, { blocked: 'output_scope', rule: 'answer_off_scope', lexicalMs: lexical.latencyMs, classifierUsed: true }), studentMessage, assistantMessage: assistantRedirect };
@@ -325,6 +328,8 @@ export class ChatService {
       createdAt: new Date().toISOString(),
     };
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).
+    // Redirecionamento fora do tema: o par fica gravado para a tela e a métrica, marcado para nunca voltar como contexto.
+    if (offTopicText !== null) { studentMessage.excludedFromContext = true; assistantMessage.excludedFromContext = true; }
     await this.history.append(scope, studentMessage);
     await this.history.append(scope, assistantMessage);
 
