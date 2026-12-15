@@ -19,6 +19,7 @@ export class StudentExperienceController {
       return reply.send({ data });
     } catch (error) {
       const code = error instanceof Error ? error.message : 'UNKNOWN_ERROR';
+      if (code === 'INVALID_MONTH') return reply.code(422).send({ error: 'VALIDATION_ERROR', message: 'month deve estar no formato YYYY-MM.' });
       const status = code === 'STUDENT_NOT_FOUND' ? 404 : 500;
       return reply.code(status).send({
         error: status === 404 ? code : 'INTERNAL_SERVER_ERROR',

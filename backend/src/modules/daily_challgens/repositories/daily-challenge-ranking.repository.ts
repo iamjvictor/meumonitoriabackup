@@ -1,4 +1,5 @@
 import { prisma } from '../../../lib/prisma.js';
+import { calculateStreakStats, computeXp, newXpActivity } from '../../student-experience/student-xp.js';
 
 export type DailyChallengeRankingAttempt = {
   studentId: string;
@@ -138,40 +139,15 @@ export function buildDailyChallengeRanking(
     aggregate.flashcardsReviewed += 1;
   }
 
-  const calculateStreakStats = (dateKeys: Set<string>) => {
-    if (dateKeys.size === 0) return { currentStreak: 0, longestStreak: 0, bonusDays: 0, bonusXp: 0 };
-    const sortedDates = [...dateKeys].sort();
-    let longest = 0;
-    let current = 0;
-    let totalBonusDays = 0;
-    let previous: Date | null = null;
-    for (const value of sortedDates) {
-      const date = new Date(`${value}T00:00:00.000Z`);
-      const isConsecutive = previous !== null && date.getTime() - previous.getTime() === 86_400_000;
-      if (isConsecutive) {
-        current += 1;
-        totalBonusDays += 1;
-      } else {
-        current = 1;
-      }
-      longest = Math.max(longest, current);
-      previous = date;
-    }
-    return {
-      currentStreak: current,
-      longestStreak: longest,
-      bonusDays: totalBonusDays,
-      bonusXp: totalBonusDays * 20,
-    };
-  };
-
+  // XP: mesma função do card de experiência (student-experience/student-xp.ts); aqui só montamos as contagens do período do monitor.
   const scoreOf = (aggregate: Aggregate) => {
-    const dailyChallengeStreak = calculateStreakStats(aggregate.dailyChallengeCorrectDates);
-    const dailyChallengeXp = (aggregate.dailyChallengesCorrect * 100) + dailyChallengeStreak.bonusXp;
-    const practiceXp = (aggregate.practiceAnswered * 5) + (aggregate.practiceCorrect * 10);
-    const simulatedXp = (aggregate.simulatedAnswered * 5) + (aggregate.simulatedCorrect * 10);
-    const flashcardXp = aggregate.flashcardsReviewed * 5;
-    return dailyChallengeXp + practiceXp + simulatedXp + flashcardXp;
+    const activity = newXpActivity();
+    activity.dailyChallengesCorrect = aggregate.dailyChallengesCorrect;
+    activity.dailyChallengeCorrectDates = aggregate.dailyChallengeCorrectDates;
+    activity.practiceAnswered = aggregate.practiceAnswered; activity.practiceCorrect = aggregate.practiceCorrect;
+    activity.simulatedAnswered = aggregate.simulatedAnswered; activity.simulatedCorrect = aggregate.simulatedCorrect;
+    activity.flashcardsReviewed = aggregate.flashcardsReviewed;
+    return computeXp(activity).totalXp;
   };
 
   const toParticipant = (aggregate: Aggregate, rank: number) => {
