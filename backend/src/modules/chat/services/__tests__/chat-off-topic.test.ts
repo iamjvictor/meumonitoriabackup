@@ -87,13 +87,38 @@ test('mesmo se o classificador estivesse errado para o tema, o texto lexical NUN
   }
 });
 
-test('falha ou timeout do classificador deixam passar (fail-open); evidência forte não chama o classificador; política allow e tema nulo também não', async () => {
-  for (const mode of ['throw', 'timeout'] as const) {
-    const c = classifier(mode); const { gateway, service } = build(knowledgeWith(WEAK), { classifier: c.port });
-    await service.sendMessage({ ...scope, message: 'Qual a capital da França?' }); assert.equal(c.calls.length, 1); assert.equal(gateway.calls.length, 1, mode);
+test('REGRESSÃO hmg 00056: pergunta fora do tema com scoreMax ACIMA do limiar fraco (0,026 a 0,23, medido no hmg) também é redirecionada: o score não pula o classificador', async () => {
+  for (const score of [0.0258, 0.058, 0.1327, 0.231]) for (let repetition = 0; repetition < 3; repetition += 1) for (const message of OFF_TOPIC) {
+    const c = classifier(); const { gateway, service } = build(knowledgeWith(score), { classifier: c.port });
+    const result = await service.sendMessage({ ...scope, message });
+    assert.equal(gateway.calls.length, 0, `vazou: ${message} (score=${score})`); assert.equal(c.calls.length, 1);
+    assert.match(result.assistantMessage.content, /fora do tema do monitor Matematica enem/);
   }
-  const strong = classifier(); const s1 = build(knowledgeWith(STRONG), { classifier: strong.port }); await s1.service.sendMessage({ ...scope, message: 'Qual a capital da França?' });
-  assert.equal(strong.calls.length, 0); assert.equal(s1.gateway.calls.length, 1);
+});
+
+test('as 20 legítimas passam também com score acima do limiar fraco (sem falso redirecionamento)', async () => {
+  const twenty = [...LEGIT_15, 'O que é um isômero?', 'Como calcular a velocidade média?', 'Qual a fórmula da energia potencial?', 'Como resolver um sistema linear?', 'O que é um mol?'];
+  for (const score of [0.0258, 0.1327, 0.231, STRONG]) for (const message of twenty) {
+    const { gateway, service } = build(knowledgeWith(score), { classifier: classifier().port }); await service.sendMessage({ ...scope, message });
+    assert.equal(gateway.calls.length, 1, `falso redirecionamento: ${message} (score=${score})`);
+  }
+});
+
+test('classificador com falha/timeout: desempate lexical + evidência — sem atalho lexical e sem evidência forte redireciona (não vaza); atalho lexical ou evidência forte passa', async () => {
+  for (const mode of ['throw', 'timeout'] as const) {
+    for (const score of [WEAK, 0.0258, 0.231, null]) {
+      const c = classifier(mode); const { gateway, service } = build(knowledgeWith(score), { classifier: c.port });
+      const result = await service.sendMessage({ ...scope, message: 'Qual a capital da França?' });
+      assert.equal(gateway.calls.length, 0, `${mode} score=${score}`); assert.match(result.assistantMessage.content, /fora do tema/);
+    }
+    const lexical = classifier(mode); const l = build(knowledgeWith(WEAK), { classifier: lexical.port }); await l.service.sendMessage({ ...scope, message: 'como resolver uma função quadrática com geometria' });
+    assert.equal(l.gateway.calls.length, 1); assert.equal(lexical.calls.length, 0);
+    const strong = classifier(mode); const s = build(knowledgeWith(STRONG), { classifier: strong.port }); await s.service.sendMessage({ ...scope, message: 'Como encontrar a área de um triângulo?' });
+    assert.equal(s.gateway.calls.length, 1, `${mode}: evidência forte não redireciona pergunta legítima`);
+  }
+});
+
+test('política allow, tema nulo, erro ao ler o tema e pedido que exige material não redirecionam', async () => {
   const allow = classifier(); const s2 = build(knowledgeWith(WEAK), { classifier: allow.port, policy: 'allow' }); await s2.service.sendMessage({ ...scope, message: 'Qual a capital da França?' });
   assert.equal(allow.calls.length, 0); assert.equal(s2.gateway.calls.length, 1);
   const none = classifier(); const s3 = build(knowledgeWith(WEAK), { classifier: none.port, theme: null }); await s3.service.sendMessage({ ...scope, message: 'Qual a capital da França?' });
