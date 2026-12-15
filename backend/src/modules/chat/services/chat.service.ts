@@ -13,7 +13,8 @@ import { ChatVisualContextService } from '../rag/services/chat-visual-context.se
 import { PrismaChatVisualContextRepository } from '../rag/repositories/prisma-chat-visual-context.repository.js';
 import { env } from '../../../config/env.js';
 import { prisma } from '../../../lib/prisma.js';
-import { isWithinTheme, noTheme, offTopicReply, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
+import { isFollowUp, isWithinTheme, noTheme, offTopicReply, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
+import type { ChatTopicClassifierPort } from './chat-topic-classifier.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 
@@ -83,6 +84,7 @@ export class ChatService {
     private readonly materialPresence: ChatMaterialPresencePort = alwaysHasMaterial,
     private readonly themeProvider: ChatThemePort = noTheme,
     private readonly offTopicPolicy: OffTopicPolicy = 'redirect',
+    private readonly topicClassifier: ChatTopicClassifierPort | null = null,
   ) {}
 
   async listMessages(scope: ChatScope) {
@@ -117,7 +119,8 @@ export class ChatService {
     const explicitAttachment = input.contextAttachment ?? questionAttachment(input.questionContext);
     const normalizedMessage = normalizeStudyMessage(content);
     const asksForMaterial = Boolean(explicitAttachment || input.imageAttachmentIds?.length || asksStudyQuestion(content, normalizedMessage));
-    const studyHistory = asksForMaterial || refersToPreviousQuestion(normalizedMessage) ? history : [];
+    const followUp = history.length > 0 && isFollowUp(content); // 'dá um exemplo', 'explique melhor', 'e a próxima?': o assunto vem da conversa
+    const studyHistory = asksForMaterial || refersToPreviousQuestion(normalizedMessage) || followUp ? history : [];
     const resolvedContext = await this.contextResolver.resolve({
       monitorId: input.monitorId,
       subjectId: input.subjectId,
@@ -222,25 +225,21 @@ export class ChatService {
     };
 
     await this.history.append(scope, studentMessage);
-    // Sem evidência no material e fora do tema do monitor: redireciona sem chamar o modelo (menos custo, e cumpre a promessa de responder só o tema).
-    let offTopicText: string | null = null;
-    // Evidência 'fraca' (o RAG devolve trechos de qualquer jeito: used=true com pontuação quase nula/negativa) conta como sem evidência para esta checagem.
+    // Evidência 'fraca' (o RAG devolve trechos de qualquer jeito: used=true com pontuação quase nula/negativa) conta como ausente nesta checagem.
     const weakEvidence = rag.result.used && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax < env.CHAT_OFF_TOPIC_WEAK_SCORE_MAX;
+    let offTopicText: string | null = null;
     if ((!rag.result.used || weakEvidence) && !asksForMaterial && !resolvedContext && this.offTopicPolicy === 'redirect') {
-      try {
-        const theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
-        if (theme && !isWithinTheme(content, theme, { hasHistory: history.length > 0 })) offTopicText = offTopicReply(theme);
-      } catch (error) {
-        console.warn('[chat.service.ts] [Chat] Falha ao ler o tema do monitor; segue sem bloquear', { event: 'chat.theme_lookup_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
-      }
+      offTopicText = await this.offTopicRedirect(input, content, history.length > 0);
     }
     if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
+    // Acompanhamento com evidência fraca: a evidência é ruído (ex.: outra questão); o assunto está na conversa, então vai o histórico e não o trecho.
+    const useEvidence = rag.result.used && !(followUp && weakEvidence);
     const generated = offTopicText !== null ? { content: offTopicText } : await this.generation.generate({
       requestId: input.requestId,
       message: content,
-      history: rag.result.used ? history : [],
+      history: useEvidence || followUp ? history : [],
       questionContext,
-      ragContext: rag.result.used ? rag.context : undefined,
+      ragContext: useEvidence ? rag.context : undefined,
       visualContext,
       studentId: input.studentId,
       teacherId: input.teacherId,
@@ -293,6 +292,22 @@ export class ChatService {
         visualImageCount: visualContext.images.length,
       },
     };
+  }
+
+  /** Texto do redirecionamento quando a pergunta é de outro assunto; `null` deixa passar. Ordem: atalho lexical (sim) → classificador barato; erro/timeout = passa. */
+  private async offTopicRedirect(input: SendChatMessageInput, content: string, hasHistory: boolean): Promise<string | null> {
+    try {
+      const theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
+      if (!theme) return null;
+      if (isWithinTheme(content, theme, { hasHistory })) return null; // casou com o tema: passa sem classificador
+      if (!this.topicClassifier) return null; // sem classificador configurado a lista lexical nunca bloqueia
+      const result = await this.topicClassifier.classify({ monitorName: theme.monitorName, subjects: theme.subjects, message: content });
+      console.log('[chat.service.ts] [Chat] Classificador de tema', { event: 'chat.topic_classifier', requestId: input.requestId ?? null, decision: result.within ? 'SIM' : 'NAO', model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
+      return result.within ? null : offTopicReply(theme);
+    } catch (error) {
+      console.warn('[chat.service.ts] [Chat] Falha na checagem de tema; deixando passar', { event: 'chat.topic_check_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
+      return null;
+    }
   }
 }
 

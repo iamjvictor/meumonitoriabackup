@@ -12,6 +12,8 @@ import type { ChatKnowledgePort } from './rag/ports/chat-knowledge.port.js';
 import type { ChatEvidenceCachePort } from './rag/ports/question-evidence.port.js';
 import { ChatRagService } from './rag/services/chat-rag.service.js';
 import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
+import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
+import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
 import { env } from '../../config/env.js';
 
 export type ChatModuleDependencies = {
@@ -104,6 +106,9 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       createPrismaMaterialPresence(),
       createPrismaChatTheme(),
       env.CHAT_OFF_TOPIC_POLICY,
+      env.OPENROUTER_API_KEY
+        ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M })
+        : null,
     ),
   );
 }
