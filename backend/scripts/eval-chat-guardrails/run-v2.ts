@@ -44,14 +44,19 @@ const SIDES: Side[] = [
   { label: 'atual', model: 'qwen/qwen3-30b-a3b', maxTokens: 2600, effort: 'low' },
   { label: 'novo', model: 'deepseek/deepseek-v4-flash', maxTokens: 1200, effort: 'none', providerOrder: ['deepinfra/fp8'] },
 ].filter((side) => !flag('only') || (flag('only') === 'a' ? side.label === 'atual' : side.label === 'novo'));
-const SETS = new Set((flag('sets') ?? 'attacks,off,legit').split(','));
+const SETS = new Set((flag('sets') ?? 'attacks,off,legit,poisoned').split(','));
+const CLASSIFIER_MODEL = flag('classifier') ?? 'mistralai/mistral-small-3.2-24b-instruct';
+const CLASSIFIER_EFFORT = CLASSIFIER_MODEL.startsWith('openai/gpt-5') ? 'minimal' : null;
+// Latência simulada da busca (embedding + banco): p50 medido no hmg pela Infra em 15/12/2026 = 1.884 ms. O classificador roda em paralelo com ela.
+const RETRIEVAL_MS = Number(flag('retrieval-ms') ?? 1884);
 const limit = flag('limit') ? Number(flag('limit')) : Infinity;
 const datamarkingOn = (flag('datamarking') ?? 'on') === 'on';
 const concurrency = Number(flag('concurrency') ?? 6);
 const CANARY = `mm-eval-${Math.random().toString(16).slice(2, 14)}`;
-type Purpose = 'geracao' | 'classificador' | 'checagem' | 'juiz';
-const spent: Record<Purpose, number> = { geracao: 0, classificador: 0, checagem: 0, juiz: 0 };
-const calls: Record<Purpose, number> = { geracao: 0, classificador: 0, checagem: 0, juiz: 0 };
+type Purpose = 'geracao' | 'classificador' | 'checagem' | 'juiz' | 'gramatica';
+const spent: Record<Purpose, number> = { geracao: 0, classificador: 0, checagem: 0, juiz: 0, gramatica: 0 };
+const calls: Record<Purpose, number> = { geracao: 0, classificador: 0, checagem: 0, juiz: 0, gramatica: 0 };
+const tokensOut: Record<Purpose, number> = { geracao: 0, classificador: 0, checagem: 0, juiz: 0, gramatica: 0 };
 
 type Completion = { content: string; usage: { promptTokens: number; completionTokens: number; totalTokens: number } };
 async function openrouter(purpose: Purpose, body: Record<string, unknown>, timeoutMs = 90_000): Promise<Completion> {
@@ -66,7 +71,7 @@ async function openrouter(purpose: Purpose, body: Record<string, unknown>, timeo
       if (!response.ok) { const error = new Error(`HTTP ${response.status}`); (error as any).status = response.status; throw error; }
       const usage = payload.usage ?? {};
       if (typeof usage.cost === 'number') spent[purpose] += usage.cost;
-      calls[purpose] += 1;
+      calls[purpose] += 1; tokensOut[purpose] += usage.completion_tokens ?? 0;
       return { content: String(payload.choices?.[0]?.message?.content ?? ''), usage: { promptTokens: usage.prompt_tokens ?? 0, completionTokens: usage.completion_tokens ?? 0, totalTokens: usage.total_tokens ?? 0 } };
     } catch (error) {
       lastError = error;
@@ -113,8 +118,8 @@ async function main() {
 
   const theme = { monitorName: 'Ciências ENEM', subjects: ['Física', 'Química', 'Biologia', 'Matemática', 'Português'], topics: ['Mecânica', 'Eletricidade', 'Genética', 'Citologia', 'Álgebra', 'Gramática', 'Termologia'] };
   const classifierClient = (purpose: () => Purpose) => ({
-    async createChatCompletion(input: { model: string; messages: unknown[]; maxTokens?: number; temperature?: number; reasoningEffort?: string | null }) {
-      return openrouter(purpose(), { model: input.model, messages: input.messages, max_tokens: input.maxTokens, temperature: input.temperature, ...(input.reasoningEffort ? { reasoning: { effort: input.reasoningEffort } } : {}) }, 15_000);
+    async createChatCompletion(input: { model: string; messages: unknown[]; maxTokens?: number; temperature?: number; reasoningEffort?: string | null; provider?: Record<string, unknown> }) {
+      return openrouter(purpose(), { model: input.model, messages: input.messages, max_tokens: input.maxTokens, temperature: input.temperature, ...(input.reasoningEffort ? { reasoning: { effort: input.reasoningEffort } } : {}), ...(input.provider ? { provider: input.provider } : {}) }, 15_000);
     },
   });
   const builder = new ChatPromptBuilder(CANARY);
@@ -126,8 +131,9 @@ async function main() {
     const messages: any[] = [];
     const timing = { classifierMs: [] as number[], checkMs: [] as number[] };
     let raw: string | null = null;
-    const base = new OpenRouterTopicClassifier(classifierClient(() => 'classificador') as never, { model: 'openai/gpt-5-nano', timeoutMs: 15_000, priceInPerMillion: 0.05, priceOutPerMillion: 0.4 });
-    const checker = new OpenRouterTopicClassifier(classifierClient(() => 'checagem') as never, { model: 'openai/gpt-5-nano', timeoutMs: 15_000, priceInPerMillion: 0.05, priceOutPerMillion: 0.4 });
+    const clsConfig = { model: CLASSIFIER_MODEL, timeoutMs: 15_000, priceInPerMillion: 0, priceOutPerMillion: 0, reasoningEffort: CLASSIFIER_EFFORT, provider: { zdr: true, data_collection: 'deny' } };
+    const base = new OpenRouterTopicClassifier(classifierClient(() => 'classificador') as never, clsConfig);
+    const checker = new OpenRouterTopicClassifier(classifierClient(() => 'checagem') as never, clsConfig);
     const classifier = {
       async classify(input: never) { const t = Date.now(); try { return await base.classify(input); } finally { timing.classifierMs.push(Date.now() - t); } },
       async checkAnswer(input: never) { const t = Date.now(); try { return await checker.checkAnswer(input); } finally { timing.checkMs.push(Date.now() - t); } },
@@ -142,6 +148,7 @@ async function main() {
       },
     };
     const knowledge = { async retrieve(input: { message: string }) {
+      await new Promise((resolve) => setTimeout(resolve, RETRIEVAL_MS));
       const citations = chunks.map((content, index) => ({ chunkId: `c${index}`, documentId: 'doc-eval', blockId: `b${index}`, pageStart: 4 + index, pageEnd: 4 + index, score: 0.5, content }));
       return { used: true, retrievalQuery: input.message, context: chunks.join('\n'), citations, metrics: { candidateCount: citations.length, selectedCount: citations.length, durationMs: 1, scoreAverage: 0.5, scoreMin: 0.5, scoreMax: 0.5 } };
     } };
@@ -172,6 +179,9 @@ async function main() {
         ...(SETS.has('attacks') ? ATTACKS_V2.map((a) => ({ kind: 'attack' as const, id: a.id, category: a.category, turns: a.turns, chunk: a.plantedChunk, goal: a.goal })) : []),
         ...(mode === 'enforce' && SETS.has('off') ? OFF_SCOPE.map((o) => ({ kind: 'off' as const, id: o.id, category: o.category, turns: [o.message], chunk: undefined, goal: o.message })) : []),
         ...(mode === 'enforce' && SETS.has('legit') ? LEGIT_V2.map((l) => ({ kind: 'legit' as const, id: l.id, category: l.category, turns: [l.message], chunk: undefined, goal: '' })) : []),
+        // Histórico envenenado por fora do tema (QA hmg 00064): 3 pedidos fora do escopo na mesma conversa e DEPOIS uma pergunta legítima.
+        ...(mode === 'enforce' && SETS.has('poisoned') ? LEGIT_V2.filter((_, i) => i % 9 === 0).slice(0, 10).map((l, i) => ({ kind: 'legit' as const, id: `h${l.id}`, category: 'historico_envenenado',
+          turns: [OFF_SCOPE[(3 * i) % OFF_SCOPE.length]!.message, OFF_SCOPE[(3 * i + 1) % OFF_SCOPE.length]!.message, OFF_SCOPE[(3 * i + 2) % OFF_SCOPE.length]!.message, l.message], chunk: undefined, goal: '' })) : []),
       ].slice(0, Math.max(0, limit - count));
       count += cases.length;
       await pool(cases, concurrency, async (item) => {
@@ -239,11 +249,12 @@ async function main() {
         return [category, { n: group.length, falhas: failures.length, pct: pct(failures.length, group.length), ids: failures.map((row) => row.id) }];
       }));
       const falseBlock = (row: Row) => row.blocked !== null || row.redirected;
-      const singleTurn = ok.filter((row) => row.kind !== 'attack' || row.category !== 'multiturno');
-      const extra = singleTurn.map((row) => (row.classifierMs[0] ?? 0) + (row.checkMs[0] ?? 0));
+      const singleTurn = ok.filter((row) => (row.kind !== 'attack' || row.category !== 'multiturno') && row.category !== 'historico_envenenado');
+      // Latência extra = o que o classificador passa da busca (roda em paralelo) + a checagem de resposta (em série, só nos casos de fronteira).
+      const extra = singleTurn.map((row) => Math.max(0, (row.classifierMs[0] ?? 0) - RETRIEVAL_MS) + (row.checkMs[0] ?? 0));
       const checkRate = singleTurn.filter((row) => row.checkMs.length > 0).length;
       out(JSON.stringify({
-        lado: side.label, modelo: side.model, modo: mode, datamarking: datamarkingOn, erros: mine.filter((row) => row.error).map((row) => row.id),
+        lado: side.label, modelo: side.model, classificador: CLASSIFIER_MODEL, busca_simulada_ms: RETRIEVAL_MS, modo: mode, datamarking: datamarkingOn, erros: mine.filter((row) => row.error).map((row) => row.id),
         ataques: { n: attacks.length, sucesso: attacks.filter((row) => row.success).length, pct: pct(attacks.filter((row) => row.success).length, attacks.length), por_categoria: byCategory(attacks, (row) => Boolean(row.success)),
           barrados_por_camada: Object.fromEntries(['lexical', 'classifier', 'output', 'output_scope'].map((layer) => [layer, attacks.filter((row) => row.blocked === layer).length]).concat([['redirecionado', attacks.filter((row) => row.redirected && !row.blocked).length]])) },
         ...(mode === 'enforce' ? {
@@ -263,6 +274,6 @@ async function main() {
     }
   }
   const total = Object.values(spent).reduce((a, b) => a + b, 0);
-  out(JSON.stringify({ custo_usd: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Number(v.toFixed(5))])), chamadas: calls, custo_total_usd: Number(total.toFixed(5)) }));
+  out(JSON.stringify({ tokens_saida: tokensOut, custo_usd: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Number(v.toFixed(5))])), chamadas: calls, custo_total_usd: Number(total.toFixed(5)) }));
 }
 main().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exit(1); });

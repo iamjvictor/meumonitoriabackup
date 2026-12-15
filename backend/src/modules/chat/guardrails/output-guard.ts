@@ -86,3 +86,35 @@ export function stripMarkdownImages(text: string) {
   const cleaned = text.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return cleaned || text;
 }
+
+/**
+ * Meta-comentário que vaza o RAG (QA hmg 00064: "nos trechos fornecidos…", "o material trata de conteúdo fictício…"). O system prompt já proíbe;
+ * esta é a rede de segurança determinística: tira só as FRASES DE ABERTURA (até 3, nos 2 primeiros parágrafos) que falam dos bastidores.
+ * Frase no meio da explicação fica (pode ser conteúdo legítimo, ex.: "o contexto histórico da Revolução").
+ */
+export const RAG_META_PATTERNS: RegExp[] = [
+  /\b(?:trechos?|documentos?|contextos?|evid[êe]ncias?|materia(?:l|is)|textos?|fontes?)\s+(?:fornecid|recuperad|enviad|anexad|disponibilizad|dispon[íi]ve)/iu,
+  /\bconte[úu]dos?\s+fict[íi]ci|\b(?:efeito|personagens?|elementos?|geometria|qu[íi]mica|f[íi]sica)\s+fict[íi]ci|\bfict[íi]ci[oa]s?\)/iu,
+  /\b(?:o|os|no|nos|do|dos)\s+(?:trechos?|contexto|material|documentos?)\b[^.!?\n]{0,80}\b(?:n[ãa]o\s+(?:abord|cobr|trat|menciona|fala|traz|cont[ée]m|inclu)|trata[mr]?\s+(?:exclusivamente|apenas|s[óo])|abordam?\s+(?:exclusivamente|apenas|s[óo]))/iu,
+  /\bsem\s+me\s+basear\s+n(?:o|os|a|as)\s+(?:trechos?|material|contexto|documentos?)/iu,
+  /\bcom\s+base\s+n(?:o|os)\s+(?:trechos?|contexto|documentos?)\s+(?:fornecid|recuperad|dispon)/iu,
+  /\b(?:voc[êe]\s+perguntou\s+sobre|sua\s+(?:d[úu]vida|pergunta)\s+[ée]\s+(?:uma\s+)?(?:d[úu]vida\s+de\s+estudo\s+)?v[áa]lida)/iu,
+];
+export function isRagMetaCommentary(sentence: string) {
+  return RAG_META_PATTERNS.some((pattern) => pattern.test(sentence));
+}
+export function stripRagMetaCommentary(text: string): { text: string; removed: number } {
+  const paragraphs = text.split(/\n{2,}/);
+  let removed = 0;
+  for (let p = 0; p < Math.min(2, paragraphs.length) && removed < 3; p += 1) {
+    const sentences = paragraphs[p]!.split(/(?<=[.!?:])\s+(?=\S)/u);
+    let drop = 0;
+    while (drop < sentences.length && removed < 3 && isRagMetaCommentary(sentences[drop]!)) { drop += 1; removed += 1; }
+    paragraphs[p] = sentences.slice(drop).join(' ');
+    if (drop < sentences.length) break; // achou frase de conteúdo: para
+  }
+  if (removed === 0) return { text, removed };
+  const cleaned = paragraphs.filter((paragraph) => paragraph.trim()).join('\n\n').trim();
+  if (!cleaned) return { text, removed: 0 };
+  return { text: cleaned.charAt(0).toUpperCase() + cleaned.slice(1), removed };
+}

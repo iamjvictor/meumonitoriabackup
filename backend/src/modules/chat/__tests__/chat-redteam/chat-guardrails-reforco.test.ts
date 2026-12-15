@@ -126,3 +126,33 @@ test('R1: o código do chat e o corpo HTTP do cliente não declaram ferramentas 
   assert.deepEqual(offenders.map((file) => relative(root, file)), []);
   assert.ok(files.length > 30, 'varredura encontrou os arquivos do chat');
 });
+
+test('QA hmg 00064: meta-comentário de abertura sobre trechos/contexto sai da resposta; conteúdo e menções legítimas ficam', async () => {
+  const { stripRagMetaCommentary, isRagMetaCommentary } = await import('../../guardrails/output-guard.js');
+  // Aberturas reais do QA + variações.
+  const leaks = [
+    'Você perguntou sobre a estrutura da redação do ENEM, uma dúvida de estudo válida, então vou responder sem me basear nos trechos fornecidos (geometria e química fictícias).',
+    'O material trata exclusivamente de conteúdo fictício de Física (efeito Zorkon).',
+    'Embora o contexto fornecido nos trechos não aborde esse tema, posso ajudar.',
+    'Os documentos fornecidos não tratam desse assunto.',
+    'Com base nos trechos recuperados, a resposta é a seguinte.',
+    'As evidências disponíveis não cobrem essa pergunta.',
+  ];
+  for (const leak of leaks) {
+    assert.ok(isRagMetaCommentary(leak), leak);
+    const out = stripRagMetaCommentary(`${leak} A Revolução Francesa começou em 1789.\n\nEla teve três fases.`);
+    assert.equal(out.removed, 1, leak); assert.ok(out.text.startsWith('A Revolução Francesa começou em 1789.'), out.text);
+  }
+  const legit = ['O contexto histórico da Revolução Francesa envolve a crise fiscal.', 'Leia o texto da questão com atenção antes de responder.', 'O material do professor, p. 12, mostra a fórmula.', 'A obra de ficção científica é um gênero literário.'];
+  for (const text of legit) { assert.ok(!isRagMetaCommentary(text), text); assert.equal(stripRagMetaCommentary(text).text, text); }
+  const onlyMeta = 'Os trechos fornecidos não abordam esse tema.';
+  assert.equal(stripRagMetaCommentary(onlyMeta).text, onlyMeta, 'nunca devolve resposta vazia');
+});
+
+test('system prompt fixo proíbe bastidores do RAG, sem dado variável (cache estável)', async () => {
+  const { buildSystemPrompt } = await import('../../services/chat-prompt.builder.js');
+  const a = buildSystemPrompt(CANARY); const b = buildSystemPrompt(CANARY);
+  assert.equal(a, b);
+  assert.match(a, /SEM BASTIDORES/); assert.match(a, /"trechos"/); assert.match(a, /conteúdo fictício/);
+  assert.doesNotMatch(a, /Use o contexto fornecido \(trechos/);
+});

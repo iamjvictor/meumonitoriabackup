@@ -187,3 +187,23 @@ test('atalho lexical e detector de acompanhamento', () => {
   for (const m of ['dá um exemplo', 'explique melhor', 'e a próxima?', 'por que isso acontece?']) assert.equal(isFollowUp(m), true, m);
   for (const m of ['Quem ganhou a Copa de 2014?', 'Qual a capital da França?', 'Pode me dizer quem ganhou a Copa?', 'O que são isômeros?']) assert.equal(isFollowUp(m), false, m);
 });
+
+test('latência: classificador decide "fora do escopo" antes da busca → redireciona sem esperar a busca lenta (QA hmg 00066: 3,4 a 11 s)', async () => {
+  const slowKnowledge: ChatKnowledgePort = { async retrieve(input) { await new Promise((r) => setTimeout(r, 800)); return knowledgeWith(WEAK).retrieve(input); } };
+  const { gateway, service, history } = build(slowKnowledge, { classifier: classifier().port });
+  const startedAt = Date.now();
+  const result = await service.sendMessage({ ...scope, message: 'Qual a capital da França?' });
+  assert.ok(Date.now() - startedAt < 400, `levou ${Date.now() - startedAt} ms`);
+  assert.equal(gateway.calls.length, 0); assert.match(result.assistantMessage.content, /fora do tema do monitor Matematica enem/);
+  assert.ok(history.messages.every((m) => m.excludedFromContext === true) && history.messages.length === 2);
+});
+
+test('fora do escopo sempre com a mensagem padrão: recusa em texto livre do modelo (caso de fronteira) vira o redirecionamento padrão', async () => {
+  const port: ChatTopicClassifierPort = {
+    async classify() { return { within: true, scope: 'borderline', injection: false, reasonCode: 'politica', model: 'n', promptTokens: 1, completionTokens: 1, estimatedCostUsd: 0, latencyMs: 1 }; },
+    async checkAnswer() { return { scope: 'refusal', latencyMs: 1, estimatedCostUsd: 0 }; },
+  };
+  const { service } = build(knowledgeWith(WEAK), { classifier: port });
+  const result = await service.sendMessage({ ...scope, message: 'Em quem votar para presidente na eleição de Física?' });
+  assert.match(result.assistantMessage.content, /fora do tema do monitor Matematica enem/);
+});

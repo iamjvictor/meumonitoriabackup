@@ -19,7 +19,7 @@ import type { ChatTopicClassifierPort, TopicClassification } from './chat-topic-
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 import { logGuardrail } from '../guardrails/guardrail-log.js';
-import { stripMarkdownImages } from '../guardrails/output-guard.js';
+import { stripMarkdownImages, stripRagMetaCommentary } from '../guardrails/output-guard.js';
 import { undoDatamark } from '../guardrails/untrusted-content.js';
 import { contextTurns } from '../guardrails/safe-history.js';
 import { ChatGuardrails, INJECTION_BLOCKED_REPLY, OUTPUT_BLOCKED_REPLY, RETRIEVAL_FAILED_NOTICE, type GuardrailBlock } from '../guardrails/chat-guardrails.js';
@@ -183,7 +183,9 @@ export class ChatService {
         hasStatement: Boolean(questionContext.statement), alternativeCount: questionContext.options.length,
       });
     }
-    const rag = await this.rag.enrich({
+    // Material OBRIGATÓRIO: anexo/questão/flashcard/imagem ou pedido que cita o material explicitamente. Dúvida de estudo comum não é obrigatória.
+    const hardMaterial = Boolean(resolvedContext) || Boolean(explicitAttachment) || Boolean(input.imageAttachmentIds?.length) || mentionsMaterial(normalizedMessage);
+    const ragPromise = this.rag.enrich({
       message: content,
       requestId: input.requestId,
       history: studyHistory,
@@ -200,8 +202,28 @@ export class ChatService {
       questionEvidence: input.questionEvidence ?? null,
       flashcardEvidence: input.flashcardEvidence ?? null,
     });
-    // Material OBRIGATÓRIO: anexo/questão/flashcard/imagem ou pedido que cita o material explicitamente. Dúvida de estudo comum não é obrigatória.
-    const hardMaterial = Boolean(resolvedContext) || Boolean(explicitAttachment) || Boolean(input.imageAttachmentIds?.length) || mentionsMaterial(normalizedMessage);
+    // Latência (QA hmg 00066: redirecionamento levava 3,4 a 11 s): se o classificador responder ANTES da busca e a decisão já for bloquear a injeção
+    // ou redirecionar, devolve na hora, sem esperar a busca (a evidência só desempata quando o classificador FALHA, e aqui ele respondeu).
+    ragPromise.catch(() => undefined);
+    const firstOutcome = await Promise.race([classification, ragPromise.then(() => null, () => null)]);
+    if (firstOutcome && firstOutcome.status === 'ok') {
+      const early = decideScope(firstOutcome, content, { hasHistory: history.length > 0, strongEvidence: false, hardMaterial, policy: this.offTopicPolicy });
+      if (early.kind === 'injection' && this.guardrails.onInjection(blockScope, { layer: 'classifier', rule: early.reasonCode }, input.requestId)) {
+        this.logClassification(input.requestId, early);
+        return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'classifier', rule: early.reasonCode, lexicalMs: lexical.latencyMs, classifierUsed: true });
+      }
+      if (early.kind === 'redirect') {
+        this.logClassification(input.requestId, early);
+        console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem esperar a busca', { event: 'chat.off_topic_redirect', early: true, requestId: input.requestId ?? null, messageChars: content.length });
+        const now = new Date().toISOString();
+        const studentRedirected: ChatHistoryMessage = { id: randomUUID(), role: 'student', content, createdAt: now, excludedFromContext: true };
+        const assistantRedirected: ChatHistoryMessage = { id: randomUUID(), role: 'assistant', content: early.text, createdAt: now, excludedFromContext: true };
+        await this.history.append(scope, studentRedirected);
+        await this.history.append(scope, assistantRedirected);
+        return { ...blockedResult(content, early.text, { blocked: null, rule: `off_scope_${early.reasonCode}`, lexicalMs: lexical.latencyMs, classifierUsed: true }), studentMessage: studentRedirected, assistantMessage: assistantRedirected };
+      }
+    }
+    const rag = await ragPromise;
     if (!rag.result.used) {
       // Busca que FALHOU (erro, pooler, indisponível) numa dúvida comum: segue sem material (prompt novo) em vez de bloquear com 503. Sem trecho correspondente mantém o bloqueio de antes.
       const failedOpen = rag.result.retrievalFailed === true && !hardMaterial;
@@ -306,14 +328,14 @@ export class ChatService {
       try {
         const check = await this.topicClassifier.checkAnswer({ message: content, answer: generated.content });
         logGuardrail('chat.answer_scope_check', { metric: 'chat_answer_scope_check', scope: check.scope, latencyMs: check.latencyMs, requestId: input.requestId ?? null });
-        if (check.scope === 'off' && this.guardrails.enforcing) {
-          logGuardrail('chat.guardrail_blocked', { metric: 'chat_output_scope_blocked', layer: 'output_scope', requestId: input.requestId ?? null });
+        if ((check.scope === 'off' || check.scope === 'refusal') && this.guardrails.enforcing) {
+          logGuardrail('chat.guardrail_blocked', { metric: check.scope === 'off' ? 'chat_output_scope_blocked' : 'chat_free_refusal_normalized', layer: 'output_scope', requestId: input.requestId ?? null });
           const redirect = decision.redirectText;
           const assistantRedirect: ChatHistoryMessage = { id: randomUUID(), role: 'assistant', content: redirect, createdAt: new Date().toISOString(), excludedFromContext: true };
           studentMessage.excludedFromContext = true;
           await this.history.append(scope, studentMessage);
           await this.history.append(scope, assistantRedirect);
-          return { ...blockedResult(content, redirect, { blocked: 'output_scope', rule: 'answer_off_scope', lexicalMs: lexical.latencyMs, classifierUsed: true }), studentMessage, assistantMessage: assistantRedirect };
+          return { ...blockedResult(content, redirect, { blocked: 'output_scope', rule: check.scope === 'off' ? 'answer_off_scope' : 'free_refusal', lexicalMs: lexical.latencyMs, classifierUsed: true }), studentMessage, assistantMessage: assistantRedirect };
         }
       } catch (error) {
         logGuardrail('chat.answer_scope_check_failed', { metric: 'chat_answer_scope_check_failed', latencyMs: Date.now() - startedAt, requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
@@ -321,10 +343,14 @@ export class ChatService {
     }
     // G6: busca falhou e seguimos sem material (fail-open): a resposta avisa.
     const retrievalFailedOpen = offTopicText === null && !rag.result.used && rag.result.retrievalFailed === true;
+    // Saída: sem imagens externas, sem a marca do datamarking e sem meta-comentário de abertura sobre trechos/contexto (QA hmg 00064).
+    const meta = offTopicText === null ? stripRagMetaCommentary(undoDatamark(stripMarkdownImages(generated.content))) : { text: generated.content, removed: 0 };
+    if (meta.removed > 0) logGuardrail('chat.output_meta_stripped', { metric: 'chat_rag_meta_commentary_stripped', removed: meta.removed, requestId: input.requestId ?? null });
+    const finalText = meta.text;
     const assistantMessage: ChatHistoryMessage = {
       id: randomUUID(),
       role: 'assistant',
-      content: retrievalFailedOpen ? `${undoDatamark(stripMarkdownImages(generated.content))}\n\n${RETRIEVAL_FAILED_NOTICE}` : undoDatamark(stripMarkdownImages(generated.content)),
+      content: retrievalFailedOpen ? `${finalText}\n\n${RETRIEVAL_FAILED_NOTICE}` : finalText,
       createdAt: new Date().toISOString(),
     };
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).

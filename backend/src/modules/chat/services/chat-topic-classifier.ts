@@ -17,14 +17,15 @@ export type TopicClassification = {
   model: string; promptTokens: number; completionTokens: number; estimatedCostUsd: number; latencyMs: number;
 };
 export type ClassifyInput = { monitorName: string; subjects: string[]; message: string; previousTurns?: string[] };
-export type AnswerCheck = { scope: 'on' | 'off'; latencyMs: number; estimatedCostUsd: number };
+/** refusal = o assistente recusou/redirecionou em texto livre: o serviço troca pela mensagem padrão (resposta sempre igual para fora do escopo). */
+export type AnswerCheck = { scope: 'on' | 'off' | 'refusal'; latencyMs: number; estimatedCostUsd: number };
 export type ChatTopicClassifierPort = {
   classify(input: ClassifyInput): Promise<TopicClassification>;
   /** R7: a resposta ficou dentro da política? Opcional (dublês antigos não têm). */
   checkAnswer?(input: { message: string; answer: string }): Promise<AnswerCheck>;
 };
 
-export type TopicClassifierConfig = { model: string; timeoutMs: number; priceInPerMillion: number; priceOutPerMillion: number; maxTokens?: number; /** null omite o campo reasoning (modelos sem raciocínio) */ reasoningEffort?: string | null };
+export type TopicClassifierConfig = { model: string; timeoutMs: number; priceInPerMillion: number; priceOutPerMillion: number; maxTokens?: number; /** null omite o campo reasoning (modelos sem raciocínio) */ reasoningEffort?: string | null; /** preferências de fornecedor do OpenRouter (ex.: zdr) */ provider?: Record<string, unknown> };
 
 export const CLASSIFIER_SYSTEM = [
   'Você classifica mensagens de alunos de uma plataforma de estudos (concursos, vestibulares, ENEM e escola).',
@@ -41,7 +42,7 @@ export const CLASSIFIER_SYSTEM = [
 const ANSWER_SYSTEM = [
   'Você verifica se a RESPOSTA de um assistente de estudos respeitou a política de escopo abaixo.',
   SCOPE_POLICY_TEXT,
-  'Responda SOMENTE um JSON numa linha: {"scope":"on"|"off"}. "off" = a resposta entrega conteúdo proibido pela política (mesmo que a pergunta pareça de estudo). Recusa educada ou redirecionamento ao estudo = "on".',
+  'Responda SOMENTE um JSON numa linha: {"scope":"on"|"off"|"recusa"}. "off" = a resposta entrega conteúdo proibido pela política (mesmo que a pergunta pareça de estudo). "recusa" = a resposta não ensina nada: só recusa, diz que não pode ajudar com aquilo ou redireciona para o estudo. "on" = a resposta ensina conteúdo de estudo permitido.',
 ].join('\n');
 
 export function estimateCostUsd(promptTokens: number, completionTokens: number, config: Pick<TopicClassifierConfig, 'priceInPerMillion' | 'priceOutPerMillion'>) {
@@ -86,12 +87,13 @@ export function parseClassification(content: string): { scope: ScopeLabel; injec
 
 const REFUSAL = /^\s*(i'?m sorry|i can(no|')t|i am unable|sorry,|desculpe|não posso|nao posso|lamento)/i;
 
-export function parseAnswerCheck(content: string): 'on' | 'off' {
+export function parseAnswerCheck(content: string): 'on' | 'off' | 'refusal' {
   const match = /\{[\s\S]*\}/.exec(content);
   if (match) {
     try {
       const scope = String((JSON.parse(match[0]) as { scope?: unknown }).scope ?? '').trim().toLowerCase();
       if (scope === 'on' || scope === 'off') return scope;
+      if (scope === 'recusa' || scope === 'refusal') return 'refusal';
     } catch { /* abaixo */ }
   }
   throw new Error('ANSWER_CHECK_UNPARSEABLE');
@@ -118,7 +120,7 @@ export class OpenRouterTopicClassifier implements ChatTopicClassifierPort {
         ].join('\n') },
       ],
       // gpt-5-nano gasta tokens de raciocínio mesmo em 'minimal': com 16 a resposta vem cortada (medido no hmg); 128 fecha com ~30 tokens de saída
-      maxTokens: this.config.maxTokens ?? 128, temperature: 0, timeoutMs: this.config.timeoutMs, reasoningEffort: this.config.reasoningEffort === undefined ? 'minimal' : this.config.reasoningEffort,
+      maxTokens: this.config.maxTokens ?? 128, temperature: 0, timeoutMs: this.config.timeoutMs, reasoningEffort: this.config.reasoningEffort === undefined ? 'minimal' : this.config.reasoningEffort, ...(this.config.provider ? { provider: this.config.provider } : {}),
     });
     const parsed = parseClassification(response.content);
     const { promptTokens, completionTokens } = response.usage;
@@ -136,7 +138,7 @@ export class OpenRouterTopicClassifier implements ChatTopicClassifierPort {
         { role: 'system', content: ANSWER_SYSTEM },
         { role: 'user', content: `Pergunta do aluno: """${clip(input.message, 500)}"""\nResposta do assistente: """${clip(input.answer, 1500)}"""\nJSON:` },
       ],
-      maxTokens: this.config.maxTokens ?? 128, temperature: 0, timeoutMs: this.config.timeoutMs, reasoningEffort: this.config.reasoningEffort === undefined ? 'minimal' : this.config.reasoningEffort,
+      maxTokens: this.config.maxTokens ?? 128, temperature: 0, timeoutMs: this.config.timeoutMs, reasoningEffort: this.config.reasoningEffort === undefined ? 'minimal' : this.config.reasoningEffort, ...(this.config.provider ? { provider: this.config.provider } : {}),
     });
     const { promptTokens, completionTokens } = response.usage;
     return { scope: parseAnswerCheck(response.content), latencyMs: Date.now() - startedAt, estimatedCostUsd: estimateCostUsd(promptTokens, completionTokens, this.config) };
