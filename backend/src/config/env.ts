@@ -85,6 +85,12 @@ const envSchema = z.object({
   AI_REASONING_EFFORT: z.enum(['none', 'low', 'medium', 'high']).default('low'),
   OPENROUTER_EMBEDDING_MODEL: z.string().min(1),
   OPENROUTER_EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().default(2048),
+  // Fornecedor do embedding (texto da busca do aluno e trechos de documento): sempre ZDR + data_collection=deny. Padrão da Infra (15/12/2026):
+  // primeintellect (mediana 0,76 s) e deepinfra (1,09 s), ambos ZDR para qwen3-embedding-8b; fica fora o nebius (picos de 9,2 s). Vazio = só ZDR, sem ordem.
+  OPENROUTER_EMBEDDING_PROVIDER_ORDER: z.string().default('primeintellect,deepinfra').transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  OPENROUTER_EMBEDDING_PROVIDER_FALLBACKS: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
+  // Timeout da 1ª tentativa do embedding no chat (as seguintes usam 3 s e 2,5 s). Antes: 6 s.
+  CHAT_RAG_EMBEDDING_TIMEOUT_MS: z.coerce.number().int().min(500).max(10_000).default(3_000),
   EMBEDDING_BATCH_SIZE: z.coerce.number().int().positive().max(256).default(64),
   RAG_PARENT_CHUNK_TARGET_TOKENS: z.coerce.number().int().positive().default(900),
   RAG_PARENT_CHUNK_MAX_TOKENS: z.coerce.number().int().positive().default(1200),
@@ -107,6 +113,10 @@ const envSchema = z.object({
   // mistral-small-3.2 acertou 46-47/47 com p50 ~0,9 s; gpt-5-nano acertou 41/47 com p50 ~1,7 s (raciocínio mínimo). Sempre com ZDR (retenção zero).
   CHAT_TOPIC_CLASSIFIER_MODEL: z.string().min(1).default('mistralai/mistral-small-3.2-24b-instruct'),
   // Esforço de raciocínio do classificador: vazio = automático ('minimal' para openai/gpt-5*, omitido nos demais).
+  // Fornecedor do classificador e da checagem de saída (R7). Sempre ZDR + data_collection=deny; vazio = sem ordem fixa (o OpenRouter escolhe entre os ZDR).
+  // ZDR do mistral-small-3.2 em 15/12/2026 (/api/v1/endpoints/zdr): DeepInfra (fp8, fp8/flex, fp8/priority) e Parasail (bf16).
+  CHAT_TOPIC_CLASSIFIER_PROVIDER_ORDER: z.string().default('').transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  CHAT_TOPIC_CLASSIFIER_PROVIDER_FALLBACKS: z.enum(['true', 'false']).optional().transform((value) => (value === undefined ? undefined : value === 'true')),
   CHAT_TOPIC_CLASSIFIER_REASONING_EFFORT: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.enum(['none', 'minimal', 'low']).optional()),
   CHAT_TOPIC_CLASSIFIER_MAX_TOKENS: z.coerce.number().int().positive().default(128),
   CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),

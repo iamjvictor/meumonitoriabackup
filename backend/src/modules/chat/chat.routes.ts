@@ -88,7 +88,9 @@ const chatModule = createChatModule({
     new OpenRouterClient(),
     new KnowledgeRetrievalService(),
     undefined,
-    { searchTimeoutMs: env.CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS, minScore: env.CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE ?? null, suspiciousChunks: env.CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS },
+    { searchTimeoutMs: env.CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS, minScore: env.CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE ?? null, suspiciousChunks: env.CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS,
+      // Infra 15/12: fornecedor lento (picos de 9 s) é abandonado cedo e o retry cai em outro da lista ZDR.
+      embeddingTimeoutsMs: [env.CHAT_RAG_EMBEDDING_TIMEOUT_MS, 3_000, 2_500] },
   ),
   evidenceCache: chatEvidenceCache,
 });

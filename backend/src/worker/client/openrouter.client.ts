@@ -1,9 +1,24 @@
 import { env } from '../../config/env.js';
 import { aiModels } from '../../config/ai-models.config.js';
+import { zdrProviderPreferences } from '../../config/openrouter-provider.js';
 
 const EMBEDDINGS_URL = 'https://openrouter.ai/api/v1/embeddings';
 
+/** 404 "No endpoints found matching your data policy (Zero data retention)": o modelo/ordem configurado não tem endpoint ZDR. */
+export function isDataPolicyRejection(payload: unknown) {
+  const message = (payload as { error?: { message?: unknown } } | null)?.error?.message;
+  return typeof message === 'string' && /data policy|zero data retention/i.test(message);
+}
+function logZdrNoEndpoint(call: 'chat' | 'embedding', model: string, statusCode: number, provider: unknown) {
+  console.error('[openrouter.client.ts] Nenhum fornecedor ZDR para o modelo configurado; a chamada falhou sem cair em fornecedor que guarda dados', {
+    event: 'monitor.openrouter_zdr_no_endpoint', call, model, statusCode, provider,
+    action: 'trocar o modelo/ordem por um com endpoint ZDR (https://openrouter.ai/api/v1/endpoints/zdr)',
+  });
+}
+
 type EmbeddingResponse = {
+  /** Fornecedor que atendeu (OpenRouter devolve no corpo). */
+  provider?: string;
   data?: Array<{
     index: number;
     embedding: number[];
@@ -211,17 +226,22 @@ export class OpenRouterClient {
           input,
           dimensions: env.OPENROUTER_EMBEDDING_DIMENSIONS,
           encoding_format: 'float',
+          // Texto do aluno/documento: só fornecedores ZDR, sem coleta de dados; ordem e fallback por env.
+          provider: zdrProviderPreferences({ order: env.OPENROUTER_EMBEDDING_PROVIDER_ORDER, allowFallbacks: env.OPENROUTER_EMBEDDING_PROVIDER_FALLBACKS }),
         }),
       });
 
       console.log('Resposta recebida do OpenRouter', {
         event: 'monitor.embedding_http_response_received',
         statusCode: response.status,
+        providerOrder: env.OPENROUTER_EMBEDDING_PROVIDER_ORDER,
         ok: response.ok,
         durationMs: Date.now() - requestStartedAt,
       });
 
       if (!response.ok) {
+        const errorPayload = await response.json().catch(() => null);
+        if (isDataPolicyRejection(errorPayload)) logZdrNoEndpoint('embedding', env.OPENROUTER_EMBEDDING_MODEL, response.status, env.OPENROUTER_EMBEDDING_PROVIDER_ORDER);
         console.log('OpenRouter retornou erro de embeddings', {
           event: 'monitor.embedding_request_failed',
           statusCode: response.status,
@@ -249,6 +269,8 @@ export class OpenRouterClient {
       console.log('Embeddings recebidos do OpenRouter', {
         event: 'monitor.embedding_request_completed',
         model: env.OPENROUTER_EMBEDDING_MODEL,
+        provider: typeof payload.provider === 'string' ? payload.provider : null,
+        durationMs: Date.now() - requestStartedAt,
         embeddingCount: embeddings.length,
         dimensions: embeddings[0]?.length || 0,
         promptTokens: payload.usage?.prompt_tokens,
@@ -345,6 +367,10 @@ export class OpenRouterClient {
 
       if (!response.ok) {
         const code = response.status === 429 ? 'RATE_LIMITED' : 'PROVIDER_ERROR';
+        if (isDataPolicyRejection(payload)) {
+          logZdrNoEndpoint('chat', model, response.status, input.provider);
+          throw new StructuredCompletionError('PROVIDER_ERROR', `Nenhum fornecedor com retenção zero (ZDR) disponível para ${model}; requisição não enviada a outro fornecedor.`, { model, statusCode: response.status, finishReason });
+        }
         throw new StructuredCompletionError(
           code,
           `OpenRouter chat falhou (${response.status}).`,

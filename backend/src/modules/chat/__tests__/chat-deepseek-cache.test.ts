@@ -23,12 +23,14 @@ test('A1: com as envs vazias o body da requisição é idêntico ao atual (sem p
   const body = await captureBody((client) => client.createChatCompletion({ messages, model: 'qwen/qwen3-30b-a3b', maxTokens: 600, temperature: 0.2 }));
   assert.deepEqual(Object.keys(body).sort(), ['max_tokens', 'messages', 'model', 'reasoning', 'temperature']);
   assert.equal('provider' in body, false); assert.equal('usage' in body, false);
-  // pelo gateway, sem provider configurado: o cliente não recebe provider/usageInclude/reasoningEffort
+  // pelo gateway, sem ordem configurada: o cliente recebe só ZDR + deny (privacidade por padrão) e usage; nada de reasoningEffort
   const calls: Array<Record<string, unknown>> = [];
   const gateway = new OpenRouterChatGateway({ async createChatCompletion(input) { calls.push(input as never); return { content: 'ok', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } }; } }, undefined, { model: 'qwen/qwen3-30b-a3b', maxTokens: 600, temperature: 0.2, timeoutMs: 1000 });
   const original = console.log; console.log = () => undefined; try { await gateway.generate({ message: 'oi', history: [], studentId: 's', teacherId: 't', monitorId: 'm', subjectId: 'x', questionContext: null } as never); } finally { console.log = original; }
-  for (const key of ['provider', 'usageInclude', 'reasoningEffort']) assert.equal(key in calls[0]!, false, key);
-  assert.equal(buildProviderPreferences({}), undefined); assert.equal(buildProviderPreferences({ providerOrder: [' ', ''] }), undefined);
+  // Privacidade por padrão (TL 15/12): sem ordem, o body ainda leva zdr + data_collection=deny.
+  const zdrOnly = { data_collection: 'deny', zdr: true };
+  assert.equal('reasoningEffort' in calls[0]!, false); assert.deepEqual(calls[0]!.provider, zdrOnly); assert.equal(calls[0]!.usageInclude, true);
+  assert.deepEqual(buildProviderPreferences({}), zdrOnly); assert.deepEqual(buildProviderPreferences({ providerOrder: [' ', ''] }), zdrOnly);
 });
 
 test('A2: com as envs do DeepSeek o body leva model, provider.order, allow_fallbacks=false, data_collection=deny, zdr e usage.include', async () => {
@@ -52,8 +54,9 @@ test('A2: com as envs do DeepSeek o body leva model, provider.order, allow_fallb
   // fallback ligado: provider.only com a mesma lista (nunca cai fora dela) + order + zdr + data_collection=deny
   assert.deepEqual(buildProviderPreferences({ providerOrder: ['deepinfra/fp8', 'parasail'], providerFallbacks: true }), { order: ['deepinfra/fp8', 'parasail'], only: ['deepinfra/fp8', 'parasail'], allow_fallbacks: true, data_collection: 'deny', zdr: true });
   // fallback desligado (padrão): sem `only`
-  const off = buildProviderPreferences({ providerOrder: ['deepinfra/fp8', 'parasail'] })!; assert.equal('only' in off, false); assert.equal(off.allow_fallbacks, false);
-  assert.equal(buildProviderPreferences({ providerOrder: [] }), undefined); assert.equal(buildProviderPreferences({ providerFallbacks: true }), undefined); // env vazia: nenhum campo
+  const off = buildProviderPreferences({ providerOrder: ['deepinfra/fp8', 'parasail'] }) as { allow_fallbacks?: boolean }; assert.equal('only' in off, false); assert.equal(off.allow_fallbacks, false);
+  const zdrOnly = { data_collection: 'deny', zdr: true };
+  assert.deepEqual(buildProviderPreferences({ providerOrder: [] }), zdrOnly); assert.deepEqual(buildProviderPreferences({ providerFallbacks: true }), zdrOnly); // env vazia: só ZDR + deny, sem ordem
 });
 
 test('A3: em 3 turnos seguidos o prefixo (system + histórico anterior) é byte a byte igual ao do turno anterior', () => {

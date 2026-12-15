@@ -54,6 +54,9 @@ test('gateway transforma o contrato do chat em completion textual', async () => 
     maxTokens: 500,
     temperature: 0.3,
     timeoutMs: 10_000,
+    // Privacidade por padrão: mesmo sem ordem configurada, só fornecedores ZDR e sem coleta de dados.
+    provider: { data_collection: 'deny', zdr: true },
+    usageInclude: true,
   });
   assert.equal(promptBuilder.calls.length, 1);
 });

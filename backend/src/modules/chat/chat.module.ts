@@ -16,6 +16,7 @@ import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
 import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
 import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
 import { env } from '../../config/env.js';
+import { zdrProviderPreferences } from '../../config/openrouter-provider.js';
 import { ChatGuardrails } from './guardrails/chat-guardrails.js';
 import { SafeChatHistory } from './guardrails/safe-history.js';
 
@@ -116,7 +117,7 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       createPrismaChatTheme(),
       env.CHAT_OFF_TOPIC_POLICY,
       env.OPENROUTER_API_KEY
-        ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M, reasoningEffort: classifierReasoningEffort(env.CHAT_TOPIC_CLASSIFIER_MODEL, env.CHAT_TOPIC_CLASSIFIER_REASONING_EFFORT), provider: { zdr: true, data_collection: 'deny' } })
+        ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M, reasoningEffort: classifierReasoningEffort(env.CHAT_TOPIC_CLASSIFIER_MODEL, env.CHAT_TOPIC_CLASSIFIER_REASONING_EFFORT), provider: zdrProviderPreferences({ order: env.CHAT_TOPIC_CLASSIFIER_PROVIDER_ORDER, allowFallbacks: env.CHAT_TOPIC_CLASSIFIER_PROVIDER_FALLBACKS }) })
         : null,
       new ChatGuardrails({
         mode: env.CHAT_GUARDRAIL_MODE,
