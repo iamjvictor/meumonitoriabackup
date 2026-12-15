@@ -37,6 +37,23 @@ test('último login vence: B (login mais novo) derruba A; A não volta; B segue;
   assert.ok(logs.some((log) => log.user === userHash('aluno-1')));
 });
 
+test('empate no segundo (amr.timestamp igual): o login (freshLogin) que chega por último ao registro vence; pedido comum no empate não troca (sem pingue-pongue)', async () => {
+  const { guard: g, redis } = guard();
+  assert.equal((await g.check(student('A', T0), null, { freshLogin: true })).decision, 'registered');
+  assert.deepEqual(await g.check(student('B', T0), null, { freshLogin: true }), { allowed: true, decision: 'replaced_previous' });
+  for (let i = 0; i < 3; i += 1) {
+    assert.deepEqual(await g.check(student('A', T0)), { allowed: false, decision: 'rejected' }, 'A no empate não retoma a vaga');
+    assert.equal((await g.check(student('B', T0))).allowed, true);
+  }
+  assert.equal(JSON.parse(redis.store.get(g.key('aluno-1'))!).sid, 'B');
+  assert.equal(await g.wasReplaced(student('A', T0)), true, 'A revogado no Supabase também vira SESSION_REPLACED');
+  // sem freshLogin (pedido comum ou login direto no Supabase), o empate mantém a sessão registrada: estável
+  const other = guard();
+  await other.guard.check(student('X', T0));
+  assert.equal((await other.guard.check(student('Y', T0))).decision, 'rejected');
+  assert.equal((await other.guard.check(student('X', T0))).decision, 'active');
+});
+
 test('migração suave (A9) e ordem de chegada: sem registro, a primeira sessão vista registra; a de login mais novo vence mesmo chegando depois', async () => {
   const { guard: g } = guard();
   assert.equal((await g.check(student('NOVA', T0 + 100))).decision, 'registered');

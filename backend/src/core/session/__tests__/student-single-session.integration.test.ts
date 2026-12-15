@@ -33,7 +33,7 @@ const lessonId = '22222222-2222-4222-8222-222222222222';
 
 type Account = { id: string; role: 'student' | 'teacher' };
 
-async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number }; revoke?: boolean }) {
+async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { now: number }; revoke?: boolean; sameSecondLogins?: boolean }) {
   const accounts = new Map<string, Account>(); // e-mail → conta
   const refreshTokens = new Map<string, { userId: string; sessionId: string; authTime: number; role: string }>();
   let loginSeq = 0;
@@ -67,7 +67,7 @@ async function buildApp(t: test.TestContext, options: { redis: Redis; clock: { n
     const account = accounts.get(email);
     if (!account) return { data: { user: null, session: null }, error: { message: 'Invalid login credentials', status: 400 } };
     loginSeq += 1;
-    const session = { userId: account.id, sessionId: randomUUID(), authTime: Math.floor(options.clock.now / 1000) + loginSeq, role: account.role };
+    const session = { userId: account.id, sessionId: randomUUID(), authTime: Math.floor(options.clock.now / 1000) + (options.sameSecondLogins ? 0 : loginSeq), role: account.role };
     const issued = issue(session);
     return { data: { user: { id: account.id, email, app_metadata: { role: account.role } }, session: { access_token: issued.accessToken, refresh_token: issued.refreshToken, expires_in: 3600 } }, error: null };
   });
@@ -329,6 +329,26 @@ test('revogação no Supabase (hmg/prod): TODA chamada do token derrubado respon
     ctx.revokedSessions.add(decodeFakeJwt(forjado).session_id!);
     assert.equal(code(await ctx.get('/api/v1/student/dashboard', forjado)), 'UNAUTHENTICATED', 'sem troca registrada: 401 genérico');
   });
+});
+
+test('dois logins no MESMO segundo (amr.timestamp igual, achado do QA 2 no hmg 00076): o 2º login vence sempre, sem pingue-pongue', { skip }, async (t) => {
+  const redis = new Redis(REDIS_URL!, { maxRetriesPerRequest: 1 });
+  const clock = { now: Date.UTC(2026, 11, 15, 22, 0, 0) };
+  const ctx = await buildApp(t, { redis, clock, revoke: true, sameSecondLogins: true });
+  const keysToClean: string[] = [];
+  t.after(async () => { if (keysToClean.length) await redis.del(...keysToClean); await redis.quit(); });
+  for (let round = 1; round <= 5; round += 1) {
+    const aluno = ctx.addAccount('student'); keysToClean.push(ctx.guard.key(aluno.id), ctx.guard.replacedKey(aluno.id));
+    const a = await ctx.login(aluno.email);
+    if (round % 2 === 0) assert.equal((await ctx.get('/api/v1/student/dashboard', a.access)).statusCode, 200, `rodada ${round}: A em uso antes`);
+    const b = await ctx.login(aluno.email);
+    assert.equal(decodeSession(a.access).authTime, decodeSession(b.access).authTime, 'mesmo segundo');
+    for (let call = 1; call <= 3; call += 1) {
+      assert.equal(code(await ctx.get('/api/v1/student/dashboard', a.access)), 'SESSION_REPLACED', `rodada ${round}, chamada ${call} de A`);
+      assert.equal((await ctx.get('/api/v1/student/dashboard', b.access)).statusCode, 200, `rodada ${round}, chamada ${call} de B`);
+    }
+    assert.equal(JSON.parse((await redis.get(ctx.guard.key(aluno.id)))!).sid, decodeFakeJwt(b.access).session_id);
+  }
 });
 
 test('A4: Redis fora do ar → fail-open (aluno passa) com métrica session_check_fail_open, sem esperar a cada pedido', { skip }, async (t) => {

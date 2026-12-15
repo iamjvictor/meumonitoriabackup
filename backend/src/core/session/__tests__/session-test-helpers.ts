@@ -43,7 +43,7 @@ export class FakeSessionRedis {
     const value = JSON.stringify({ sid: String(args[0]), at: Number(args[1]) });
     if (!stored) { this.store.set(key, value); return ['registered', '']; }
     if (stored.sid === args[0]) return ['active', ''];
-    if (Number(args[1]) > stored.at) {
+    if (Number(args[1]) > stored.at || (args[4] === '1' && Number(args[1]) === stored.at)) {
       this.store.set(key, value);
       const tomb = this.replaced.get(replacedKey!) ?? new Map<string, string>();
       tomb.set(stored.sid, String(stored.at)); this.replaced.set(replacedKey!, tomb);

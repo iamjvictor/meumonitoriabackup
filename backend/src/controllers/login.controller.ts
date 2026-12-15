@@ -34,7 +34,7 @@ export class LoginController {
     try {
       const login = await this.service.execute(result.data);
       // Sessão única do aluno (R1): o login novo vira a sessão ativa na hora; a do outro aparelho cai no próximo pedido. Professor/admin: nada.
-      await studentSessionGuard()?.check(login.session.accessToken, typeof login.role === 'string' ? login.role : null);
+      await studentSessionGuard()?.check(login.session.accessToken, typeof login.role === 'string' ? login.role : null, { freshLogin: true }); // login no mesmo segundo de outro: este (o mais novo) vence o empate
       const cookieOptions = sessionCookieOptions(request);
 
       reply.setCookie('mm_access_token', login.session.accessToken, {
