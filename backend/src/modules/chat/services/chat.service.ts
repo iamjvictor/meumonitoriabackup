@@ -19,7 +19,8 @@ import type { ChatTopicClassifierPort } from './chat-topic-classifier.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 
-const MAX_HISTORY_MESSAGES = 40;
+// Mesmo teto do histórico em Redis (CHAT_HISTORY_MAX): janela maior que o armazenado, nunca deslizante por requisição.
+const MAX_HISTORY_MESSAGES = env.CHAT_HISTORY_MAX;
 
 export type SendChatMessageInput = ChatScope & {
   requestId?: string;

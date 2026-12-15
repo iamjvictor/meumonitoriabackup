@@ -24,8 +24,27 @@ type ChatResponse = {
   usage?: {
     prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; reasoning_tokens?: number;
     completion_tokens_details?: { reasoning_tokens?: number };
+    prompt_tokens_details?: { cached_tokens?: number | null } | null;
+    /** custo em USD (só vem com usage.include=true) */
+    cost?: number | null;
   };
+  /** fornecedor que atendeu a chamada */
+  provider?: string;
 };
+
+/** Uso de uma resposta de chat: tokens, tokens lidos do cache de prompt, custo em USD e fornecedor. Campos ausentes viram null (tolerante a resposta sem usage/cost). */
+export function parseChatUsage(payload: Pick<ChatResponse, 'usage' | 'provider'> | null | undefined) {
+  const usage = payload?.usage;
+  const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  return {
+    promptTokens: number(usage?.prompt_tokens) ?? 0,
+    completionTokens: number(usage?.completion_tokens) ?? 0,
+    totalTokens: number(usage?.total_tokens) ?? 0,
+    cachedTokens: number(usage?.prompt_tokens_details?.cached_tokens),
+    costUsd: number(usage?.cost),
+    provider: typeof payload?.provider === 'string' ? payload.provider : null,
+  };
+}
 
 export type StructuredRequestUsage = {
   model: string;
@@ -50,6 +69,11 @@ export type ChatCompletionResult = {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** tokens de entrada lidos do cache de prompt (usage.prompt_tokens_details.cached_tokens); null quando o fornecedor não informa */
+    cachedTokens?: number | null;
+    /** custo da chamada em USD (usage.cost; exige usage.include) */
+    costUsd?: number | null;
+    provider?: string | null;
   };
 };
 
@@ -259,6 +283,10 @@ export class OpenRouterClient {
     signal?: AbortSignal;
     /** Esforço de raciocínio; `null` omite o campo (classificadores curtos não podem gastar tokens pensando). Padrão: aiModels.reasoningEffort. */
     reasoningEffort?: string | null;
+    /** Preferências de fornecedor do OpenRouter (provider.*). Ausente = campo omitido do body. */
+    provider?: Record<string, unknown>;
+    /** Pede usage.cost e detalhes de cache na resposta (usage: {include: true}). Ausente = campo omitido. */
+    usageInclude?: boolean;
   }): Promise<ChatCompletionResult> {
     if (!env.OPENROUTER_API_KEY) {
       throw new Error('OPENROUTER_API_KEY nao configurada para o worker.');
@@ -294,6 +322,8 @@ export class OpenRouterClient {
           temperature: input.temperature ?? 0.2,
           max_tokens: input.maxTokens ?? 600,
           ...(input.reasoningEffort === null ? {} : { reasoning: { effort: input.reasoningEffort ?? aiModels.reasoningEffort } }),
+          ...(input.provider ? { provider: input.provider } : {}),
+          ...(input.usageInclude ? { usage: { include: true } } : {}),
         }),
       });
 
@@ -354,11 +384,7 @@ export class OpenRouterClient {
 
       return {
         content,
-        usage: {
-          promptTokens: payload.usage?.prompt_tokens ?? 0,
-          completionTokens: payload.usage?.completion_tokens ?? 0,
-          totalTokens: payload.usage?.total_tokens ?? 0,
-        },
+        usage: parseChatUsage(payload),
       };
     } catch (error) {
       const failure = error instanceof StructuredCompletionError ? error : null;

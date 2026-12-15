@@ -14,7 +14,23 @@ export type OpenRouterChatGatewayConfig = {
   maxTokens: number;
   temperature: number;
   timeoutMs: number;
+  /** Fornecedores do OpenRouter em ordem de preferência (vazio/ausente = sem campo provider: comportamento anterior). */
+  providerOrder?: string[];
+  /** allow_fallbacks; padrão false quando há providerOrder. */
+  providerFallbacks?: boolean;
+  /** Esforço de raciocínio só do chat; ausente = o global (AI_REASONING_EFFORT). */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
 };
+
+/**
+ * provider do body do OpenRouter. Sem ordem configurada devolve undefined (body idêntico ao anterior). Com ordem: fornecedor fixo (cache de prompt só vale no mesmo
+ * fornecedor), sem fallback por padrão, data_collection=deny e zdr=true (só endpoints com retenção zero de dados, LGPD).
+ */
+export function buildProviderPreferences(config: Pick<OpenRouterChatGatewayConfig, 'providerOrder' | 'providerFallbacks'>) {
+  const order = (config.providerOrder ?? []).map((item) => item.trim()).filter(Boolean);
+  if (order.length === 0) return undefined;
+  return { order, allow_fallbacks: config.providerFallbacks ?? false, data_collection: 'deny' as const, zdr: true };
+}
 
 export class ChatGenerationError extends Error {
   constructor(
@@ -77,27 +93,41 @@ export class OpenRouterChatGateway implements ChatGenerationPort {
       });
     }
 
+    const provider = buildProviderPreferences(this.config);
+    const startedAt = Date.now();
     try {
       // Um retry curto (300 ms) só para erro transitório: rede, 5xx/429, resposta vazia ou truncada. Truncada = o raciocínio consumiu o max_tokens: a 2ª tentativa
       // dobra o limite (até 3.000) e baixa o esforço de raciocínio, em vez de repetir a mesma chamada que vai truncar de novo.
       const response = await withTransientRetry((previous) => {
         const truncated = previous !== null && errorCode(previous) === 'MODEL_OUTPUT_TRUNCATED';
+        const reasoningEffort = truncated ? (this.config.reasoningEffort ?? 'low') : this.config.reasoningEffort;
         return this.client.createChatCompletion({
           messages,
           model,
           maxTokens: truncated ? Math.min(this.config.maxTokens * 2, 3_000) : this.config.maxTokens,
           temperature: this.config.temperature,
           timeoutMs: this.config.timeoutMs,
-          ...(truncated ? { reasoningEffort: 'low' } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(provider ? { provider, usageInclude: true } : {}),
         });
       }, {
-        onRetry: (error) => console.log('Geração do chat com falha transitória; tentando de novo', {
-          event: 'chat.generation_retry', requestId: input.requestId ?? null, code: errorCode(error), errorType: error instanceof Error ? error.name : 'UNKNOWN_ERROR',
-        }),
+        onRetry: (error) => {
+          console.log('Geração do chat com falha transitória; tentando de novo', {
+            event: 'chat.generation_retry', requestId: input.requestId ?? null, code: errorCode(error), errorType: error instanceof Error ? error.name : 'UNKNOWN_ERROR',
+          });
+          if (errorCode(error) === 'MODEL_OUTPUT_TRUNCATED') logTruncated(input.requestId, model, this.config.maxTokens, true);
+        },
       });
 
+      // Uma linha JSON por resposta, sem texto do aluno nem da resposta: custo e cache por modelo/fornecedor.
+      console.log(JSON.stringify({
+        event: 'chat.generation_usage', requestId: input.requestId ?? null, model, provider: response.usage.provider ?? null,
+        promptTokens: response.usage.promptTokens, cachedTokens: response.usage.cachedTokens ?? null, completionTokens: response.usage.completionTokens,
+        costUsd: response.usage.costUsd ?? null, latencyMs: Date.now() - startedAt,
+      }));
       return { content: normalizeResponse(response) };
     } catch (error) {
+      if (errorCode(error) === 'MODEL_OUTPUT_TRUNCATED') logTruncated(input.requestId, model, this.config.maxTokens, false);
       if (error instanceof ChatGenerationError) throw error;
       if (isTimeoutError(error)) {
         throw new ChatGenerationError(
@@ -120,6 +150,11 @@ export class OpenRouterChatGateway implements ChatGenerationPort {
       );
     }
   }
+}
+
+/** Resposta cortada pelo limite de tokens (finish_reason=length): métrica por log (willRetry = há 2ª tentativa com limite maior). */
+function logTruncated(requestId: string | undefined, model: string, maxTokens: number, willRetry: boolean) {
+  console.log(JSON.stringify({ event: 'chat.generation_truncated', metric: 'chat_generation_truncated', count: 1, requestId: requestId ?? null, model, finishReason: 'length', maxTokens, willRetry }));
 }
 
 function normalizeResponse(response: ChatCompletionResult) {

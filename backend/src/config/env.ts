@@ -111,7 +111,17 @@ const envSchema = z.object({
   CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M: z.coerce.number().min(0).default(0.05),
   CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M: z.coerce.number().min(0).default(0.4),
   CHAT_OFF_TOPIC_POLICY: z.enum(['redirect', 'allow']).default('redirect'),
-  CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(600),
+  // Teto de saída do chat. Resposta cortada por este limite (finish_reason=length) gera log chat.generation_truncated.
+  CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(1200),
+  // Fornecedor fixo no OpenRouter (o cache de prompt só vale dentro do mesmo fornecedor). Lista separada por vírgula, ex.: "deepinfra/fp8". Vazio = comportamento atual (sem campo provider).
+  // Com valor: body leva provider.order, allow_fallbacks (padrão false), data_collection=deny, zdr=true (só endpoints de retenção zero) e usage.include.
+  CHAT_AI_PROVIDER_ORDER: z.string().default('').transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  CHAT_AI_PROVIDER_FALLBACKS: z.enum(['true', 'false']).optional().transform((value) => (value === undefined ? undefined : value === 'true')),
+  // Esforço de raciocínio só do chat (ex.: "none" para DeepSeek sem thinking). Vazio = AI_REASONING_EFFORT global, como hoje.
+  CHAT_AI_REASONING_EFFORT: z.enum(['none', 'low', 'medium', 'high']).optional(),
+  // Histórico em blocos: cresce até CHAT_HISTORY_MAX e, ao passar, corta de uma vez para as últimas CHAT_HISTORY_KEEP (o início só muda a cada corte, preservando o cache de prompt).
+  CHAT_HISTORY_MAX: z.coerce.number().int().min(2).max(200).default(40),
+  CHAT_HISTORY_KEEP: z.coerce.number().int().min(1).max(199).default(20),
   CHAT_AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   CHAT_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
