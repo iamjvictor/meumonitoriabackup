@@ -152,6 +152,8 @@ const envSchema = z.object({
   QUESTION_CANDIDATE_CONCURRENCY: z.coerce.number().int().positive().max(8).default(3),
   FLASHCARD_GENERATION_CONCURRENCY: z.coerce.number().int().positive().max(8).default(3),
   CORS_ORIGINS: z.string().default(''),
+  // Saltos de proxy confiáveis à frente da API (Cloud Run = 1). Define qual item do X-Forwarded-For é o IP do cliente; "true" deixaria o cliente forjar o IP.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
   LOAD_TEST_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
   PAYMENTS_PROVIDER: z.enum(['SIMULATED', 'ASAAS']).default('SIMULATED'),
   ASAAS_ENV: z.enum(['sandbox', 'production']).default('sandbox'),

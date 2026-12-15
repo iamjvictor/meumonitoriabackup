@@ -57,8 +57,8 @@ test('busca que falha de vez: loga tipo, código e mensagem sanitizada (sem a pe
 
 test('transitório × permanente: classificação dos erros', () => {
   for (const e of [new TypeError('fetch failed'), Object.assign(new Error('x'), { code: 'EMAXCONNSESSION' }), Object.assign(new Error('x'), { code: 'P1001' }), new StructuredCompletionError('PROVIDER_ERROR', 'x', { model: 'm', statusCode: 503 }),
-    new StructuredCompletionError('EMPTY_RESPONSE', 'x', { model: 'm' }), new StructuredCompletionError('MODEL_OUTPUT_TRUNCATED', 'x', { model: 'm' }), new StructuredCompletionError('RATE_LIMITED', 'x', { model: 'm', statusCode: 429 })]) assert.equal(isTransientError(e), true);
-  for (const e of [new StructuredCompletionError('PROVIDER_ERROR', 'x', { model: 'm', statusCode: 400 }), Object.assign(new Error('x'), { code: '42601' }), new Error('erro de lógica'), null]) assert.equal(isTransientError(e), false);
+    new StructuredCompletionError('EMPTY_RESPONSE', 'x', { model: 'm' }), new StructuredCompletionError('MODEL_OUTPUT_TRUNCATED', 'x', { model: 'm' })]) assert.equal(isTransientError(e), true);
+  for (const e of [new StructuredCompletionError('RATE_LIMITED', 'x', { model: 'm', statusCode: 429 }), new StructuredCompletionError('PROVIDER_ERROR', 'x', { model: 'm', statusCode: 429 }), new StructuredCompletionError('PROVIDER_ERROR', 'x', { model: 'm', statusCode: 400 }), Object.assign(new Error('x'), { code: '42601' }), new Error('erro de lógica'), null]) assert.equal(isTransientError(e), false);
 });
 
 // ---- geração: retry e finish_reason ----
@@ -97,8 +97,9 @@ const build = (knowledge: unknown) => { const history = new History(); const gat
 
 test('busca falhou de vez numa dúvida do tema ("Como calcular mol e massa molar?"): responde sem material em vez de bloquear com 503', async () => {
   for (const message of ['Como calcular mol e massa molar?', 'Explique a segunda lei de Newton', 'Qual a diferença entre soluto e solvente?']) {
-    const { gateway, service } = build(failedKnowledge); const { result } = await captureLogs(() => service.sendMessage({ ...scope, message }));
+    const { gateway, service } = build(failedKnowledge); const { result, logs } = await captureLogs(() => service.sendMessage({ ...scope, message }));
     assert.equal(gateway.calls.length, 1, message); assert.match(result.assistantMessage.content, /^ok:/);
+    const failOpen = logs.filter((l) => l.includes('chat.retrieval_fail_open')); assert.equal(failOpen.length, 1); assert.match(failOpen[0]!, /chat_retrieval_fail_open/);
   }
 });
 
@@ -115,4 +116,11 @@ test('retry transitório genérico: espera ~300 ms e só repete uma vez', async 
   let n = 0; const waits: number[] = [];
   const value = await withTransientRetry(async () => { n += 1; if (n === 1) throw new TypeError('fetch failed'); return 'ok'; }, { wait: async (ms) => { waits.push(ms); } });
   assert.equal(value, 'ok'); assert.deepEqual(waits, [300]);
+});
+
+test('429 do OpenRouter não é repetido (retry pioraria o limite); 5xx, rede e resposta vazia/truncada continuam com 1 retry', async () => {
+  for (const [error, expectedCalls] of [[new StructuredCompletionError('RATE_LIMITED', 'x', { model: 'm', statusCode: 429 }), 1], [new StructuredCompletionError('PROVIDER_ERROR', 'x', { model: 'm', statusCode: 503 }), 2], [new TypeError('fetch failed'), 2], [new StructuredCompletionError('EMPTY_RESPONSE', 'x', { model: 'm' }), 2], [new StructuredCompletionError('MODEL_OUTPUT_TRUNCATED', 'x', { model: 'm' }), 2]] as const) {
+    let n = 0; await assert.rejects(() => withTransientRetry(async () => { n += 1; throw error; }, { wait: async () => undefined }));
+    assert.equal(n, expectedCalls, String((error as { code?: string }).code ?? error));
+  }
 });

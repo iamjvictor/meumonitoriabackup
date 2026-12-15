@@ -69,7 +69,7 @@ import { registerScheduledRoutes } from './core/scheduled/register-scheduled.js'
 
 // Railway terminates HTTPS at the public edge; the Node process listens on HTTP internally.
 const app = Fastify({
-  trustProxy: true,
+  trustProxy: env.TRUST_PROXY_HOPS, // número de saltos (Cloud Run = 1): XFF forjado pelo cliente não vira o IP do limite
   logger: false,
   bodyLimit: 10 * 1024 * 1024, // 10MB limit for uploading base64 avatars
 });

@@ -31,7 +31,7 @@ const REFRESH_TOKEN_FORMAT = /^[A-Za-z0-9._~+/=-]{8,512}$/;
 export const hashRefreshToken = (token: string) => createHash('sha256').update(token).digest('hex');
 export const isRefreshTokenFormatValid = (token: unknown): token is string => typeof token === 'string' && REFRESH_TOKEN_FORMAT.test(token);
 
-type Entry = { session: RefreshedSession | null; at: number; derivedHash: string | null };
+type Entry = { session: RefreshedSession | null; at: number; derivedHash: string | null; unavailable?: boolean };
 const instances = new Set<{ invalidate: (refreshToken: string) => void }>();
 
 /** Chamar no logout: esquece a troca em cache desse refresh token (e a sessão derivada dele) em todas as instâncias do processo. */
@@ -41,12 +41,12 @@ export function invalidateRefreshSessionCache(refreshToken: string | undefined |
 }
 
 export function createSessionRefresh(deps: {
-  refresh: SessionRefresher; now?: () => number; skewMs?: number; successTtlMs?: number; failureTtlMs?: number;
+  refresh: SessionRefresher; now?: () => number; skewMs?: number; successTtlMs?: number; failureTtlMs?: number; unavailableTtlMs?: number;
   isOriginAllowed?: (origin: string) => boolean; log?: LogFn; cacheMax?: number;
   ipExchangeLimit?: { max: number; windowMs: number }; breaker?: { failures: number; windowMs: number; openMs: number };
 }) {
   const now = deps.now ?? (() => Date.now());
-  const skewMs = deps.skewMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000;
+  const skewMs = deps.skewMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000, unavailableTtlMs = deps.unavailableTtlMs ?? 5_000;
   const successTtlMs = Math.min(deps.successTtlMs ?? 10_000, 10_000); // nunca acima do intervalo de reuso do Supabase
   const cacheMax = deps.cacheMax ?? 1_000;
   const ipLimit = deps.ipExchangeLimit ?? { max: 10, windowMs: 60_000 };
@@ -59,7 +59,10 @@ export function createSessionRefresh(deps: {
   let failureTimes: number[] = [];
   let breakerOpenUntil = 0;
 
-  const ttlOf = (entry: Entry) => (entry.session ? successTtlMs : failureTtlMs);
+  const ttlOf = (entry: Entry) => (entry.session ? successTtlMs : entry.unavailable ? unavailableTtlMs : failureTtlMs);
+  const invalidated = new Map<string, number>(); // hashes encerrados no logout: troca em voo que termina depois não volta ao cache
+  const INVALIDATED_MEMORY_MS = 60_000;
+  const wasInvalidated = (hash: string) => { const at = invalidated.get(hash); if (at === undefined) return false; if (now() - at >= INVALIDATED_MEMORY_MS) { invalidated.delete(hash); return false; } return true; };
   function cacheGet(key: string): Entry | undefined {
     const entry = recent.get(key);
     if (!entry) return undefined;
@@ -99,25 +102,29 @@ export function createSessionRefresh(deps: {
     if (running) return running;
     if (now() < breakerOpenUntil) return null;
     if (!ipAllowed(ip)) { log('Limite de trocas por IP excedido', { event: 'auth.session_refresh_ip_limited' }); return null; }
-    const promise = (async () => {
+    const promise = (async (): Promise<{ session: RefreshedSession | null; unavailable: boolean }> => {
       try {
         const session = await deps.refresh(refreshToken);
-        if (!session) { recordFailure(); log('Renovação de sessão recusada', { event: 'auth.session_refresh_failed', code: 'REFRESH_REJECTED', tokenHash: key.slice(0, 12) }); }
-        return session;
+        // token RECUSADO (null) não conta no disjuntor: ele mede a saúde do Supabase, e token inválido é entrada do usuário (já limitada por IP)
+        if (!session) log('Renovação de sessão recusada', { event: 'auth.session_refresh_failed', code: 'REFRESH_REJECTED', tokenHash: key.slice(0, 12) });
+        return { session, unavailable: false };
       } catch (error) {
         recordFailure(); log('Renovação de sessão falhou', { event: 'auth.session_refresh_failed', code: errorCode(error), tokenHash: key.slice(0, 12) });
-        return null;
+        return { session: null, unavailable: true };
       }
-    })().then((session) => {
-      cacheSet(key, { session, at: now(), derivedHash: session ? hashRefreshToken(session.refreshToken) : null });
+    })().then(({ session, unavailable }) => {
+      const derivedHash = session ? hashRefreshToken(session.refreshToken) : null;
+      if (!(wasInvalidated(key) || (derivedHash && wasInvalidated(derivedHash)))) cacheSet(key, { session, at: now(), derivedHash, unavailable });
       return session;
-    }).finally(() => { inflight.delete(key); });
+    }).finally(() => { if (inflight.get(key) === promise) inflight.delete(key); });
     inflight.set(key, promise);
     return promise;
   }
 
   function invalidate(refreshToken: string) {
     const key = hashRefreshToken(refreshToken);
+    invalidated.set(key, now()); inflight.delete(key);
+    if (invalidated.size > 1_000) for (const [hash, at] of invalidated) if (now() - at >= INVALIDATED_MEMORY_MS) invalidated.delete(hash);
     recent.delete(key);
     for (const [entryKey, entry] of recent) if (entry.derivedHash === key) recent.delete(entryKey);
   }

@@ -70,13 +70,13 @@ test('não renova: token válido, Authorization, sem refresh cookie, login/logou
   assert.equal(calls, 0);
 });
 
-test('fail-open: erro do Supabase não bloqueia nem altera cookies (a rota decide o 401) e a falha é lembrada por 60 s', async () => {
+test('fail-open: erro do Supabase não bloqueia nem altera cookies (a rota decide o 401); indisponibilidade é lembrada por 5 s, token recusado por 60 s', async () => {
   let calls = 0; const { app, advance } = await build(async () => { calls += 1; throw new Error('supabase fora'); });
   const header = cookies(null, 'refresh-ruim');
   const r = await get(app, header);
   assert.equal(r.statusCode, 200); assert.equal(r.json().accessCookie, null); assert.equal(setCookies(r).length, 0);
   await get(app, header); assert.equal(calls, 1);
-  advance(61_000); await get(app, header); assert.equal(calls, 2);
+  advance(6_000); await get(app, header); assert.equal(calls, 2); // indisponível: reavalia em ~5 s
   const none = await build(async () => null); assert.equal((await get(none.app, header)).json().accessCookie, null);
 });
 
@@ -111,8 +111,8 @@ test('limite de trocas por IP: o IP acima do teto não chega ao Supabase; outro 
   await get(app, cookies(null, 'refresh-outro-ip-1'), web, '203.0.113.8'); assert.equal(calls, 4);
 });
 
-test('disjuntor global: muitas recusas seguidas abrem o circuito (nenhuma chamada ao Supabase) e fecham depois do período', async () => {
-  let calls = 0; const { app, advance, logs } = await build(async () => { calls += 1; return null; }, { ipExchangeLimit: { max: 1000, windowMs: 60_000 }, breaker: { failures: 5, windowMs: 60_000, openMs: 30_000 } });
+test('disjuntor global: muitas FALHAS DO SUPABASE (exceção/5xx/429) seguidas abrem o circuito (nenhuma chamada ao Supabase) e fecham depois do período', async () => {
+  let calls = 0; const { app, advance, logs } = await build(async () => { calls += 1; throw Object.assign(new Error('x'), { code: 'SESSION_REFRESH_UNAVAILABLE' }); }, { ipExchangeLimit: { max: 1000, windowMs: 60_000 }, breaker: { failures: 5, windowMs: 60_000, openMs: 30_000 } });
   for (let i = 0; i < 12; i += 1) await get(app, cookies(null, `refresh-disj-${i}`), web, `198.51.100.${i}`);
   assert.equal(calls, 5); assert.ok(logs.some((l) => l.details.event === 'auth.session_refresh_breaker_open'));
   advance(31_000); await get(app, cookies(null, 'refresh-disj-depois'), web, '198.51.100.99'); assert.equal(calls, 6);
@@ -162,4 +162,42 @@ test('o hook protege o Supabase sozinho mesmo com o rate limit por rota rodando 
   app.get('/api/v1/protected', async () => ({ ok: true }));
   for (let i = 0; i < 50; i += 1) await app.inject({ method: 'GET', url: '/api/v1/protected', headers: { cookie: cookies(null, `refresh-flood-${i}`), ...web } });
   assert.equal(calls, 5);
+});
+
+test('disjuntor ignora token RECUSADO: flood de tokens inválidos (IPs diferentes) não abre o circuito nem derruba a renovação de quem tem sessão válida', async () => {
+  let calls = 0; const { app, logs } = await build(async (token) => { calls += 1; return token === 'refresh-valido-1' ? fresh() : null; }, { ipExchangeLimit: { max: 1000, windowMs: 60_000 }, breaker: { failures: 5, windowMs: 60_000, openMs: 30_000 } });
+  for (let i = 0; i < 40; i += 1) await get(app, cookies(null, `refresh-lixo-${i}`), web, `192.0.2.${i}`);
+  assert.equal(calls, 40); assert.ok(!logs.some((l) => l.details.event === 'auth.session_refresh_breaker_open'));
+  assert.equal((await get(app, cookies(null, 'refresh-valido-1'), web, '192.0.2.200')).json().accessCookie, fresh().accessToken);
+});
+
+test('logout durante troca em voo: a sessão derivada não volta ao cache e o token encerrado não é reaproveitado', async () => {
+  let calls = 0; let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { app, instance } = await build(async () => { calls += 1; await gate; return fresh(calls); });
+  const header = cookies(null, 'refresh-em-voo');
+  const pending = get(app, header); await new Promise((resolve) => setTimeout(resolve, 20));
+  invalidateRefreshSessionCache('refresh-em-voo'); release(); await pending;
+  assert.equal(instance.cacheSize(), 0);
+  await get(app, header); assert.equal(calls, 2);
+});
+
+test('trustProxy por número de saltos: X-Forwarded-For forjado não vira o IP considerado (nem muda a chave do rate limit)', async () => {
+  const ips: string[] = []; const app = Fastify({ trustProxy: 1 }); await app.register(rateLimit, { max: 3, timeWindow: '1 minute' });
+  app.get('/ip', async (request) => { ips.push(request.ip); return { ok: true }; });
+  const codes: number[] = [];
+  for (let i = 0; i < 5; i += 1) codes.push((await app.inject({ method: 'GET', url: '/ip', remoteAddress: '10.0.0.1', headers: { 'x-forwarded-for': `6.6.6.${i}, 203.0.113.9` } })).statusCode);
+  assert.ok(ips.every((ip) => ip === '203.0.113.9')); // o salto confiável (Cloud Run) anexa o IP real à direita
+  assert.deepEqual(codes, [200, 200, 200, 429, 429]);
+  const outro = await app.inject({ method: 'GET', url: '/ip', remoteAddress: '10.0.0.1', headers: { 'x-forwarded-for': '1.1.1.1, 198.51.100.5' } }); assert.equal(outro.statusCode, 200);
+});
+
+test('servidor usa trustProxy numérico configurável (TRUST_PROXY_HOPS, padrão 1), nunca true', async () => {
+  const { readFileSync } = await import('node:fs');
+  const server = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8'); const env = readFileSync(new URL('../../config/env.ts', import.meta.url), 'utf8');
+  assert.match(server, /trustProxy: env\.TRUST_PROXY_HOPS/); assert.doesNotMatch(server, /trustProxy: true/); assert.match(env, /TRUST_PROXY_HOPS: z\.coerce\.number\(\)\.int\(\)\.min\(0\)\.max\(5\)\.default\(1\)/);
+});
+
+test('Supabase 429/5xx/rede = indisponível (lança, TTL curto); token recusado 4xx = null', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.match(readFileSync(new URL('../../lib/supabase.ts', import.meta.url), 'utf8'), /!error\.status \|\| error\.status === 429 \|\| error\.status >= 500/);
 });

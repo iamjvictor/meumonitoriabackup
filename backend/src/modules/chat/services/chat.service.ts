@@ -178,7 +178,7 @@ export class ChatService {
       // Busca que FALHOU (erro, pooler, indisponível) numa dúvida comum: segue sem material (prompt novo) em vez de bloquear com 503. Sem trecho correspondente mantém o bloqueio de antes.
       const failedOpen = rag.result.retrievalFailed === true && !hardMaterial;
       const materialRequired = failedOpen ? false : (asksForMaterial || Boolean(resolvedContext));
-      if (failedOpen) console.log('[chat.service.ts] [Chat] Busca indisponível; respondendo sem material', { event: 'chat.retrieval_fail_open', requestId: input.requestId ?? null });
+      if (failedOpen) console.log('[chat.service.ts] [Chat] Busca indisponível; respondendo sem material', { event: 'chat.retrieval_fail_open', metric: 'chat_retrieval_fail_open', count: 1, requestId: input.requestId ?? null });
       console.log('[chat.service.ts] [Chat] Material indisponível no contexto', {
         event: 'chat.material_unavailable',
         requestId: input.requestId ?? null,

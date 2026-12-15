@@ -1,11 +1,11 @@
 /**
- * Retry curto só para erro transitório (rede, 5xx/429, timeout de conexão, queda do pooler, resposta vazia ou truncada). Um único retry com espera curta:
+ * Retry curto só para erro transitório (rede, 5xx, timeout de conexão, queda do pooler, resposta vazia ou truncada). Um único retry com espera curta:
  * o objetivo é absorver soluços (ex.: EMAXCONNSESSION, 503 do provedor) sem dobrar a latência de quem falha de verdade.
  */
 export const TRANSIENT_RETRY_DELAY_MS = 300;
 
 const TRANSIENT_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'EMAXCONNSESSION', 'EMAXCONNCLIENT', 'XX000',
-  'P1001', 'P1002', 'P1008', 'P1017', 'P2024', '53300', '53400', '57P01', '57P02', '57P03', '08000', '08003', '08006', 'MODEL_OUTPUT_TRUNCATED', 'EMPTY_RESPONSE', 'RATE_LIMITED']);
+  'P1001', 'P1002', 'P1008', 'P1017', 'P2024', '53300', '53400', '57P01', '57P02', '57P03', '08000', '08003', '08006', 'MODEL_OUTPUT_TRUNCATED', 'EMPTY_RESPONSE']);
 const TRANSIENT_MESSAGE = /connection terminated|connection timeout|timeout exceeded|too many (?:clients|connections)|max(?:imum)? clients|pool|socket hang up|fetch failed|network|temporarily unavailable|server closed the connection|terminating connection/i;
 
 export function errorCode(error: unknown): string {
@@ -18,10 +18,12 @@ export function isTransientError(error: unknown): boolean {
   if (!error) return false;
   if (error instanceof TypeError) return true; // fetch/rede
   const code = errorCode(error);
+  if (code === 'RATE_LIMITED' || code === '429') return false; // 429 do provedor: retry piora o limite
   if (TRANSIENT_CODES.has(code)) return true;
   const details = (error as { details?: { statusCode?: number } }).details;
   const status = Number(details?.statusCode ?? (error as { status?: number }).status ?? (/^\d{3}$/.test(code) ? code : NaN));
-  if (status === 429 || (status >= 500 && status <= 599)) return true;
+  if (status === 429) return false; // 429 do provedor: retry piora o limite
+  if (status >= 500 && status <= 599) return true;
   if (code === 'PROVIDER_ERROR' && !(status >= 400 && status < 500)) return true;
   return error instanceof Error && TRANSIENT_MESSAGE.test(error.message);
 }

@@ -29,7 +29,7 @@ export const sessionRefresher = {
       auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
     });
     const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
-    if (error && (!error.status || error.status >= 500)) throw Object.assign(new Error('SESSION_REFRESH_UNAVAILABLE'), { code: error.code ?? error.name ?? 'UNAVAILABLE' }); // indisponibilidade ≠ token recusado: o log distingue
+    if (error && (!error.status || error.status === 429 || error.status >= 500)) throw Object.assign(new Error('SESSION_REFRESH_UNAVAILABLE'), { code: error.code ?? error.name ?? 'UNAVAILABLE' }); // indisponibilidade (rede, 5xx, 429) ≠ token recusado: o log distingue
     if (error || !data.session) return null;
     return { accessToken: data.session.access_token, refreshToken: data.session.refresh_token, expiresIn: data.session.expires_in };
   },
