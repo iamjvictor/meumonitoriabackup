@@ -48,7 +48,7 @@ test('ranking e experiência: mesmo XP por período (semana, mês, tudo) com des
       const window = resolveXpWindow(period, undefined)!;
       const ranking = await new DailyChallengeRankingRepository().getRanking(ids.m1, window.start, window.end, ids.s, period);
       const card = await new StudentExperienceService().getExperience(ids.sUser, { monitorId: ids.m1, period });
-      const mine = ranking.ranking.find((item) => item.studentId === ids.s)!;
+      const mine = ranking.ranking.find((item) => item.isMe)!;
       assert.equal(card.totalXp, mine.score, `${period}: card ${card.totalXp} × ranking ${mine.score}`);
       assert.equal(ranking.currentStudent.score, mine.score);
       if (period !== 'month') { assert.equal(mine.score, 295, `${period}: XP esperado`); assert.deepEqual(card.breakdown, { dailyChallengeXp: 220, streakBonusXp: 20, practiceXp: 35, simulatedXp: 20, flashcardXp: 20 }); }

@@ -41,6 +41,14 @@ export function resolveXpWindow(period: XpPeriod | undefined, month: string | un
   return { start: new Date(Date.UTC(year, numericMonth - 1, 1, 3, 0, 0, 0)), end: new Date(Date.UTC(year, numericMonth, 1, 3, 0, 0, 0)) };
 }
 
+/** Quantidade de desafios do período, derivada da MESMA janela (semana = 7 dias; mês = dias do mês); 'all' não tem janela: o chamador conta no banco. Antes semana era 7 fixo e mês contava linhas do banco (7 × 0 num monitor sem atividade). */
+export function xpWindowChallengeDays(period: XpPeriod | undefined, window: { start?: Date; end?: Date }): number | null {
+  if (period === 'all') return null;
+  if (period === 'week') return 7;
+  if (!window.start || !window.end) return null;
+  return Math.round((window.end.getTime() - window.start.getTime()) / (24 * 60 * 60 * 1000));
+}
+
 export type XpActivity = {
   dailyChallengesAnswered: number; dailyChallengesCorrect: number; dailyChallengeCorrectDates: Set<string>;
   practiceAnswered: number; practiceCorrect: number; simulatedAnswered: number; simulatedCorrect: number; flashcardsReviewed: number;

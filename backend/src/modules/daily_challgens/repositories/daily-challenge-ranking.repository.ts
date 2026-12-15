@@ -1,5 +1,7 @@
 import { prisma } from '../../../lib/prisma.js';
-import { calculateStreakStats, computeXp, newXpActivity } from '../../student-experience/student-xp.js';
+import { env } from '../../../config/env.js';
+import { displayName, isTestAccountEmail, opaqueParticipantId, parseTestAccountDomains } from '../../student-experience/ranking-privacy.js';
+import { calculateStreakStats, computeXp, newXpActivity, xpWindowChallengeDays } from '../../student-experience/student-xp.js';
 
 export type DailyChallengeRankingAttempt = {
   studentId: string;
@@ -62,8 +64,11 @@ export function buildDailyChallengeRanking(
   currentStudentId: string,
   questionAttempts: QuestionAttemptRankingItem[] = [],
   flashcardLogs: FlashcardLogRankingItem[] = [],
-  totalChallenges = 0
+  totalChallenges = 0,
+  options: { testDomains?: string[]; idScope?: string } = {}
 ) {
+  const testDomains = options.testDomains ?? parseTestAccountDomains(env.TEST_ACCOUNT_EMAIL_DOMAINS);
+  const idScope = options.idScope ?? 'ranking';
   type Aggregate = {
     studentId: string;
     fullName: string | null;
@@ -88,23 +93,26 @@ export function buildDailyChallengeRanking(
 
   const aggregates = new Map<string, Aggregate>();
 
+  const newAggregate = (studentId: string, student: { fullName: string | null; email: string | null; avatarUrl: string | null }): Aggregate => ({
+    studentId,
+    fullName: student.fullName,
+    email: student.email,
+    avatarUrl: student.avatarUrl,
+    dailyChallengesTotal: 0,
+    dailyChallengesCorrect: 0,
+    dailyChallengeCorrectDates: new Set<string>(),
+    practiceAnswered: 0,
+    practiceCorrect: 0,
+    simulatedAnswered: 0,
+    simulatedCorrect: 0,
+    flashcardsReviewed: 0,
+  });
   const getOrCreate = (studentId: string, student: { fullName: string | null; email: string | null; avatarUrl: string | null }) => {
+    // conta de teste/seed (domínio configurado) não participa do ranking (agregado descartável, nunca entra em `aggregates`); o aluno atual nunca é descartado por isto
+    if (studentId !== currentStudentId && isTestAccountEmail(student.email, testDomains)) return newAggregate(studentId, student);
     let aggregate = aggregates.get(studentId);
     if (!aggregate) {
-      aggregate = {
-        studentId,
-        fullName: student.fullName,
-        email: student.email,
-        avatarUrl: student.avatarUrl,
-        dailyChallengesTotal: 0,
-        dailyChallengesCorrect: 0,
-        dailyChallengeCorrectDates: new Set<string>(),
-        practiceAnswered: 0,
-        practiceCorrect: 0,
-        simulatedAnswered: 0,
-        simulatedCorrect: 0,
-        flashcardsReviewed: 0,
-      };
+      aggregate = newAggregate(studentId, student);
       aggregates.set(studentId, aggregate);
     }
     return aggregate;
@@ -155,9 +163,9 @@ export function buildDailyChallengeRanking(
     const score = scoreOf(aggregate);
     return {
       rank,
-      studentId: aggregate.studentId,
-      fullName: aggregate.fullName,
-      email: aggregate.email,
+      participantId: opaqueParticipantId(idScope, aggregate.studentId),
+      isMe: aggregate.studentId === currentStudentId,
+      fullName: displayName(aggregate.fullName),
       avatarUrl: aggregate.avatarUrl,
       score,
       correctAnswers: aggregate.dailyChallengesCorrect,
@@ -177,12 +185,12 @@ export function buildDailyChallengeRanking(
   const ranking = sorted.map((aggregate, index) => toParticipant(aggregate, index + 1));
   const currentAggregate = aggregates.get(currentStudentId);
   const currentStudent = currentAggregate
-    ? toParticipant(currentAggregate, ranking.find((item) => item.studentId === currentStudentId)?.rank ?? 0)
+    ? toParticipant(currentAggregate, ranking.find((item) => item.isMe)?.rank ?? 0)
     : {
         rank: 0,
-        studentId: currentStudentId,
+        participantId: opaqueParticipantId(idScope, currentStudentId),
+        isMe: true,
         fullName: null,
-        email: null,
         avatarUrl: null,
         score: 0,
         correctAnswers: 0,
@@ -203,22 +211,9 @@ export class DailyChallengeRankingRepository {
       ...(end ? { lt: end } : {}),
     } : undefined;
 
-    let totalChallengesPromise: Promise<number>;
-    if (period === 'week') {
-      totalChallengesPromise = Promise.resolve(7);
-    } else if (period === 'all') {
-      totalChallengesPromise = prisma.dailyChallenge.count({
-        where: { monitorId },
-      });
-    } else {
-      // period === 'month' or default
-      totalChallengesPromise = prisma.dailyChallenge.count({
-        where: {
-          monitorId,
-          ...(dateClause ? { challengeDate: dateClause } : {}),
-        },
-      });
-    }
+    // Mesma janela do card de experiência: semana = 7, mês = dias do mês; só 'all' (sem janela) conta os desafios do monitor no banco.
+    const windowDays = xpWindowChallengeDays(period, { start, end });
+    const totalChallengesPromise: Promise<number> = windowDays !== null ? Promise.resolve(windowDays) : prisma.dailyChallenge.count({ where: { monitorId, ...(dateClause ? { challengeDate: dateClause } : {}) } });
 
     const [attempts, questionAttempts, flashcardLogs, totalChallenges] = await Promise.all([
       prisma.dailyChallengeAttempt.findMany({
@@ -262,7 +257,7 @@ export class DailyChallengeRankingRepository {
       }),
       totalChallengesPromise,
     ]);
-    return buildDailyChallengeRanking(attempts, currentStudentId ?? '', questionAttempts, flashcardLogs, totalChallenges);
+    return buildDailyChallengeRanking(attempts, currentStudentId ?? '', questionAttempts, flashcardLogs, totalChallenges, { idScope: `${monitorId}|${period ?? 'month'}` });
   }
 
   async getDashboardSummary(input: {
@@ -276,7 +271,7 @@ export class DailyChallengeRankingRepository {
   }) {
     if (input.monitorIds.length === 0) {
       return {
-        currentStudent: { rank: 0, studentId: input.currentStudentId, fullName: null, email: null, avatarUrl: null, score: 0, correctAnswers: 0, totalAnswered: 0, accuracy: 0, streakDays: 0 },
+        currentStudent: { rank: 0, participantId: opaqueParticipantId('dashboard', input.currentStudentId), isMe: true, fullName: null, avatarUrl: null, score: 0, correctAnswers: 0, totalAnswered: 0, accuracy: 0, streakDays: 0 },
         challengeDays: buildChallengeDays([], input.dayKeys),
       };
     }
@@ -321,7 +316,7 @@ export class DailyChallengeRankingRepository {
         select,
       }),
     ]);
-    const ranking = buildDailyChallengeRanking(rankingAttempts, input.currentStudentId, questionAttempts, flashcardLogs);
+    const ranking = buildDailyChallengeRanking(rankingAttempts, input.currentStudentId, questionAttempts, flashcardLogs, 0, { idScope: 'dashboard' });
     return { currentStudent: ranking.currentStudent, challengeDays: buildChallengeDays(recentAttempts, input.dayKeys) };
   }
 }
