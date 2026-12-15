@@ -261,8 +261,9 @@ export const corsAllowedHeaders = [
 
 export function isCorsOriginAllowed(origin: string): boolean {
   const normalized = normalizeCorsOrigin(origin);
+  // localhost só em desenvolvimento/teste: em produção/hmg um site local não pode ser origem com credenciais.
   return (
     corsOrigins.includes(normalized) ||
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)
+    (env.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized))
   );
 }

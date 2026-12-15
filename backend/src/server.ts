@@ -79,12 +79,12 @@ app.addHook('onRequest', createCorsOriginGuard(isCorsOriginAllowed));
 
 await app.register(helmet);
 await app.register(cookie);
-const sessionRefresh = createSessionRefresh({ refresh: (refreshToken) => sessionRefresher.refresh(refreshToken) });
-app.addHook('onRequest', sessionRefresh.hook); // renova a sessão por cookie antes da autenticação das rotas
+await app.register(rateLimit, { max: env.LOAD_TEST_RATE_LIMIT_MAX, timeWindow: '1 minute' }); // ANTES da rota de refresh: o plugin só limita rotas registradas depois dele
+const sessionRefresh = createSessionRefresh({ refresh: (refreshToken) => sessionRefresher.refresh(refreshToken), isOriginAllowed: isCorsOriginAllowed });
+app.addHook('onRequest', sessionRefresh.hook); // renova a sessão por cookie antes da autenticação; tem limite por IP e disjuntor próprios (hook de app roda antes do rate limit por rota)
 app.post('/api/v1/auth/refresh', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, sessionRefresh.refreshRoute);
 await app.register(multipart, { limits: { fileSize: 500 * 1024 * 1024, files: 1 } });
 await app.register(cors, createCorsOptions(isCorsOriginAllowed, corsAllowedHeaders));
-await app.register(rateLimit, { max: env.LOAD_TEST_RATE_LIMIT_MAX, timeWindow: '1 minute' });
 app.setErrorHandler(createErrorHandler());
 
 app.get('/health', async () => ({ status: 'ok' }));

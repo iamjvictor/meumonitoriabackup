@@ -4,41 +4,131 @@
  *
  * onRequest global, ANTES da autenticação das rotas: se não há cabeçalho Authorization, existe o cookie de refresh e o cookie de acesso falta ou vence em
  * até `skewMs`, troca o refresh token por uma sessão nova, devolve os dois cookies novos e deixa a requisição seguir já com o token novo.
- * - o Supabase rotaciona o refresh token: requisições paralelas com o MESMO refresh token compartilham uma única troca (voo único) e, por 30 s,
- *   as que chegarem com o cookie antigo reaproveitam o resultado (o navegador ainda não aplicou o Set-Cookie);
- * - falha na troca (refresh inválido/expirado/indisponível) não bloqueia nada: a rota responde 401 como antes; falha é lembrada por 60 s para não
- *   martelar o Supabase.
+ *
+ * Proteções (cada uma tem teste):
+ * - ORDEM: hooks de aplicação rodam antes do rate limit global por rota; por isso o hook tem o próprio limite de trocas por IP e um disjuntor global,
+ *   e só chama o Supabase com refresh token de formato válido. A rota POST /auth/refresh usa o rate limit do plugin (registrado antes dela).
+ * - ORIGEM: front (www.meumonitoria.com.br) e API (run.app) são sites diferentes, então o cookie é SameSite=None. Para a renovação não virar CSRF/
+ *   amplificador, o hook só renova com Sec-Fetch-Site same-origin/same-site OU Origin permitida; a rota /auth/refresh exige Origin permitida.
+ * - CACHE: chave = sha256 do refresh token (o token cru nunca fica em memória de cache nem em log), LRU com teto fixo e TTL de 10 s (= intervalo de
+ *   reuso do Supabase; acima disso seria repetir token já rotacionado). `invalidate` no logout apaga a entrada e a sessão derivada dela.
+ *   O cache é por processo: com mais de uma réplica (hoje maxScale=1) mover para Redis com a mesma chave hasheada.
+ * - falha na troca (refresh inválido/expirado/indisponível) não bloqueia nada: a rota responde 401 como antes; falha é lembrada por 60 s.
  */
+import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
 import { getTokenExpirationMs } from './auth.middleware.js';
 
 export type RefreshedSession = { accessToken: string; refreshToken: string; expiresIn: number };
 export type SessionRefresher = (refreshToken: string) => Promise<RefreshedSession | null>;
+type LogFn = (message: string, details: Record<string, unknown>) => void;
 
 const SKIP_PATHS = new Set(['/api/v1/auth/login', '/api/v1/auth/logout', '/api/v1/auth/signup', '/api/v1/auth/refresh']);
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+const REFRESH_TOKEN_FORMAT = /^[A-Za-z0-9._~+/=-]{8,512}$/;
 
-export function createSessionRefresh(deps: { refresh: SessionRefresher; now?: () => number; skewMs?: number; successTtlMs?: number; failureTtlMs?: number }) {
+export const hashRefreshToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export const isRefreshTokenFormatValid = (token: unknown): token is string => typeof token === 'string' && REFRESH_TOKEN_FORMAT.test(token);
+
+type Entry = { session: RefreshedSession | null; at: number; derivedHash: string | null };
+const instances = new Set<{ invalidate: (refreshToken: string) => void }>();
+
+/** Chamar no logout: esquece a troca em cache desse refresh token (e a sessão derivada dele) em todas as instâncias do processo. */
+export function invalidateRefreshSessionCache(refreshToken: string | undefined | null) {
+  if (!refreshToken) return;
+  for (const instance of instances) instance.invalidate(refreshToken);
+}
+
+export function createSessionRefresh(deps: {
+  refresh: SessionRefresher; now?: () => number; skewMs?: number; successTtlMs?: number; failureTtlMs?: number;
+  isOriginAllowed?: (origin: string) => boolean; log?: LogFn; cacheMax?: number;
+  ipExchangeLimit?: { max: number; windowMs: number }; breaker?: { failures: number; windowMs: number; openMs: number };
+}) {
   const now = deps.now ?? (() => Date.now());
-  const skewMs = deps.skewMs ?? 30_000, successTtlMs = deps.successTtlMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000;
+  const skewMs = deps.skewMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000;
+  const successTtlMs = Math.min(deps.successTtlMs ?? 10_000, 10_000); // nunca acima do intervalo de reuso do Supabase
+  const cacheMax = deps.cacheMax ?? 1_000;
+  const ipLimit = deps.ipExchangeLimit ?? { max: 10, windowMs: 60_000 };
+  const breakerConfig = deps.breaker ?? { failures: 30, windowMs: 60_000, openMs: 30_000 };
+  const isOriginAllowed = deps.isOriginAllowed ?? (() => false);
+  const log: LogFn = deps.log ?? ((message, details) => console.warn(message, details));
   const inflight = new Map<string, Promise<RefreshedSession | null>>();
-  const recent = new Map<string, { session: RefreshedSession | null; at: number }>();
+  const recent = new Map<string, Entry>(); // ordem de inserção = LRU (get refaz a posição)
+  const ipHits = new Map<string, { count: number; resetAt: number }>();
+  let failureTimes: number[] = [];
+  let breakerOpenUntil = 0;
 
-  async function exchange(refreshToken: string): Promise<RefreshedSession | null> {
-    const cached = recent.get(refreshToken);
-    if (cached && now() - cached.at < (cached.session ? successTtlMs : failureTtlMs)) return cached.session;
-    const running = inflight.get(refreshToken);
+  const ttlOf = (entry: Entry) => (entry.session ? successTtlMs : failureTtlMs);
+  function cacheGet(key: string): Entry | undefined {
+    const entry = recent.get(key);
+    if (!entry) return undefined;
+    if (now() - entry.at >= ttlOf(entry)) { recent.delete(key); return undefined; }
+    recent.delete(key); recent.set(key, entry);
+    return entry;
+  }
+  function cacheSet(key: string, entry: Entry) {
+    recent.delete(key); recent.set(key, entry);
+    while (recent.size > cacheMax) { const oldest = recent.keys().next().value; if (oldest === undefined) break; recent.delete(oldest); }
+  }
+  function ipAllowed(ip: string): boolean {
+    const current = now();
+    if (ipHits.size > 10_000) for (const [key, hit] of ipHits) if (hit.resetAt <= current) ipHits.delete(key);
+    if (ipHits.size > 10_000) ipHits.clear();
+    const hit = ipHits.get(ip);
+    if (!hit || hit.resetAt <= current) { ipHits.set(ip, { count: 1, resetAt: current + ipLimit.windowMs }); return true; }
+    hit.count += 1;
+    return hit.count <= ipLimit.max;
+  }
+  function recordFailure() {
+    const current = now();
+    failureTimes = failureTimes.filter((time) => current - time < breakerConfig.windowMs); failureTimes.push(current);
+    if (failureTimes.length >= breakerConfig.failures && breakerOpenUntil <= current) {
+      breakerOpenUntil = current + breakerConfig.openMs; failureTimes = [];
+      log('Disjuntor da renovação de sessão aberto', { event: 'auth.session_refresh_breaker_open', openMs: breakerConfig.openMs });
+    }
+  }
+  const errorCode = (error: unknown) => { const e = error as { code?: unknown; name?: unknown } | null; return typeof e?.code === 'string' || typeof e?.code === 'number' ? String(e.code) : typeof e?.name === 'string' ? e.name : 'UNKNOWN'; };
+
+  /** Retorna a sessão nova, ou null (sem chamar o Supabase quando: IP acima do limite, disjuntor aberto). Só o chamador valida formato/origem. */
+  async function exchange(refreshToken: string, ip: string): Promise<RefreshedSession | null> {
+    const key = hashRefreshToken(refreshToken);
+    const cached = cacheGet(key);
+    if (cached) return cached.session;
+    const running = inflight.get(key);
     if (running) return running;
+    if (now() < breakerOpenUntil) return null;
+    if (!ipAllowed(ip)) { log('Limite de trocas por IP excedido', { event: 'auth.session_refresh_ip_limited' }); return null; }
     const promise = (async () => {
-      try { return await deps.refresh(refreshToken); } catch { return null; }
+      try {
+        const session = await deps.refresh(refreshToken);
+        if (!session) { recordFailure(); log('Renovação de sessão recusada', { event: 'auth.session_refresh_failed', code: 'REFRESH_REJECTED', tokenHash: key.slice(0, 12) }); }
+        return session;
+      } catch (error) {
+        recordFailure(); log('Renovação de sessão falhou', { event: 'auth.session_refresh_failed', code: errorCode(error), tokenHash: key.slice(0, 12) });
+        return null;
+      }
     })().then((session) => {
-      recent.set(refreshToken, { session, at: now() });
-      if (recent.size > 5_000) for (const [key, value] of recent) if (now() - value.at > failureTtlMs) recent.delete(key);
+      cacheSet(key, { session, at: now(), derivedHash: session ? hashRefreshToken(session.refreshToken) : null });
       return session;
-    }).finally(() => { inflight.delete(refreshToken); });
-    inflight.set(refreshToken, promise);
+    }).finally(() => { inflight.delete(key); });
+    inflight.set(key, promise);
     return promise;
+  }
+
+  function invalidate(refreshToken: string) {
+    const key = hashRefreshToken(refreshToken);
+    recent.delete(key);
+    for (const [entryKey, entry] of recent) if (entry.derivedHash === key) recent.delete(entryKey);
+  }
+  instances.add({ invalidate });
+
+  /** Origem confiável para renovar: mesmo site (Sec-Fetch-Site) ou Origin na lista do CORS. */
+  function isTrustedRequest(request: FastifyRequest): boolean {
+    const site = request.headers['sec-fetch-site'];
+    if (site === 'same-origin' || site === 'same-site') return true;
+    const origin = request.headers.origin;
+    return typeof origin === 'string' && origin !== '' && isOriginAllowed(origin);
   }
 
   function setSessionCookies(request: FastifyRequest, reply: FastifyReply, session: RefreshedSession) {
@@ -54,27 +144,32 @@ export function createSessionRefresh(deps: { refresh: SessionRefresher; now?: ()
     const path = request.url.split('?')[0] ?? '';
     if (!path.startsWith('/api/v1/') || SKIP_PATHS.has(path)) return;
     const refreshToken = request.cookies?.mm_refresh_token;
-    if (!refreshToken) return;
+    if (!isRefreshTokenFormatValid(refreshToken)) return;
     const accessToken = request.cookies.mm_access_token;
     if (accessToken) {
       const expiresAt = getTokenExpirationMs(accessToken);
       if (expiresAt === null || expiresAt - now() > skewMs) return; // token válido (ou ilegível: deixa a autenticação decidir)
     }
-    const session = await exchange(refreshToken);
+    if (!isTrustedRequest(request)) return;
+    const session = await exchange(refreshToken, request.ip);
     if (!session) return;
     setSessionCookies(request, reply, session);
   }
 
-  /** POST /api/v1/auth/refresh: renovação explícita (clientes que guardam o token em localStorage/Authorization e não passam pelo hook). 200 com o token novo ou 401. */
+  /** POST /api/v1/auth/refresh: renovação explícita (clientes com token em localStorage/Authorization). Exige Origin permitida. 200, 401 ou 403. */
   async function refreshRoute(request: FastifyRequest, reply: FastifyReply) {
+    const origin = request.headers.origin;
+    if (typeof origin !== 'string' || !origin || !isOriginAllowed(origin)) {
+      return reply.code(403).send({ error: 'ORIGIN_NOT_ALLOWED', message: 'Origem não permitida.' });
+    }
     const refreshToken = request.cookies?.mm_refresh_token;
-    const session = refreshToken ? await exchange(refreshToken) : null;
+    const session = isRefreshTokenFormatValid(refreshToken) ? await exchange(refreshToken, request.ip) : null;
     if (!session) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessão expirada. Entre novamente.' });
     setSessionCookies(request, reply, session);
     return reply.send({ data: { accessToken: session.accessToken, expiresIn: session.expiresIn } });
   }
 
-  return { hook: sessionRefreshHook, refreshRoute };
+  return { hook: sessionRefreshHook, refreshRoute, invalidate, cacheSize: () => recent.size };
 }
 
 export function createSessionRefreshHook(deps: Parameters<typeof createSessionRefresh>[0]) { return createSessionRefresh(deps).hook; }

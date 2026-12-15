@@ -7,6 +7,7 @@ import { AuthRepository } from '../repositories/auth.repository.js';
 import { AuthService } from '../services/auth.service.js';
 import { authMiddleware, getRequestAccessToken } from '../middleware/auth.middleware.js';
 import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
+import { invalidateRefreshSessionCache } from '../middleware/session-refresh.hook.js';
 import { revokeCurrentSession, SessionRevocationUnavailableError } from '../services/session-revocation.service.js';
 import { AppError } from '../core/errors/app-error.js';
 import { LoginController } from '../controllers/login.controller.js';
@@ -38,6 +39,7 @@ export async function authRoutes(app: FastifyInstance) {
       });
     }
 
+    invalidateRefreshSessionCache(request.cookies.mm_refresh_token); // esquece a troca em cache: o token antigo não pode reabrir a sessão encerrada
     const cookieOptions = { ...sessionCookieOptions(request), httpOnly: true };
     reply.clearCookie('mm_access_token', cookieOptions);
     reply.clearCookie('mm_refresh_token', cookieOptions);
