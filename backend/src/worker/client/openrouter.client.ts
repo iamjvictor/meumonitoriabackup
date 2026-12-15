@@ -1,9 +1,12 @@
 import { env } from '../../config/env.js';
 import { aiModels } from '../../config/ai-models.config.js';
+import { zdrProviderPreferences } from '../../config/openrouter-provider.js';
 
 const EMBEDDINGS_URL = 'https://openrouter.ai/api/v1/embeddings';
 
 type EmbeddingResponse = {
+  /** Fornecedor que atendeu (OpenRouter devolve no corpo). */
+  provider?: string;
   data?: Array<{
     index: number;
     embedding: number[];
@@ -211,12 +214,15 @@ export class OpenRouterClient {
           input,
           dimensions: env.OPENROUTER_EMBEDDING_DIMENSIONS,
           encoding_format: 'float',
+          // Texto do aluno/documento: só fornecedores ZDR, sem coleta de dados; ordem e fallback por env.
+          provider: zdrProviderPreferences({ order: env.OPENROUTER_EMBEDDING_PROVIDER_ORDER, allowFallbacks: env.OPENROUTER_EMBEDDING_PROVIDER_FALLBACKS }),
         }),
       });
 
       console.log('Resposta recebida do OpenRouter', {
         event: 'monitor.embedding_http_response_received',
         statusCode: response.status,
+        providerOrder: env.OPENROUTER_EMBEDDING_PROVIDER_ORDER,
         ok: response.ok,
         durationMs: Date.now() - requestStartedAt,
       });
@@ -249,6 +255,8 @@ export class OpenRouterClient {
       console.log('Embeddings recebidos do OpenRouter', {
         event: 'monitor.embedding_request_completed',
         model: env.OPENROUTER_EMBEDDING_MODEL,
+        provider: typeof payload.provider === 'string' ? payload.provider : null,
+        durationMs: Date.now() - requestStartedAt,
         embeddingCount: embeddings.length,
         dimensions: embeddings[0]?.length || 0,
         promptTokens: payload.usage?.prompt_tokens,

@@ -24,6 +24,8 @@ export type KnowledgeRetrievalChatOptions = {
   minScore?: number | null;
   /** R3: 'exclude' descarta trechos marcados na ingestão; 'neutralize' (padrão) só repassa a flag. */
   suspiciousChunks?: 'neutralize' | 'exclude';
+  /** Timeout por tentativa do embedding (padrão 6 s, 3,5 s, 2,5 s). A rota passa a 1ª pela env CHAT_RAG_EMBEDDING_TIMEOUT_MS. */
+  embeddingTimeoutsMs?: readonly number[];
 };
 
 class RetrievalTimeoutError extends Error {
@@ -191,7 +193,8 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
   }
 
   private async embed(query: string, requestId?: string): Promise<{ embedding: number[] | null; reason?: string }> {
-    for (const [index, timeoutMs] of EMBEDDING_ATTEMPT_TIMEOUTS_MS.entries()) {
+    const timeouts = this.options.embeddingTimeoutsMs?.length ? this.options.embeddingTimeoutsMs : EMBEDDING_ATTEMPT_TIMEOUTS_MS;
+    for (const [index, timeoutMs] of timeouts.entries()) {
       const attempt = index + 1;
       const startedAt = Date.now();
       console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding semântico iniciado', {
@@ -207,7 +210,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         return { embedding };
       } catch (error) {
         const reason = embeddingFailure(error);
-        const retry = reason !== 'PROVIDER_REJECTED' && attempt < EMBEDDING_ATTEMPT_TIMEOUTS_MS.length;
+        const retry = reason !== 'PROVIDER_REJECTED' && attempt < timeouts.length;
         console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Embedding indisponível', {
           event: reason === 'TIMEOUT' ? 'chat.rag_embedding_timeout' : 'chat.rag_embedding_failed',
           requestId: requestId ?? null, attempt, reason, retry, timeoutMs, durationMs: Date.now() - startedAt,
