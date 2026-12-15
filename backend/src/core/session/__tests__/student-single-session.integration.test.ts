@@ -211,6 +211,16 @@ test('sessão única do aluno com Redis real', { skip }, async (t) => {
     assert.equal((await ctx.app.inject({ method: 'GET', url: `${nativeB.pathname}${nativeB.search}` })).statusCode, 200);
   });
 
+  await t.test('A7 (lado do backend): duas abas renovam juntas com o MESMO cookie → as duas recebem a mesma sessão, nenhuma cai', async () => {
+    const aluno = ctx.addAccount('student'); keysToClean.push(ctx.guard.key(aluno.id));
+    const a = await ctx.login(aluno.email);
+    const [tab1, tab2] = await Promise.all([ctx.refreshRoute(a.refresh), ctx.refreshRoute(a.refresh)]);
+    assert.equal(tab1.statusCode, 200); assert.equal(tab2.statusCode, 200);
+    assert.equal(tab1.json().data.accessToken, tab2.json().data.accessToken, 'troca em voo único: mesmo token para as duas abas');
+    assert.equal((await ctx.get('/api/v1/student/dashboard', tab2.json().data.accessToken)).statusCode, 200);
+    assert.equal((await ctx.get('/api/v1/student/dashboard', a.access)).statusCode, 200, 'token anterior da mesma sessão continua válido até vencer');
+  });
+
   await t.test('R7: logout apaga a sessão ativa só se for a do logout', async () => {
     const aluno = ctx.addAccount('student'); keysToClean.push(ctx.guard.key(aluno.id));
     const a = await ctx.login(aluno.email);
