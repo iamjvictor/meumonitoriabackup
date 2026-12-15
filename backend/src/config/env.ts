@@ -96,6 +96,8 @@ const envSchema = z.object({
   OPENROUTER_QUESTION_MODEL: z.string().min(1),
   OPENROUTER_STRUCTURED_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   CHAT_AI_MODEL: z.string().min(1).optional(),
+  // Pergunta sem evidência e fora do tema do monitor: 'redirect' responde curto sem chamar o modelo; 'allow' mantém o comportamento antigo.
+  CHAT_OFF_TOPIC_POLICY: z.enum(['redirect', 'allow']).default('redirect'),
   CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(600),
   CHAT_AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   CHAT_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),

@@ -11,6 +11,8 @@ import type { ChatHistoryPort } from './ports/chat-history.port.js';
 import type { ChatKnowledgePort } from './rag/ports/chat-knowledge.port.js';
 import type { ChatEvidenceCachePort } from './rag/ports/question-evidence.port.js';
 import { ChatRagService } from './rag/services/chat-rag.service.js';
+import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
+import { env } from '../../config/env.js';
 
 export type ChatModuleDependencies = {
   access: ChatAccessPort;
@@ -100,6 +102,8 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       undefined,
       undefined,
       createPrismaMaterialPresence(),
+      createPrismaChatTheme(),
+      env.CHAT_OFF_TOPIC_POLICY,
     ),
   );
 }
