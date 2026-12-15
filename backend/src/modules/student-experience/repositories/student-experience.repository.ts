@@ -44,6 +44,19 @@ export class StudentExperienceRepository {
     });
   }
 
+  /** Desafio diário do aluno (mesma fonte do ranking), filtrando o monitor pelo desafio. */
+  async getDailyChallengeAttempts(filter: ExperienceFilter) {
+    return prisma.dailyChallengeAttempt.findMany({
+      where: {
+        studentId: filter.studentId,
+        ...(filter.monitorId ? { dailyChallenge: { monitorId: filter.monitorId } } : {}),
+        ...((filter.startDate || filter.endDate) ? { answeredAt: { ...(filter.startDate ? { gte: filter.startDate } : {}), ...(filter.endDate ? { lt: filter.endDate } : {}) } } : {}),
+      },
+      select: { isCorrect: true, answeredAt: true },
+      orderBy: { answeredAt: 'asc' },
+    });
+  }
+
   async getFlashcardReviewLogs(filter: ExperienceFilter) {
     const whereClause: Record<string, unknown> = {
       studentId: filter.studentId,

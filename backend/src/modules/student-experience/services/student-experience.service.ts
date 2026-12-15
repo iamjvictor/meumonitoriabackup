@@ -1,4 +1,5 @@
 import { StudentExperienceRepository, type ExperienceFilter } from '../repositories/student-experience.repository.js';
+import { XP_PER_LEVEL, addDailyChallengeAttempt, addFlashcardReview, addQuestionAttempt, calculateStreakStats, computeXp, newXpActivity, resolveXpWindow } from '../student-xp.js';
 
 export type ExperienceCounts = {
   dailyChallengesAnswered: number;
@@ -32,161 +33,47 @@ export type ExperienceResult = {
   breakdown: ExperienceBreakdown;
 };
 
-const TIME_ZONE = 'America/Sao_Paulo';
-
-function formatDateKey(date: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
-}
-
-export function calculateStreakStats(dateKeys: Set<string>): {
-  currentStreak: number;
-  longestStreak: number;
-  bonusDays: number;
-  bonusXp: number;
-} {
-  if (dateKeys.size === 0) {
-    return { currentStreak: 0, longestStreak: 0, bonusDays: 0, bonusXp: 0 };
-  }
-
-  const sortedDates = [...dateKeys].sort();
-  let longest = 0;
-  let current = 0;
-  let totalBonusDays = 0;
-  let previous: Date | null = null;
-
-  for (const value of sortedDates) {
-    const date = new Date(`${value}T00:00:00.000Z`);
-    const isConsecutive = previous !== null && date.getTime() - previous.getTime() === 86_400_000;
-    if (isConsecutive) {
-      current += 1;
-      totalBonusDays += 1;
-    } else {
-      current = 1;
-    }
-    longest = Math.max(longest, current);
-    previous = date;
-  }
-
-  return {
-    currentStreak: current,
-    longestStreak: longest,
-    bonusDays: totalBonusDays,
-    bonusXp: totalBonusDays * 20,
-  };
-}
+export { calculateStreakStats };
 
 export function calculateConsecutiveStreak(dateKeys: Set<string>): number {
   return calculateStreakStats(dateKeys).longestStreak;
 }
 
+/**
+ * XP e contagens do aluno a partir dos registros do período. `dailyAttempts` (DailyChallengeAttempt) é a fonte do desafio diário, a mesma do ranking;
+ * sem ele (testes antigos/chamadas legadas) o desafio sai das tentativas de questão em modo DAILY_CHALLENGE.
+ */
 export function computeExperienceFromData(
   questionAttempts: Array<{ mode: string; isCorrect: boolean; answeredAt: Date }>,
-  flashcardLogs: Array<{ rating: string; reviewedAt: Date }>
+  flashcardLogs: Array<{ rating: string; reviewedAt: Date }>,
+  dailyAttempts?: Array<{ isCorrect: boolean; answeredAt: Date }>
 ): ExperienceResult {
-  let dailyChallengesAnswered = 0;
-  let dailyChallengesCorrect = 0;
-  let practiceAnswered = 0;
-  let practiceCorrect = 0;
-  let simulatedAnswered = 0;
-  let simulatedCorrect = 0;
-  const activeDates = new Set<string>();
-  const dailyChallengeCorrectDates = new Set<string>();
-
-  for (const attempt of questionAttempts) {
-    if (attempt.mode === 'DAILY_CHALLENGE') {
-      dailyChallengesAnswered += 1;
-      if (attempt.isCorrect) {
-        dailyChallengesCorrect += 1;
-        const key = formatDateKey(attempt.answeredAt);
-        activeDates.add(key);
-        dailyChallengeCorrectDates.add(key);
-      }
-    } else if (attempt.mode === 'SIMULATED') {
-      simulatedAnswered += 1;
-      if (attempt.isCorrect) {
-        simulatedCorrect += 1;
-      }
-      activeDates.add(formatDateKey(attempt.answeredAt));
-    } else {
-      // PRACTICE mode (default)
-      practiceAnswered += 1;
-      if (attempt.isCorrect) {
-        practiceCorrect += 1;
-      }
-      activeDates.add(formatDateKey(attempt.answeredAt));
-    }
-  }
-
-  let flashcardsReviewed = 0;
+  const activity = newXpActivity();
+  for (const attempt of dailyAttempts ?? questionAttempts.filter((item) => item.mode === 'DAILY_CHALLENGE')) addDailyChallengeAttempt(activity, attempt);
+  for (const attempt of questionAttempts) addQuestionAttempt(activity, attempt);
   let flashcardsRetained = 0;
-
   for (const log of flashcardLogs) {
-    flashcardsReviewed += 1;
-    if (log.rating === 'GOOD' || log.rating === 'EASY') {
-      flashcardsRetained += 1;
-    }
-    activeDates.add(formatDateKey(log.reviewedAt));
+    addFlashcardReview(activity, log);
+    if (log.rating === 'GOOD' || log.rating === 'EASY') flashcardsRetained += 1;
   }
-
-  const dailyChallengeStreakStats = calculateStreakStats(dailyChallengeCorrectDates);
-  const dailyChallengeStreakDays = dailyChallengeStreakStats.longestStreak;
-  const dailyChallengeStreakBonusXp = dailyChallengeStreakStats.bonusXp;
-
-  // XP Rules:
-  // - Daily Challenge: 100 XP base per correct answer + 20 XP bonus per consecutive correct day (day 2 onwards)
-  // - Practice attempted: +5 XP per question completed
-  // - Practice correct bonus: +10 XP per correct question (+15 XP total when correct)
-  // - Simulated attempted: +5 XP per question completed
-  // - Simulated correct bonus: +10 XP per correct question (+15 XP total when correct)
-  // - Flashcard reviewed: +5 XP per card reviewed
-  const dailyChallengeBaseXp = dailyChallengesCorrect * 100;
-  const dailyChallengeXp = dailyChallengeBaseXp + dailyChallengeStreakBonusXp;
-  const practiceXp = (practiceAnswered * 5) + (practiceCorrect * 10);
-  const simulatedXp = (simulatedAnswered * 5) + (simulatedCorrect * 10);
-  const flashcardXp = flashcardsReviewed * 5;
-
-  const totalXp = dailyChallengeXp + practiceXp + simulatedXp + flashcardXp;
-  const totalQuestionsAnswered = dailyChallengesAnswered + practiceAnswered + simulatedAnswered;
-  const totalQuestionsCorrect = dailyChallengesCorrect + practiceCorrect + simulatedCorrect;
-  const overallAccuracy = totalQuestionsAnswered > 0
-    ? Math.round((totalQuestionsCorrect / totalQuestionsAnswered) * 100)
-    : 0;
-
-  const xpPerLevel = 500;
-  const level = Math.floor(totalXp / xpPerLevel) + 1;
-  const currentLevelProgress = totalXp % xpPerLevel;
-
+  const xp = computeXp(activity);
+  const totalQuestionsAnswered = activity.dailyChallengesAnswered + activity.practiceAnswered + activity.simulatedAnswered;
+  const totalQuestionsCorrect = activity.dailyChallengesCorrect + activity.practiceCorrect + activity.simulatedCorrect;
+  const overallAccuracy = totalQuestionsAnswered > 0 ? Math.round((totalQuestionsCorrect / totalQuestionsAnswered) * 100) : 0;
   return {
-    totalXp,
-    level,
-    currentLevelProgress,
-    nextLevelXp: xpPerLevel,
+    totalXp: xp.totalXp,
+    level: Math.floor(xp.totalXp / XP_PER_LEVEL) + 1,
+    currentLevelProgress: xp.totalXp % XP_PER_LEVEL,
+    nextLevelXp: XP_PER_LEVEL,
     totalQuestionsAnswered,
     totalQuestionsCorrect,
     overallAccuracy,
     counts: {
-      dailyChallengesAnswered,
-      dailyChallengesCorrect,
-      streakDays: dailyChallengeStreakDays,
-      practiceAnswered,
-      practiceCorrect,
-      simulatedAnswered,
-      simulatedCorrect,
-      flashcardsReviewed,
-      flashcardsRetained,
+      dailyChallengesAnswered: activity.dailyChallengesAnswered, dailyChallengesCorrect: activity.dailyChallengesCorrect, streakDays: xp.streakDays,
+      practiceAnswered: activity.practiceAnswered, practiceCorrect: activity.practiceCorrect, simulatedAnswered: activity.simulatedAnswered, simulatedCorrect: activity.simulatedCorrect,
+      flashcardsReviewed: activity.flashcardsReviewed, flashcardsRetained,
     },
-    breakdown: {
-      dailyChallengeXp,
-      streakBonusXp: dailyChallengeStreakBonusXp,
-      practiceXp,
-      simulatedXp,
-      flashcardXp,
-    },
+    breakdown: { dailyChallengeXp: xp.dailyChallengeXp, streakBonusXp: xp.streakBonusXp, practiceXp: xp.practiceXp, simulatedXp: xp.simulatedXp, flashcardXp: xp.flashcardXp },
   };
 }
 
@@ -197,26 +84,9 @@ export class StudentExperienceService {
     const student = await this.repository.findStudentByUserId(userId);
     if (!student) throw new Error('STUDENT_NOT_FOUND');
 
-    let startDate: Date | undefined;
-    let endDate: Date | undefined;
-
-    if (filterInput.period === 'week') {
-      const now = new Date();
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      endDate = undefined;
-    } else if (filterInput.period === 'all') {
-      startDate = undefined;
-      endDate = undefined;
-    } else {
-      const month = filterInput.month ?? new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit' }).format(new Date());
-      if (/^\d{4}-\d{2}$/.test(month)) {
-        const [year, numericMonth] = month.split('-').map(Number);
-        if (year && numericMonth && numericMonth >= 1 && numericMonth <= 12) {
-          startDate = new Date(Date.UTC(year, numericMonth - 1, 1, 3, 0, 0, 0));
-          endDate = new Date(Date.UTC(year, numericMonth, 1, 3, 0, 0, 0));
-        }
-      }
-    }
+    const window = resolveXpWindow(filterInput.period, filterInput.month);
+    if (!window) throw new Error('INVALID_MONTH');
+    const { start: startDate, end: endDate } = window;
 
     const filter: ExperienceFilter = {
       studentId: student.id,
@@ -225,11 +95,12 @@ export class StudentExperienceService {
       endDate,
     };
 
-    const [questionAttempts, flashcardLogs] = await Promise.all([
+    const [questionAttempts, flashcardLogs, dailyAttempts] = await Promise.all([
       this.repository.getQuestionAttempts(filter),
       this.repository.getFlashcardReviewLogs(filter),
+      this.repository.getDailyChallengeAttempts(filter),
     ]);
 
-    return computeExperienceFromData(questionAttempts, flashcardLogs);
+    return computeExperienceFromData(questionAttempts, flashcardLogs, dailyAttempts);
   }
 }

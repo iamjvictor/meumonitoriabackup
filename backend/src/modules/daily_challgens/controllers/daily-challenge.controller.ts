@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { answerChallengeSchema, rankingMonthSchema } from '../models/daily-challenge.model.js';
+import { resolveXpWindow } from '../../student-experience/student-xp.js';
 import { DailyChallengeService } from '../services/daily-challenge.service.js';
 
 function log(event: string, data: Record<string, unknown> = {}) { console.log(event, { event, ...data }); }
@@ -44,25 +45,10 @@ export class DailyChallengeController {
   async ranking(request: FastifyRequest<{ Params: { monitorId: string }; Querystring: { month?: string; period?: 'week' | 'month' | 'all' } }>, reply: FastifyReply) {
     if (!request.user) return reply.code(401).send({ error: 'UNAUTHENTICATED' });
     const period = request.query.period ?? (request.query.month ? 'month' : 'month');
-    let start: Date | undefined;
-    let end: Date | undefined;
-
-    if (period === 'all') {
-      start = undefined;
-      end = undefined;
-    } else if (period === 'week') {
-      const now = new Date();
-      start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      end = undefined;
-    } else {
-      // period === 'month' (default)
-      const month = request.query.month ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(new Date());
-      if (!rankingMonthSchema.safeParse(month).success) return reply.code(422).send({ error: 'VALIDATION_ERROR', message: 'month deve estar no formato YYYY-MM.' });
-      const [year, numericMonth] = month.split('-').map(Number);
-      if (!year || !numericMonth || numericMonth < 1 || numericMonth > 12) return reply.code(422).send({ error: 'VALIDATION_ERROR', message: 'month inválido.' });
-      start = new Date(Date.UTC(year, numericMonth - 1, 1, 3, 0, 0, 0));
-      end = new Date(Date.UTC(year, numericMonth, 1, 3, 0, 0, 0));
-    }
+    if (request.query.month !== undefined && period === 'month' && !rankingMonthSchema.safeParse(request.query.month).success) return reply.code(422).send({ error: 'VALIDATION_ERROR', message: 'month deve estar no formato YYYY-MM.' });
+    const window = resolveXpWindow(period, request.query.month); // mesma janela do card de experiência
+    if (!window) return reply.code(422).send({ error: 'VALIDATION_ERROR', message: 'month inválido.' });
+    const { start, end } = window;
 
     try { return reply.send({ data: await this.service.getRanking(request.user.id, request.params.monitorId, start, end, period) }); }
     catch (error) { return this.fail(reply, error, { route: 'ranking', requestId: request.id, monitorId: request.params.monitorId, period }); }
