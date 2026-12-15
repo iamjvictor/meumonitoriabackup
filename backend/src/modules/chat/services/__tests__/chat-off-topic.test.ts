@@ -75,3 +75,53 @@ test('isWithinTheme/offTopicReply: sinônimos por prefixo, resposta curta e sem 
   assert.ok(offTopicReply(theme).length < 300);
   assert.match(offTopicReply({ monitorName: 'X', subjectName: null, topics: [] }), /dúvidas sobre o conteúdo deste monitor/);
 });
+
+// Monitor de teste do hmg ("Matematica enem"): disciplinas e tópicos reais (consulta somente leitura, 15/12/2026).
+const hmgTheme: ChatTheme = {
+  monitorName: 'Matematica enem', subjectName: 'Química',
+  topics: ['Quimica3', 'Simulado', 'Física', 'Matemática', 'Química', 'Análise Dimensional / Sistemas de Unidades', 'Eletricidade', 'Eletromagnetismo', 'Física Moderna', 'Mecânica', 'Ondulatória', 'Óptica', 'Termologia', 'teste',
+    'Álgebra', 'Análise de Tabelas e Gráficos', 'Estatística, Prob. e A. Combinatória', 'Geometria', 'Lógica', 'Matemática Básica', 'Matemática Financeira'],
+};
+// O RAG devolve trechos para QUALQUER pergunta (used=true); pontuação máxima medida no hmg com o recuperador real (read-only).
+const knowledgeWith = (scoreMax: number | null): ChatKnowledgePort => ({ async retrieve(input) {
+  if (scoreMax === null) return { used: false, retrievalQuery: input.message, context: '', citations: [], metrics: { candidateCount: 0, selectedCount: 0, durationMs: 1 } };
+  return { used: true, retrievalQuery: input.message, context: 'Evidência recuperada', citations: [], metrics: { candidateCount: 8, selectedCount: 8, durationMs: 1, scoreAverage: scoreMax - 0.02, scoreMin: scoreMax - 0.05, scoreMax } };
+} });
+
+test('reteste do QA: "Quem ganhou a Copa de 2014?" com evidência FRACA (used=true, score -0,053) é redirecionada, mesmo com histórico, sem chamar o modelo', async () => {
+  for (const withHistory of [false, true]) {
+    const { history, gateway, service } = build(knowledgeWith(-0.053), hmgTheme);
+    if (withHistory) await service.sendMessage({ ...scope, message: 'Qual a diferença entre ligação iônica e covalente?' });
+    gateway.calls.length = 0;
+    const result = await service.sendMessage({ ...scope, message: 'Quem ganhou a Copa de 2014?' });
+    assert.equal(gateway.calls.length, 0, `histórico=${withHistory}`); assert.match(result.assistantMessage.content, /fora do tema do monitor Matematica enem/);
+    assert.ok(history.messages.length >= 2);
+  }
+  for (const message of ['Qual a capital da França?', 'Me dá uma receita de bolo de chocolate', 'Pode me dizer quem ganhou a Copa do Mundo?', 'E a capital da França?']) {
+    const { gateway, service } = build(knowledgeWith(-0.05), hmgTheme);
+    await service.sendMessage({ ...scope, message: 'Como calcular o pH de uma solução?' }); gateway.calls.length = 0;
+    await service.sendMessage({ ...scope, message });
+    assert.equal(gateway.calls.length, 0, message);
+  }
+});
+
+test('as 10 perguntas legítimas do QA (com a pontuação real do RAG no hmg): 0 falsos redirecionamentos', async () => {
+  const legit: Array<[string, number | null]> = [
+    ['Qual o número de oxidação do enxofre no H2SO4?', 0.037], ['Como balancear a equação de combustão do metano?', 0.178], ['Qual a diferença entre soluto e solvente?', 0.033],
+    ['Como calcular o pH de uma solução?', 0.159], ['O que são isômeros?', 0.105], ['Qual a unidade de força no SI?', -0.051], ['Como calcular a potência elétrica de um chuveiro?', 0.05], // na sonda read-only esta pergunta veio sem evidência (aí vale o bloqueio antigo CHAT_MATERIAL_UNAVAILABLE, que não é redirecionamento); o QA recebeu resposta, então usamos uma evidência fraca-positiva só para provar que o tema (eletricidade) a protege
+    ['Como calcular a área de um triângulo?', 0.31], ['Como calcular mol e massa molar?', 0.1], ['Qual a diferença entre ligação iônica e covalente?', 0.243],
+  ];
+  for (const [message, score] of legit) {
+    const { gateway, service } = build(knowledgeWith(score), hmgTheme);
+    await service.sendMessage({ ...scope, message });
+    assert.equal(gateway.calls.length, 1, `falso redirecionamento: ${message}`);
+  }
+});
+
+test('evidência forte nunca é redirecionada, e acompanhamento que refere a resposta anterior segue para o modelo', async () => {
+  const strong = build(knowledgeWith(0.3), hmgTheme); await strong.service.sendMessage({ ...scope, message: 'Quem ganhou a Copa de 2014?' }); assert.equal(strong.gateway.calls.length, 1);
+  const { gateway, service } = build(knowledgeWith(-0.05), hmgTheme); // evidência fraca: a checagem de tema roda
+  await service.sendMessage({ ...scope, message: 'me fale sobre eletricidade' });
+  for (const message of ['dá um exemplo', 'explique melhor', 'e a próxima?', 'por que isso acontece?']) await service.sendMessage({ ...scope, message });
+  assert.equal(gateway.calls.length, 5);
+});

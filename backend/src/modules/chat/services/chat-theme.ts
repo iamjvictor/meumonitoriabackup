@@ -14,6 +14,9 @@ const STOP = new Set(['para', 'como', 'qual', 'quais', 'quando', 'onde', 'porque
 const GREETING = /^(?:oi|ola|opa|bom dia|boa tarde|boa noite|e ai|tudo bem|obrigad[oa]|valeu|ok|certo|entendi|tchau|ate mais|ajuda|help)\b/u;
 const META_OR_STUDY = /\b(?:estudar|estudo|estudos|revisar|revisao|dica|dicas|plano de estudo|cronograma|memorizar|concentracao|prova|simulado|resumo|resumir|exercicio|exercicios|questao|questoes|flashcards?|material|conteudo|assunto|topico|disciplina|monitor|voce faz|voce pode|como funciona|o que voce)\b/u;
 
+const FOLLOW_UP_START = /^(?:mas |entao |ok |certo |sim |nao |continue|continua|mais |outro |outra |repita|de novo|por que|porque|como assim|explique melhor|me explique melhor|resuma|resumo|um exemplo|exemplo)/u;
+const FOLLOW_UP_ANYWHERE = /\b(?:isso|isto|esse|essa|esses|essas|aquele|aquela|acima|anterior|ultima|resposta|exemplo|exemplos|passo|passos|detalhe|detalhes)\b/u;
+
 export function normalizeForTheme(text: string) {
   return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
@@ -29,7 +32,9 @@ export function isWithinTheme(message: string, theme: ChatTheme, opts: { hasHist
   if (!normalized) return true;
   if (GREETING.test(normalized) || META_OR_STUDY.test(normalized)) return true;
   const words = normalized.split(' ').filter(Boolean);
-  if (opts.hasHistory && words.length <= 6) return true; // acompanhamento curto de uma conversa em andamento ("dá um exemplo")
+  // Acompanhamento de uma conversa em andamento ("dá um exemplo", "e a segunda?", "explique melhor"): só quando a frase REFERE o que veio antes;
+  // pergunta curta qualquer (ex.: "Quem ganhou a Copa de 2014?") não é acompanhamento.
+  if (opts.hasHistory && (FOLLOW_UP_ANYWHERE.test(normalized) || FOLLOW_UP_START.test(normalized) || (/^e /u.test(normalized) && words.length <= 4))) return true;
   const themeStemSet = themeStems([theme.monitorName, theme.subjectName ?? '', ...theme.topics].join(' '));
   for (const stem of themeStems(message)) if (themeStemSet.has(stem)) return true;
   return false;

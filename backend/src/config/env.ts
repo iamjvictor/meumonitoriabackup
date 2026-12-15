@@ -97,6 +97,8 @@ const envSchema = z.object({
   OPENROUTER_STRUCTURED_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   CHAT_AI_MODEL: z.string().min(1).optional(),
   // Pergunta sem evidência e fora do tema do monitor: 'redirect' responde curto sem chamar o modelo; 'allow' mantém o comportamento antigo.
+  // Pontuação máxima da melhor evidência abaixo da qual ela é considerada fraca na checagem de tema (calibrado no hmg: perguntas do tema ≥ 0,03; fora do tema ≤ -0,02).
+  CHAT_OFF_TOPIC_WEAK_SCORE_MAX: z.coerce.number().default(0.02),
   CHAT_OFF_TOPIC_POLICY: z.enum(['redirect', 'allow']).default('redirect'),
   CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(600),
   CHAT_AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
