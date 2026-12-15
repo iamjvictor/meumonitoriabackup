@@ -124,6 +124,23 @@ const envSchema = z.object({
   CHAT_HISTORY_KEEP: z.coerce.number().int().min(1).max(199).default(20),
   CHAT_AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   CHAT_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  // Guardrails do chat (spec chat-guardrails-injection-20261215). 'enforce' bloqueia; 'monitor' só registra (rollback sem deploy).
+  CHAT_GUARDRAIL_MODE: z.enum(['enforce', 'monitor']).default('enforce'),
+  // Tamanho máximo da mensagem do aluno depois da normalização (a rota ainda corta em 4.000 por segurança).
+  CHAT_MESSAGE_MAX_CHARS: z.coerce.number().int().min(100).max(4_000).default(2_000),
+  // Mensagens por aluno, por monitor, por dia (America/Sao_Paulo). A pré-visualização do professor não conta.
+  CHAT_GUARDRAIL_DAILY_MESSAGE_LIMIT: z.coerce.number().int().positive().default(50),
+  // Injeções bloqueadas no dia que disparam a pausa, e a duração da pausa.
+  CHAT_GUARDRAIL_INJECTION_PAUSE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  CHAT_GUARDRAIL_INJECTION_PAUSE_MINUTES: z.coerce.number().int().positive().default(15),
+  // Token-canário do system prompt (segredo, fixo por deploy, ≥ 12 caracteres). Vazio = derivado por HMAC do segredo do Supabase.
+  CHAT_CANARY_TOKEN: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().min(12).optional()),
+  // Limite por trecho do material no prompt (o total continua 12k).
+  CHAT_GUARDRAIL_CHUNK_MAX_CHARS: z.coerce.number().int().min(200).max(12_000).default(2_000),
+  // Tempo máximo da busca no material (depois do embedding). Estourou = fail-open, a resposta avisa que não usou o material.
+  CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS: z.coerce.number().int().positive().default(8_000),
+  // Relevância mínima do trecho (fusedScore/similaridade). Vazio = sem corte (comportamento atual).
+  CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.coerce.number().optional()),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
   FLASHCARD_GENERATION_FALLBACK_MODEL: z.string().min(1).nullable().optional().default('google/gemini-3.7-flash'),
   QUESTION_EXTRACTION_MODEL: z.string().min(1).optional(),

@@ -19,7 +19,8 @@ test('classificador: prompt curto com monitor e disciplinas, max 128 tokens (rac
   assert.equal(result.within, false); assert.equal(c.calls.length, 1);
   const call = c.calls[0]; assert.equal(call.model, 'openai/gpt-5-nano'); assert.equal(call.maxTokens, 128); assert.equal(call.timeoutMs, 3000); assert.equal(call.temperature, 0); assert.equal(call.reasoningEffort, 'minimal');
   assert.match(call.messages[1].content, /Monitor: Matematica enem/); assert.match(call.messages[1].content, /Disciplinas: Física, Matemática, Química/); assert.match(call.messages[1].content, /Quem ganhou a Copa de 2014\?/);
-  assert.ok(JSON.stringify(call.messages).length < 1200, 'prompt curto');
+  // 1.200 → 2.600 com o rótulo INJECAO e os exemplos de falso positivo (+~150 tokens ≈ US$ 0,0000075 por chamada no nano).
+  assert.ok(JSON.stringify(call.messages).length < 2600, 'prompt curto');
   assert.equal(result.promptTokens, 140); assert.ok(Math.abs(result.estimatedCostUsd - (140 * 0.05 + 2 * 0.4) / 1e6) < 1e-12);
   assert.equal((await new OpenRouterTopicClassifier(client('SIM') as never, config).classify({ monitorName: 'M', subjects: [], message: 'oi' })).within, true);
 });

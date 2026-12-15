@@ -15,6 +15,27 @@ type RetrievalPort = Pick<KnowledgeRetrievalService, 'search'>;
 const RETRIEVAL_LIMIT = 8;
 const EMBEDDING_ATTEMPT_TIMEOUTS_MS = [6_000, 3_500, 2_500] as const;
 const EMBEDDING_RETRY_DELAY_MS = 150;
+const DEFAULT_SEARCH_TIMEOUT_MS = 8_000;
+
+export type KnowledgeRetrievalChatOptions = {
+  /** G6: teto da busca (por tentativa). Estourou = falha da busca → fail-open no ChatService. */
+  searchTimeoutMs?: number;
+  /** G6: relevância mínima do trecho (fusedScore/similaridade); null = sem corte. */
+  minScore?: number | null;
+};
+
+class RetrievalTimeoutError extends Error {
+  constructor() { super('RETRIEVAL_TIMEOUT'); this.name = 'RETRIEVAL_TIMEOUT'; }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new RetrievalTimeoutError()), timeoutMs); })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function embeddingFailure(error: unknown) {
   if (error instanceof Error && error.name === 'EMBEDDING_TIMEOUT') return 'TIMEOUT';
@@ -29,6 +50,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
     private readonly embeddings: EmbeddingPort,
     private readonly retrieval: RetrievalPort,
     private readonly queryBuilder = new ChatQueryBuilder(),
+    private readonly options: KnowledgeRetrievalChatOptions = {},
   ) {}
 
   async retrieve(input: ChatRagInput): Promise<ChatRagResult> {
@@ -65,7 +87,9 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         queryEmbedding: semantic.embedding,
         limit: RETRIEVAL_LIMIT,
       };
-      const search = (searchInput: KnowledgeSearchInput) => withTransientRetry(() => this.retrieval.search(searchInput), {
+      // G6: o escopo (monitorId/subjectId/teacherId/viewer) vem SEMPRE do escopo autorizado no servidor; nada da busca é escolhido pelo modelo.
+      const searchTimeoutMs = this.options.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
+      const search = (searchInput: KnowledgeSearchInput) => withTransientRetry(() => withTimeout(this.retrieval.search(searchInput), searchTimeoutMs), {
         onRetry: (error) => console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Busca com falha transitória; tentando de novo', { event: 'chat.rag_retrieval_retry', requestId: input.requestId ?? null, ...sanitizeErrorForLog(error) }),
       });
       let retrievalResult = semantic.embedding ? await search(retrievalInput) : null;
@@ -83,7 +107,20 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
       if (!retrievalResult?.citations.length) {
         return this.fallback(baseResult, startedAt, 'NO_AUTHORIZED_MATCH', input.requestId);
       }
-      const citations = retrievalResult.citations.map((candidate) => ({
+      const minScore = this.options.minScore ?? null;
+      const seenContent = new Set<string>();
+      const relevant = retrievalResult.citations.filter((candidate) => {
+        const score = candidate.fusedScore ?? candidate.similarity;
+        if (minScore !== null && typeof score === 'number' && score < minScore) return false;
+        const key = candidate.content.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (seenContent.has(key)) return false; // G6: deduplica trecho idêntico (mesmo texto em documentos/gerações diferentes)
+        seenContent.add(key);
+        return true;
+      });
+      if (!relevant.length) {
+        return this.fallback(baseResult, startedAt, 'NO_AUTHORIZED_MATCH', input.requestId);
+      }
+      const citations = relevant.map((candidate) => ({
         chunkId: candidate.chunkId,
         documentId: candidate.documentId,
         blockId: candidate.blockId,
@@ -125,7 +162,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         context,
         citations,
         // R10: trecho de curso depende da matrícula do aluno; não pode ir para o cache compartilhado.
-        restricted: retrievalResult.citations.some((candidate) => Boolean(candidate.sourceCourseId)),
+        restricted: relevant.some((candidate) => Boolean(candidate.sourceCourseId)),
         metrics: {
           candidateCount: retrievalResult.candidates.length,
           selectedCount: citations.length,

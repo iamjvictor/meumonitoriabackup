@@ -15,6 +15,9 @@ import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
 import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
 import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
 import { env } from '../../config/env.js';
+import { ChatGuardrails } from './guardrails/chat-guardrails.js';
+import type { ChatAgentStateStore } from './guardrails/chat-agent-state.js';
+import { SafeChatHistory } from './guardrails/safe-history.js';
 
 export type ChatModuleDependencies = {
   access: ChatAccessPort;
@@ -22,6 +25,8 @@ export type ChatModuleDependencies = {
   generation: ChatGenerationPort;
   knowledge: ChatKnowledgePort;
   evidenceCache?: ChatEvidenceCachePort;
+  /** Estado do agente (limite diário, pausa). Sem ele os guardrails de entrada/saída continuam, sem limites. */
+  state?: ChatAgentStateStore | null;
 };
 
 export type ChatModuleMessageInput = Omit<SendChatMessageInput, 'studentId' | 'teacherId'> & {
@@ -97,7 +102,7 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
   return new ChatModule(
     new ChatAuthorizationService(dependencies.access),
     new ChatService(
-      dependencies.history,
+      new SafeChatHistory(dependencies.history),
       dependencies.generation,
       new ChatRagService(dependencies.knowledge, undefined, undefined, dependencies.evidenceCache),
       undefined,
@@ -109,6 +114,11 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       env.OPENROUTER_API_KEY
         ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M })
         : null,
+      new ChatGuardrails({
+        mode: env.CHAT_GUARDRAIL_MODE,
+        maxMessageChars: env.CHAT_MESSAGE_MAX_CHARS,
+        state: dependencies.state ?? null,
+      }),
     ),
   );
 }

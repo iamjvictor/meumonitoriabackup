@@ -81,8 +81,8 @@ test('deduplica evidências pelo bloco e informa quando o RAG não encontrou con
     rag: makeRagResult({ used: false, citations: [], context: '' }),
   });
 
-  assert.equal(withEvidence.match(/Evidência 1/g)?.length, 1);
-  assert.doesNotMatch(withEvidence, /Evidência 2/);
+  assert.equal(withEvidence.match(/tipo=trecho/g)?.length, 1);
+  assert.doesNotMatch(withEvidence, /Este conteúdo duplicado/);
   assert.match(withoutEvidence, /Nenhuma evidência relevante foi recuperada/);
   assert.match(withoutEvidence, /sem comentar a ausência de material/); // não induz preâmbulo sobre documentos
 });
