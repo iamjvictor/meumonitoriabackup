@@ -159,3 +159,20 @@ test('wasReplaced: monitor/off nunca; Redis fora → false (401 genérico) com d
   assert.equal(await g.wasReplaced(tokenA), false);
   assert.equal(redis.calls, before + 1, 'segunda chamada não tenta (disjuntor aberto)');
 });
+
+test('lock do login por e-mail: serializa logins da mesma conta, libera só o próprio; outra conta não espera; Redis fora → segue sem lock', async () => {
+  const { guard: g, redis } = guard();
+  const order: string[] = [];
+  const slow = (name: string) => async () => { order.push(`${name}:in`); await new Promise((resolve) => setTimeout(resolve, 30)); order.push(`${name}:out`); return name; };
+  const results = await Promise.all([g.withLoginLock('Aluno@Exemplo.test', slow('a')), g.withLoginLock('aluno@exemplo.test ', slow('b')), g.withLoginLock('outro@exemplo.test', slow('c'))]);
+  assert.deepEqual(results, ['a', 'b', 'c']);
+  const ab = order.filter((item) => !item.startsWith('c'));
+  assert.ok(ab.join() === 'a:in,a:out,b:in,b:out' || ab.join() === 'b:in,b:out,a:in,a:out', `mesma conta em série: ${ab.join()}`);
+  assert.ok(order.indexOf('c:in') < order.indexOf('b:out') || order.indexOf('c:in') < order.indexOf('a:out'), 'outra conta não espera');
+  assert.equal(redis.locks.size, 0, 'lock liberado');
+  await assert.rejects(g.withLoginLock('aluno@exemplo.test', async () => { throw new Error('senha errada'); }));
+  assert.equal(redis.locks.size, 0, 'lock liberado mesmo com erro');
+  assert.ok(!g.loginLockKey('aluno@exemplo.test').includes('exemplo'), 'chave sem e-mail em claro');
+  redis.failWith = new Error('down');
+  assert.equal(await g.withLoginLock('aluno@exemplo.test', async () => 'ok'), 'ok');
+});

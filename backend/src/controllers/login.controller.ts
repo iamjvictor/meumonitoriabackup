@@ -32,9 +32,17 @@ export class LoginController {
     }
 
     try {
-      const login = await this.service.execute(result.data);
-      // Sessão única do aluno (R1): o login novo vira a sessão ativa na hora; a do outro aparelho cai no próximo pedido. Professor/admin: nada.
-      await studentSessionGuard()?.check(login.session.accessToken, typeof login.role === 'string' ? login.role : null, { freshLogin: true }); // login no mesmo segundo de outro: este (o mais novo) vence o empate
+      // Sessão única do aluno (R1): o login novo vira a sessão ativa na hora e revoga as outras no Supabase. Professor/admin: nada.
+      // Lock curto por e-mail: logins paralelos da mesma conta passam um de cada vez (criar no Supabase → registrar → revogar as outras), senão
+      // o signOut('others') de um revoga a sessão recém-criada do outro e não sobra nenhuma (achado do QA 2, hmg 00078).
+      const guard = studentSessionGuard();
+      const runLogin = async () => {
+        const created = await this.service.execute(result.data);
+        // freshLogin: login no mesmo segundo de outro → este (o mais novo, pela ordem do lock) vence o empate
+        await guard?.check(created.session.accessToken, typeof created.role === 'string' ? created.role : null, { freshLogin: true });
+        return created;
+      };
+      const login = guard ? await guard.withLoginLock(result.data.email, runLogin) : await runLogin();
       const cookieOptions = sessionCookieOptions(request);
 
       reply.setCookie('mm_access_token', login.session.accessToken, {
