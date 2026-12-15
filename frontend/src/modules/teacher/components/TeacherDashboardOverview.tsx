@@ -1172,13 +1172,29 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
                           </div>
                         </td>
                         <td className="px-4 py-3.5 font-semibold text-[#2C1E16]">
-                          {subscription.monitorName}
+                          {subscription.kind === 'COMBO' ? (
+                            <>
+                              <Badge variant="success">Combo</Badge>{' '}
+                              {subscription.courseTitle ? `${subscription.courseTitle} + ` : ''}
+                              {subscription.monitorName}
+                            </>
+                          ) : (
+                            subscription.monitorName
+                          )}
                         </td>
                         <td className="px-4 py-3.5 font-bold tabular-nums text-[#1B4332]">
-                          {formatCurrency(subscription.expectedTeacherCents ?? 0)}{' '}
+                          {formatCurrency(subscription.expectedTeacherCents ?? 0)}
                           <span className="font-normal text-[#7D6352]">
-                            ({subscription.teacherPercentageSnapshot ?? 0}%)
+                            {subscription.billingInterval === 'ANNUAL' ? '/ano' : '/mês'}
+                          </span>{' '}
+                          <span className="font-normal text-[#7D6352]">
+                            ({Number((subscription.teacherPercentageSnapshot ?? 0).toFixed(2))}%)
                           </span>
+                          {subscription.billingInterval === 'ANNUAL' ? (
+                            <span className="block text-[11px] font-normal text-[#7D6352]">
+                              ≈ {formatCurrency(subscription.monthlyTeacherCents ?? Math.round((subscription.expectedTeacherCents ?? 0) / (subscription.serviceMonths || 12)))}/mês
+                            </span>
+                          ) : null}
                         </td>
                         <td className="px-4 py-3.5 font-semibold tabular-nums text-[#3E2B20]">
                           {formatCurrency(subscription.settledTeacherCents ?? 0)}

@@ -27,6 +27,15 @@ export interface TeacherStudentSubscription {
   createdAt?: string | null;
   updatedAt?: string | null;
   cancelledAt?: string | null;
+  /** MONITOR (assinatura de monitor), COMBO (curso + monitor) ou COURSE. */
+  kind?: 'MONITOR' | 'COMBO' | 'COURSE';
+  courseTitle?: string | null;
+  /** Período cobrado: MONTHLY ou ANNUAL (serviceMonths = 1 ou 12). */
+  billingInterval?: 'MONTHLY' | 'ANNUAL';
+  serviceMonths?: number;
+  /** Equivalentes mensais calculados pela API: só a parte do professor (split) e o bruto, anual ÷ 12. */
+  monthlyTeacherCents?: number;
+  monthlyGrossCents?: number;
 }
 
 export const TeacherStudentService = {
@@ -63,6 +72,12 @@ export const TeacherStudentService = {
       createdAt: typeof row.createdAt === 'string' ? row.createdAt : null,
       updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : null,
       cancelledAt: typeof row.cancelledAt === 'string' ? row.cancelledAt : null,
+      kind: row.kind === 'COMBO' || row.kind === 'COURSE' ? row.kind : 'MONITOR',
+      courseTitle: typeof row.courseTitle === 'string' ? row.courseTitle : null,
+      billingInterval: row.billingInterval === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
+      serviceMonths: Number.isFinite(Number(row.serviceMonths)) && Number(row.serviceMonths) >= 1 ? Math.floor(Number(row.serviceMonths)) : row.billingInterval === 'ANNUAL' ? 12 : 1,
+      monthlyTeacherCents: typeof row.monthlyTeacherCents === 'number' ? row.monthlyTeacherCents : undefined,
+      monthlyGrossCents: typeof row.monthlyGrossCents === 'number' ? row.monthlyGrossCents : undefined,
     }));
   },
 };
