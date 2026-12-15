@@ -20,6 +20,7 @@ import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 import { logGuardrail } from '../guardrails/guardrail-log.js';
 import { stripMarkdownImages } from '../guardrails/output-guard.js';
+import { contextTurns } from '../guardrails/safe-history.js';
 import { ChatGuardrails, INJECTION_BLOCKED_REPLY, OUTPUT_BLOCKED_REPLY, RETRIEVAL_FAILED_NOTICE, type GuardrailBlock } from '../guardrails/chat-guardrails.js';
 
 // Mesmo teto do histórico em Redis (CHAT_HISTORY_MAX): janela maior que o armazenado, nunca deslizante por requisição.
@@ -129,7 +130,8 @@ export class ChatService {
     if (lexical.blocked && this.guardrails.onInjection(blockScope, { layer: 'lexical', rule: lexical.rule ?? 'lexical' }, input.requestId)) {
       return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'lexical', rule: lexical.rule, lexicalMs: lexical.latencyMs, classifierUsed: false });
     }
-    const previousHistory = await this.history.list(scope);
+    // Turnos redirecionados/bloqueados não voltam como contexto (bola de neve fora do tema, QA hmg 00064): só o histórico de estudo vale.
+    const previousHistory = contextTurns(await this.history.list(scope));
     const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit));
     const explicitAttachment = input.contextAttachment ?? questionAttachment(input.questionContext);
     const normalizedMessage = normalizeStudyMessage(content);
@@ -294,6 +296,8 @@ export class ChatService {
       createdAt: new Date().toISOString(),
     };
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).
+    // Redirecionamento fora do tema: o par fica gravado para a tela e a métrica, marcado para nunca voltar como contexto.
+    if (offTopicText !== null) { studentMessage.excludedFromContext = true; assistantMessage.excludedFromContext = true; }
     await this.history.append(scope, studentMessage);
     await this.history.append(scope, assistantMessage);
 

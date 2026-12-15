@@ -32,4 +32,6 @@ export type ChatHistoryMessage = {
   questionContext?: ChatHistoryQuestionContext | null;
   contextAttachment?: ChatHistoryContextAttachment | null;
   imageAttachmentIds?: string[];
+  /** Turno redirecionado/bloqueado por guardrail: fica gravado (tela e métrica), mas NUNCA volta como contexto ao modelo nem ao classificador. */
+  excludedFromContext?: boolean;
 };
