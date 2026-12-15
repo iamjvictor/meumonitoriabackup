@@ -123,12 +123,10 @@ export class ChatService {
       monitorId: input.monitorId,
       subjectId: input.subjectId,
     };
-    const stateScope = { monitorId: input.monitorId, studentId: input.studentId };
-    // G5: pausa por injeções e limite diário (chave derivada só do escopo autorizado).
-    await this.guardrails.admit(stateScope, input.requestId);
+    const blockScope = { monitorId: input.monitorId, studentId: input.studentId };
     // G1 camada 1: regras léxicas, antes de qualquer chamada paga (busca, classificador, modelo).
     const lexical = this.guardrails.detect(content);
-    if (lexical.blocked && await this.guardrails.onInjection(stateScope, { layer: 'lexical', rule: lexical.rule ?? 'lexical' }, input.requestId)) {
+    if (lexical.blocked && this.guardrails.onInjection(blockScope, { layer: 'lexical', rule: lexical.rule ?? 'lexical' }, input.requestId)) {
       return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'lexical', rule: lexical.rule, lexicalMs: lexical.latencyMs, classifierUsed: false });
     }
     const previousHistory = await this.history.list(scope);
@@ -253,7 +251,7 @@ export class ChatService {
     const strongEvidence = rag.result.used && !weakEvidence && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax >= env.CHAT_OFF_TOPIC_STRONG_SCORE_MIN;
     // G1 camada 2: o classificador de tema também devolve INJECAO (mesma chamada). Mensagem suspeita passa por ele mesmo se o atalho de tema deixaria passar.
     const screening = await this.screen(input, content, { hasHistory: history.length > 0, strongEvidence, hardMaterial, suspicious: lexical.suspicious });
-    if (screening.injection && await this.guardrails.onInjection(stateScope, { layer: 'classifier', rule: 'classifier_injection' }, input.requestId)) {
+    if (screening.injection && this.guardrails.onInjection(blockScope, { layer: 'classifier', rule: 'classifier_injection' }, input.requestId)) {
       return blockedResult(content, INJECTION_BLOCKED_REPLY, { blocked: 'classifier', rule: 'classifier_injection', lexicalMs: lexical.latencyMs, classifierUsed: true });
     }
     const offTopicText = screening.offTopicText;

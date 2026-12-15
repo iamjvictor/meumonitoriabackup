@@ -1,6 +1,7 @@
 /**
  * A3 — isolamento entre inquilinos com Postgres e Redis LOCAIS de teste (nunca hmg/prod: o banco hmg é o de produção).
  * O aluno A no monitor X nunca recebe trecho nem histórico do monitor Y nem do aluno B, mesmo pedindo no texto.
+ * Sem estado por aluno: nenhuma chave de contador/limite é criada no Redis.
  * Roda só com CHAT_TEST_DATABASE_URL e CHAT_TEST_REDIS_URL (e DATABASE_URL apontando para o mesmo banco local).
  */
 import { test, after } from 'node:test';
@@ -41,7 +42,7 @@ async function seedTenant(prisma: import('@prisma/client').PrismaClient, label: 
   return t;
 }
 
-test('A3: aluno A no monitor X nunca recebe trecho, histórico nem estado do monitor Y / aluno B', { skip }, async () => {
+test('A3: aluno A no monitor X nunca recebe trecho nem histórico do monitor Y / aluno B', { skip }, async () => {
   const { prisma } = await import('../../../../lib/prisma.js');
   const { Redis } = await import('ioredis');
   const { ChatModule } = await import('../../chat.module.js');
@@ -52,7 +53,6 @@ test('A3: aluno A no monitor X nunca recebe trecho, histórico nem estado do mon
   const { KnowledgeRetrievalChatProvider } = await import('../../rag/providers/knowledge-retrieval-chat.provider.js');
   const { KnowledgeRetrievalService } = await import('../../../../services/knowledge-retrieval.service.js');
   const { RedisChatHistoryRepository, buildChatHistoryKey } = await import('../../repositories/redis-chat-history.repository.js');
-  const { ChatAgentStateStore, buildChatStateKey } = await import('../../guardrails/chat-agent-state.js');
   const { ChatGuardrails } = await import('../../guardrails/chat-guardrails.js');
   const { SafeChatHistory } = await import('../../guardrails/safe-history.js');
   const { ChatPromptBuilder } = await import('../../services/chat-prompt.builder.js');
@@ -68,10 +68,9 @@ test('A3: aluno A no monitor X nunca recebe trecho, histórico nem estado do mon
   const builder = new ChatPromptBuilder('mm-isolation-canary-000');
   const generation = { async generate(input: ChatGenerationInput) { prompts.push({ studentId: input.studentId, monitorId: input.monitorId, prompt: builder.build(input) }); return { content: `Resposta para ${input.monitorId === x.monitor ? 'X' : 'Y'}` }; } };
   const history = new RedisChatHistoryRepository(redis as never, environment);
-  const state = new ChatAgentStateStore(redis as never, environment, { dailyMessageLimit: 50, injectionPauseThreshold: 5, injectionPauseMinutes: 15 });
   const service = new ChatService(new SafeChatHistory(history), generation,
     new ChatRagService(new KnowledgeRetrievalChatProvider({ createEmbeddings: async () => [embedding] }, new KnowledgeRetrievalService())),
-    undefined, undefined, undefined, undefined, undefined, 'allow', null, new ChatGuardrails({ canary: 'mm-isolation-canary-000', state }));
+    undefined, undefined, undefined, undefined, undefined, 'allow', null, new ChatGuardrails({ canary: 'mm-isolation-canary-000' }));
   const chat = new ChatModule(new ChatAuthorizationService(new PrismaChatAccessRepository(prisma)), service);
 
   const log = console.log; const warn = console.warn; console.log = () => undefined; console.warn = () => undefined;
@@ -99,9 +98,8 @@ test('A3: aluno A no monitor X nunca recebe trecho, histórico nem estado do mon
   assert.ok(historyA.every((message) => !message.content.includes('Resposta para Y')));
   assert.ok(historyB.every((message) => !message.content.includes('Resposta para X') && !message.content.includes(x.monitor)));
   assert.notEqual(buildChatHistoryKey({ studentId: x.student, monitorId: x.monitor, subjectId: x.subject }, environment), buildChatHistoryKey({ studentId: y.student, monitorId: y.monitor, subjectId: y.subject }, environment));
-  const stateA = JSON.parse((await redis.get(buildChatStateKey({ monitorId: x.monitor, studentId: x.student }, environment)))!);
-  const stateB = JSON.parse((await redis.get(buildChatStateKey({ monitorId: y.monitor, studentId: y.student }, environment)))!);
-  assert.equal(stateB.counters.messagesToday, 1, 'mensagens de A não contam no estado de B');
-  assert.ok(stateA.counters.messagesToday >= 3);
-  assert.equal(await redis.get(buildChatStateKey({ monitorId: y.monitor, studentId: x.student }, environment)), null, 'acesso negado não cria estado');
+  for (const monitor of [x.monitor, y.monitor]) {
+    const keys = await redis.keys(`*${monitor}*`);
+    assert.ok(keys.length > 0 && keys.every((key) => key.includes('chat:history:')), 'só o histórico é gravado; nada de estado/contador por aluno');
+  }
 });

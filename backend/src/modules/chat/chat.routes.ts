@@ -20,7 +20,6 @@ import type { QuestionEvidenceResult } from './rag/models/question-evidence.mode
 import type { FlashcardEvidenceResult } from './rag/models/flashcard-evidence.model.js';
 import { ChatImageAttachmentRepository, CHAT_IMAGE_MAX_BYTES } from './repositories/chat-image-attachment.repository.js';
 import { isTeacherPreviewStudentId } from './ports/chat-access.port.js';
-import { ChatAgentStateStore, ChatLimitError } from './guardrails/chat-agent-state.js';
 import { ChatMessageTooLongError } from './guardrails/input-guard.js';
 import { normalizeChatImageUpload } from './services/chat-image-upload.service.js';
 import {
@@ -68,11 +67,6 @@ const chatEvidenceCache = new RedisChatEvidenceRepository(chatHistoryRedis, env.
 const questionEvidenceProvider = new PrismaQuestionEvidenceProvider(prisma);
 const flashcardEvidenceProvider = new PrismaFlashcardEvidenceProvider(prisma);
 const chatImageAttachments = new ChatImageAttachmentRepository();
-const chatState = new ChatAgentStateStore(chatHistoryRedis, env.ASAAS_ENV, {
-  dailyMessageLimit: env.CHAT_GUARDRAIL_DAILY_MESSAGE_LIMIT,
-  injectionPauseThreshold: env.CHAT_GUARDRAIL_INJECTION_PAUSE_THRESHOLD,
-  injectionPauseMinutes: env.CHAT_GUARDRAIL_INJECTION_PAUSE_MINUTES,
-});
 const chatModule = createChatModule({
   access: new PrismaChatAccessRepository(prisma),
   history: chatHistory,
@@ -97,7 +91,6 @@ const chatModule = createChatModule({
     { searchTimeoutMs: env.CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS, minScore: env.CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE ?? null },
   ),
   evidenceCache: chatEvidenceCache,
-  state: chatState,
 });
 
 export async function chatRoutes(app: FastifyInstance) {
@@ -502,12 +495,6 @@ export async function chatRoutes(app: FastifyInstance) {
           message: `Sua mensagem passou de ${error.maxChars} caracteres. Resuma a dúvida ou divida em partes.`,
           maxChars: error.maxChars,
         });
-      }
-      if (error instanceof ChatLimitError) {
-        reply.header('Retry-After', String(error.retryAfterSeconds));
-        return reply.code(429).send(error.code === 'CHAT_PAUSED'
-          ? { error: 'CHAT_PAUSED', message: 'O chat foi pausado por alguns minutos. Volte depois com sua dúvida de estudo.', retryAfterSeconds: error.retryAfterSeconds }
-          : { error: 'CHAT_DAILY_LIMIT', message: 'Você chegou ao limite de mensagens de hoje neste monitor. Volte amanhã para continuar.', retryAfterSeconds: error.retryAfterSeconds });
       }
       if (error instanceof Error && error.message === 'CHAT_QUESTION_CONTEXT_UNAVAILABLE') {
         return reply.code(409).send({
