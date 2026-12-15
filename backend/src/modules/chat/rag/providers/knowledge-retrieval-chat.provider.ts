@@ -6,7 +6,8 @@ import type { KnowledgeSearchInput } from '../../../../repositories/knowledge-re
 import type { KnowledgeRetrievalService } from '../../../../services/knowledge-retrieval.service.js';
 import type { ChatKnowledgePort } from '../ports/chat-knowledge.port.js';
 import type { ChatRagInput, ChatRagResult } from '../models/chat-rag.model.js';
-import { ChatQueryBuilder } from '../services/chat-query.builder.js';
+import { ChatQueryBuilder, MAX_QUERY_CHARS } from '../services/chat-query.builder.js';
+import { sanitizeErrorForLog, withTransientRetry } from '../../transient-retry.js';
 
 type EmbeddingPort = Pick<OpenRouterClient, 'createEmbeddings'>;
 type RetrievalPort = Pick<KnowledgeRetrievalService, 'search'>;
@@ -64,7 +65,10 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
         queryEmbedding: semantic.embedding,
         limit: RETRIEVAL_LIMIT,
       };
-      let retrievalResult = semantic.embedding ? await this.retrieval.search(retrievalInput) : null;
+      const search = (searchInput: KnowledgeSearchInput) => withTransientRetry(() => this.retrieval.search(searchInput), {
+        onRetry: (error) => console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Busca com falha transitória; tentando de novo', { event: 'chat.rag_retrieval_retry', requestId: input.requestId ?? null, ...sanitizeErrorForLog(error) }),
+      });
+      let retrievalResult = semantic.embedding ? await search(retrievalInput) : null;
       const mode = retrievalResult?.citations.length ? 'semantic' : 'lexical';
       if (mode === 'lexical') {
         console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Consultando material por termos', {
@@ -72,8 +76,8 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
           requestId: input.requestId ?? null,
           reason: semantic.reason ?? 'NO_SEMANTIC_MATCH',
         });
-        retrievalResult = await this.retrieval.search({
-          ...retrievalInput, queryEmbedding: null, queryText: input.message.trim().slice(0, 2_000),
+        retrievalResult = await search({
+          ...retrievalInput, queryEmbedding: null, queryText: input.message.trim().slice(0, MAX_QUERY_CHARS),
         });
       }
       if (!retrievalResult?.citations.length) {
@@ -131,7 +135,11 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
           scoreMax: scores.length > 0 ? Math.max(...scores) : null,
         },
       };
-    } catch {
+    } catch (error) {
+      // Antes o catch era vazio e a causa real dos 503 ficava invisível. Só tipo, código e mensagem sanitizada: nada da pergunta do aluno.
+      console.log('[knowledge-retrieval-chat.provider.ts] [Chat RAG] Busca de conhecimento falhou', {
+        event: 'chat.rag_retrieval_error', requestId: input.requestId ?? null, queryChars: builtQuery.query.length, durationMs: Date.now() - startedAt, ...sanitizeErrorForLog(error),
+      });
       return this.fallback(baseResult, startedAt, 'RETRIEVAL_UNAVAILABLE', input.requestId);
     }
   }
@@ -180,6 +188,7 @@ export class KnowledgeRetrievalChatProvider implements ChatKnowledgePort {
     return {
       ...result,
       used: false,
+      ...(reason === 'RETRIEVAL_UNAVAILABLE' ? { retrievalFailed: true } : {}),
       metrics: {
         candidateCount: 0,
         selectedCount: 0,

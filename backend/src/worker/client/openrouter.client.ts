@@ -80,6 +80,7 @@ export class StructuredCompletionError extends Error {
     } = { model: '' },
   ) {
     super(message);
+    this.name = 'StructuredCompletionError'; // antes saía 'Error' nos logs ('reason: Error') e escondia a causa
   }
 }
 
@@ -320,18 +321,22 @@ export class OpenRouterClient {
           { model, statusCode: response.status, finishReason },
         );
       }
+      const tokenDetails = {
+        promptTokens: payload.usage?.prompt_tokens, completionTokens: payload.usage?.completion_tokens,
+        reasoningTokens: payload.usage?.completion_tokens_details?.reasoning_tokens ?? payload.usage?.reasoning_tokens,
+      };
       if (finishReason === 'length') {
         throw new StructuredCompletionError(
           'MODEL_OUTPUT_TRUNCATED',
           'A resposta do chat terminou por limite de tokens.',
-          { model, finishReason },
+          { model, finishReason, ...tokenDetails },
         );
       }
       if (!content) {
         throw new StructuredCompletionError(
           'EMPTY_RESPONSE',
           'OpenRouter nao retornou conteudo para o chat.',
-          { model, finishReason },
+          { model, finishReason, ...tokenDetails },
         );
       }
 
@@ -356,11 +361,15 @@ export class OpenRouterClient {
         },
       };
     } catch (error) {
+      const failure = error instanceof StructuredCompletionError ? error : null;
       console.log('[openrouter.client.ts] Geração falhou', {
         event: 'monitor.chat_generation_request_failed',
         model,
         durationMs: Date.now() - requestStartedAt,
         reason: error instanceof Error ? error.name : 'UNKNOWN_ERROR',
+        // motivo da rejeição (sem texto do aluno nem da resposta): código, finish_reason e consumo de tokens (raciocínio × saída)
+        code: failure?.code ?? null, finishReason: failure?.details.finishReason ?? null, statusCode: failure?.details.statusCode ?? null,
+        maxTokens: input.maxTokens ?? 600, promptTokens: failure?.details.promptTokens ?? null, completionTokens: failure?.details.completionTokens ?? null, reasoningTokens: failure?.details.reasoningTokens ?? null,
       });
       if (controller.signal.aborted) {
         throw new StructuredCompletionError('TIMEOUT', 'OpenRouter excedeu o timeout configurado.', { model });

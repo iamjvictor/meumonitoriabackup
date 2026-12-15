@@ -4,6 +4,7 @@ import type { ChatGenerationPort } from '../ports/chat-generation.port.js';
 import type { ChatGenerationInput, ChatPromptMessage } from '../models/chat-generation.model.js';
 import { ChatPromptBuilder } from '../services/chat-prompt.builder.js';
 import { ChatVisualImageLoader } from '../rag/services/chat-visual-image-loader.service.js';
+import { errorCode, isTransientError, withTransientRetry } from '../transient-retry.js';
 
 type ChatClient = Pick<OpenRouterClient, 'createChatCompletion'>;
 
@@ -77,12 +78,22 @@ export class OpenRouterChatGateway implements ChatGenerationPort {
     }
 
     try {
-      const response = await this.client.createChatCompletion({
-        messages,
-        model,
-        maxTokens: this.config.maxTokens,
-        temperature: this.config.temperature,
-        timeoutMs: this.config.timeoutMs,
+      // Um retry curto (300 ms) só para erro transitório: rede, 5xx/429, resposta vazia ou truncada. Truncada = o raciocínio consumiu o max_tokens: a 2ª tentativa
+      // dobra o limite (até 3.000) e baixa o esforço de raciocínio, em vez de repetir a mesma chamada que vai truncar de novo.
+      const response = await withTransientRetry((previous) => {
+        const truncated = previous !== null && errorCode(previous) === 'MODEL_OUTPUT_TRUNCATED';
+        return this.client.createChatCompletion({
+          messages,
+          model,
+          maxTokens: truncated ? Math.min(this.config.maxTokens * 2, 3_000) : this.config.maxTokens,
+          temperature: this.config.temperature,
+          timeoutMs: this.config.timeoutMs,
+          ...(truncated ? { reasoningEffort: 'low' } : {}),
+        });
+      }, {
+        onRetry: (error) => console.log('Geração do chat com falha transitória; tentando de novo', {
+          event: 'chat.generation_retry', requestId: input.requestId ?? null, code: errorCode(error), errorType: error instanceof Error ? error.name : 'UNKNOWN_ERROR',
+        }),
       });
 
       return { content: normalizeResponse(response) };
