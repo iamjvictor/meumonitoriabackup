@@ -11,7 +11,7 @@ test('ranking aggregates answered total, accuracy, score, streak and position fr
     { studentId: 'student-2', isCorrect: true, answeredAt: new Date('2026-09-01T12:00:00Z'), student: student('Segundo', 'two@example.com') },
   ], 'student-1');
 
-  assert.equal(result.ranking[0]?.studentId, 'student-1');
+  assert.equal(result.ranking[0]?.fullName, 'Primeiro'); assert.equal(result.ranking[0]?.isMe, true);
   assert.deepEqual(result.ranking[0] && {
     rank: result.ranking[0].rank,
     correctAnswers: result.ranking[0].correctAnswers,
@@ -99,9 +99,9 @@ test('ranking orders by acertos, then precisao, then XP', () => {
   );
 
   // 1º should be Student C (3 acertos)
-  assert.equal(result.ranking[0]?.studentId, 'student-C');
+  assert.equal(result.ranking[0]?.fullName, 'Aluno C.');
   // 2º should be Student A (2 acertos, 100% precisao vs Student B with 2 acertos, 50% precisao)
-  assert.equal(result.ranking[1]?.studentId, 'student-A');
+  assert.equal(result.ranking[1]?.fullName, 'Aluno A.');
   // 3º should be Student B (2 acertos, 50% precisao)
-  assert.equal(result.ranking[2]?.studentId, 'student-B');
+  assert.equal(result.ranking[2]?.fullName, 'Aluno B.');
 });

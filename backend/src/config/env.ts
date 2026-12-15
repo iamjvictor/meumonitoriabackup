@@ -98,6 +98,8 @@ const envSchema = z.object({
   CHAT_AI_MODEL: z.string().min(1).optional(),
   // Pergunta sem evidência e fora do tema do monitor: 'redirect' responde curto sem chamar o modelo; 'allow' mantém o comportamento antigo.
   // Pontuação máxima da melhor evidência abaixo da qual ela é considerada fraca na checagem de tema (calibrado no hmg: perguntas do tema ≥ 0,03; fora do tema ≤ -0,02).
+  // Domínios de e-mail de contas de teste/seed que não entram em ranking (separados por vírgula). O banco compartilhado tem 89 contas @exemplo.test (seed de 19/11/2026).
+  TEST_ACCOUNT_EMAIL_DOMAINS: z.string().default('exemplo.test'),
   CHAT_OFF_TOPIC_WEAK_SCORE_MAX: z.coerce.number().default(0.02),
   // Só desempata quando o classificador falha: evidência com pontuação ≥ este valor não é redirecionada. Medido no hmg: fora do tema chegou a 0,23, então o padrão é acima disso.
   CHAT_OFF_TOPIC_STRONG_SCORE_MIN: z.coerce.number().default(0.25),

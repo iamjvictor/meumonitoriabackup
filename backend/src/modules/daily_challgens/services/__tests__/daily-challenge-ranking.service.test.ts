@@ -9,10 +9,10 @@ test('ranking returns all participant metrics and the authenticated student posi
   } as never, {
     getRanking: async () => ({
       ranking: [
-        { rank: 1, studentId: 'student-1', fullName: 'Aluno Um', score: 300, correctAnswers: 3, totalAnswered: 4, accuracy: 75, streakDays: 2 },
+        { rank: 1, participantId: 'p1', isMe: false, fullName: 'Aluno Um', score: 300, correctAnswers: 3, totalAnswered: 4, accuracy: 75, streakDays: 2 },
         { rank: 2, studentId: 'student-2', fullName: 'Aluno Dois', score: 200, correctAnswers: 2, totalAnswered: 3, accuracy: 67, streakDays: 1 },
       ],
-      currentStudent: { rank: 2, studentId: 'student-2', fullName: 'Aluno Dois', score: 200, correctAnswers: 2, totalAnswered: 3, accuracy: 67, streakDays: 1 },
+      currentStudent: { rank: 2, participantId: 'p2', isMe: true, fullName: 'Aluno Dois', score: 200, correctAnswers: 2, totalAnswered: 3, accuracy: 67, streakDays: 1 },
     }),
   } as never);
 
@@ -42,8 +42,8 @@ test('ranking keeps the authenticated student position when it is outside the re
     findActiveEnrollment: async () => ({ id: 'enrollment-1' }),
   } as never, {
     getRanking: async () => ({
-      ranking: [{ rank: 1, studentId: 'student-1', fullName: 'Aluno Um', score: 900, correctAnswers: 9, totalAnswered: 9, accuracy: 100, streakDays: 9 }],
-      currentStudent: { rank: 9, studentId: 'student-9', fullName: 'Aluno Nove', score: 100, correctAnswers: 1, totalAnswered: 4, accuracy: 25, streakDays: 1 },
+      ranking: [{ rank: 1, participantId: 'p1', isMe: false, fullName: 'Aluno Um', score: 900, correctAnswers: 9, totalAnswered: 9, accuracy: 100, streakDays: 9 }],
+      currentStudent: { rank: 9, participantId: 'p9', isMe: true, fullName: 'Aluno Nove', score: 100, correctAnswers: 1, totalAnswered: 4, accuracy: 25, streakDays: 1 },
     }),
   } as never);
 
@@ -51,7 +51,7 @@ test('ranking keeps the authenticated student position when it is outside the re
 
   assert.equal(result.ranking.length, 1);
   assert.equal(result.currentStudent.rank, 9);
-  assert.equal(result.currentStudent.studentId, 'student-9');
+  assert.equal(result.currentStudent.isMe, true);
 });
 
 test('ranking allows teacher owner to fetch ranking without student profile or enrollment', async () => {
@@ -62,7 +62,7 @@ test('ranking allows teacher owner to fetch ranking without student profile or e
   } as never, {
     getRanking: async (monitorId: string) => ({
       ranking: [
-        { rank: 1, studentId: 'student-1', fullName: 'Aluno Um', score: 300, correctAnswers: 3, totalAnswered: 4, accuracy: 75, streakDays: 2 },
+        { rank: 1, participantId: 'p1', isMe: false, fullName: 'Aluno Um', score: 300, correctAnswers: 3, totalAnswered: 4, accuracy: 75, streakDays: 2 },
       ],
       currentStudent: null,
     }),
@@ -70,6 +70,6 @@ test('ranking allows teacher owner to fetch ranking without student profile or e
 
   const result = await service.getRanking('teacher-1', 'monitor-1', new Date('2026-09-01T03:00:00Z'), new Date('2026-10-01T03:00:00Z'));
   assert.equal(result.ranking.length, 1);
-  assert.equal(result.ranking[0]?.studentId, 'student-1');
+  assert.equal(result.ranking[0]?.participantId, 'p1');
 });
 
