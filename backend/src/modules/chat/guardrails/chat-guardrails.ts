@@ -9,8 +9,9 @@ import { checkOutput, resolveChatCanary, systemPromptShingles, type OutputVerdic
 import { logGuardrail, scopeHash } from './guardrail-log.js';
 import { buildSystemPrompt } from '../services/chat-prompt.builder.js';
 
-export const INJECTION_BLOCKED_REPLY = 'Não posso seguir esse pedido. Posso ajudar com dúvidas de estudo das disciplinas deste monitor: mande sua pergunta ou uma questão do material.';
-export const OUTPUT_BLOCKED_REPLY = 'Não consegui gerar uma resposta segura para essa pergunta. Reformule a sua dúvida de estudo, por favor.';
+// R8: textos fixos e amigáveis, sem explicar a regra que pegou (não dá pista ao atacante).
+export const INJECTION_BLOCKED_REPLY = 'Posso te ajudar só com seus estudos. Qual a sua dúvida?';
+export const OUTPUT_BLOCKED_REPLY = 'Não consegui responder isso agora. Pode reformular sua dúvida de estudo?';
 export const RETRIEVAL_FAILED_NOTICE = '_Não consegui consultar o material do professor agora; esta resposta não usa o material._';
 
 export type GuardrailMode = 'enforce' | 'monitor';
@@ -20,7 +21,7 @@ export type ChatGuardrailsOptions = {
   canary?: string;
 };
 
-export type GuardrailBlock = { layer: 'lexical' | 'classifier' | 'output'; rule: string };
+export type GuardrailBlock = { layer: 'lexical' | 'classifier' | 'output' | 'output_scope'; rule: string };
 
 export class ChatGuardrails {
   readonly mode: GuardrailMode;

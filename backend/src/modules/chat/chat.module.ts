@@ -11,6 +11,7 @@ import type { ChatHistoryPort } from './ports/chat-history.port.js';
 import type { ChatKnowledgePort } from './rag/ports/chat-knowledge.port.js';
 import type { ChatEvidenceCachePort } from './rag/ports/question-evidence.port.js';
 import { ChatRagService } from './rag/services/chat-rag.service.js';
+import { ChatContextAssembler } from './rag/services/chat-context.assembler.js';
 import { createPrismaChatTheme } from './services/chat-theme.prisma.js';
 import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
 import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
@@ -95,13 +96,19 @@ export class ChatModule {
   }
 }
 
+/** 'minimal' só para a família gpt-5 (que raciocina por padrão); nos demais o campo reasoning é omitido. */
+export function classifierReasoningEffort(model: string, configured?: string) {
+  if (configured) return configured === 'none' ? null : configured;
+  return model.startsWith('openai/gpt-5') ? 'minimal' : null;
+}
+
 export function createChatModule(dependencies: ChatModuleDependencies) {
   return new ChatModule(
     new ChatAuthorizationService(dependencies.access),
     new ChatService(
       new SafeChatHistory(dependencies.history),
       dependencies.generation,
-      new ChatRagService(dependencies.knowledge, undefined, undefined, dependencies.evidenceCache),
+      new ChatRagService(dependencies.knowledge, new ChatContextAssembler({ chunkMaxChars: env.CHAT_GUARDRAIL_CHUNK_MAX_CHARS, datamarking: env.CHAT_GUARDRAIL_DATAMARKING === 'on' }), undefined, dependencies.evidenceCache),
       undefined,
       undefined,
       undefined,
@@ -109,7 +116,7 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       createPrismaChatTheme(),
       env.CHAT_OFF_TOPIC_POLICY,
       env.OPENROUTER_API_KEY
-        ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M })
+        ? new OpenRouterTopicClassifier(new OpenRouterClient(), { model: env.CHAT_TOPIC_CLASSIFIER_MODEL, timeoutMs: env.CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS, maxTokens: env.CHAT_TOPIC_CLASSIFIER_MAX_TOKENS, priceInPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M, priceOutPerMillion: env.CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M, reasoningEffort: classifierReasoningEffort(env.CHAT_TOPIC_CLASSIFIER_MODEL, env.CHAT_TOPIC_CLASSIFIER_REASONING_EFFORT), provider: { zdr: true, data_collection: 'deny' } })
         : null,
       new ChatGuardrails({
         mode: env.CHAT_GUARDRAIL_MODE,

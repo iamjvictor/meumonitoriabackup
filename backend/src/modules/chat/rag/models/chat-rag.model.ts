@@ -34,6 +34,8 @@ export type ChatRagCitation = {
   score: number;
   content: string;
   visualAssetIds?: string[];
+  /** R3: trecho marcado na ingestão; o assembler decide o tratamento no prompt. */
+  suspicious?: boolean;
 };
 
 export type ChatRagResult = {

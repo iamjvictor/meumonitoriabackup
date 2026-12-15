@@ -1,3 +1,4 @@
+import { withInjectionScan } from '../worker/services/chunk-injection-scan.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { acquireDocumentAdvisoryLocks } from './document-advisory-lock.js';
@@ -135,7 +136,7 @@ export async function saveDoclingChunks(documentId: string, input: SaveDoclingCh
     }
     await transaction.documentChunk.deleteMany({ where: { documentId } });
     if (rows.length) {
-      await transaction.documentChunk.createMany({ data: rows });
+      await transaction.documentChunk.createMany({ data: withInjectionScan(documentId, rows) });
       const topicIds = Array.from(new Set(document.topicLinks.map((topic) => topic.topicId).filter((id): id is string => Boolean(id))));
       const topicRows = rows.flatMap((row) => topicIds.map((topicId) => ({ chunkId: row.id, topicId })));
       if (topicRows.length) await transaction.documentChunkTopic.createMany({ data: topicRows, skipDuplicates: true });
@@ -495,7 +496,7 @@ export async function saveExtractedChunks(documentId: string, chunks: DocumentCh
     await transaction.documentChunk.deleteMany({ where: { documentId } });
 
     if (chunkRows.length > 0) {
-      await transaction.documentChunk.createMany({ data: chunkRows });
+      await transaction.documentChunk.createMany({ data: withInjectionScan(documentId, chunkRows) });
       await transaction.documentChunkTopic.createMany({
         data: chunkTopicRows,
         skipDuplicates: true,

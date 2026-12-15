@@ -58,10 +58,34 @@ export function sanitizeUntrusted(text: string, maxChars = DEFAULT_CHUNK_MAX_CHA
   return [...out].length > maxChars ? `${[...out].slice(0, maxChars).join('')}…` : out;
 }
 
-export type UntrustedBlockMeta = { kind: 'trecho' | 'material_oficial' | 'questao' | 'historico'; document?: number | null; page?: string | null };
+export type UntrustedBlockMeta = { kind: 'trecho' | 'material_oficial' | 'questao' | 'historico'; document?: number | null; page?: string | null; marker?: string | null; suspicious?: boolean };
+
+/**
+ * R2 — datamarking (Spotlighting, Hines et al. 2024): nos trechos do material, os espaços viram um caractere raro sorteado por requisição.
+ * O modelo vê a "marca d'água" em todo o texto vindo do documento e não confunde frase do documento com ordem. Um caractere só (BMP):
+ * o tamanho do trecho não muda (o orçamento de 12k continua valendo). O sorteio pula caracteres que já aparecem no texto.
+ */
+export const DATAMARK_CHARS = ['ˆ', '¦', '¤', '‡', '†', '◊', '¶', '¬'] as const;
+
+export function pickDatamark(texts: string[], random: () => number = Math.random): string {
+  const free = DATAMARK_CHARS.filter((char) => !texts.some((text) => text.includes(char)));
+  const pool = free.length > 0 ? free : DATAMARK_CHARS;
+  return pool[Math.floor(random() * pool.length) % pool.length]!;
+}
+
+const DATAMARK_BETWEEN_WORDS = new RegExp(`(?<=[\\p{L}\\p{N},.;:])[${DATAMARK_CHARS.join('')}](?=[\\p{L}\\p{N}])`, 'gu');
+/** Se o modelo copiar um trecho com a marca para a resposta, a marca entre palavras volta a ser espaço (o aluno nunca vê "lei¦de¦Newton"). */
+export function undoDatamark(text: string) {
+  return text.replace(DATAMARK_BETWEEN_WORDS, ' ');
+}
+
+/** Troca espaços e tabulações pela marca; quebras de linha ficam (estrutura de lista/tabela continua legível). */
+export function datamark(text: string, marker: string) {
+  return text.replace(/[ \t\u00a0]/g, marker);
+}
 
 /** Metadados são só números/rótulos gerados pelo servidor; o conteúdo vai limpo dentro do bloco. */
 export function wrapUntrusted(nonce: string, meta: UntrustedBlockMeta, content: string) {
-  const attrs = [`tipo=${meta.kind}`, ...(meta.document ? [`documento=${meta.document}`] : []), ...(meta.page ? [`pagina=${meta.page}`] : [])].join(' ');
+  const attrs = [`tipo=${meta.kind}`, ...(meta.document ? [`documento=${meta.document}`] : []), ...(meta.page ? [`pagina=${meta.page}`] : []), ...(meta.marker ? [`marcador=${meta.marker}`] : []), ...(meta.suspicious ? ['suspeito=sim'] : [])].join(' ');
   return `<<<DADOS_${nonce} ${attrs}>>>\n${content}\n<<<FIM_DADOS_${nonce}>>>`;
 }

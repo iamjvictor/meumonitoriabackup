@@ -54,6 +54,8 @@ export type KnowledgeSearchCandidate = {
   visualAssetIds?: string[];
   /** Curso de origem do trecho (R10); resultados com valor não devem ir para caches compartilhados. */
   sourceCourseId?: string | null;
+  /** R3: trecho marcado na ingestão com padrão de prompt injection. */
+  injectionSuspicious?: boolean;
 };
 
 /** Filtro de acesso a documentos de curso, aplicado na própria query (alias d = monitor_documents). */
@@ -142,7 +144,8 @@ export async function searchReadyKnowledgeChunks(input: KnowledgeSearchInput) {
       COALESCE(dc.status = 'READY'::"ChunkStatus" AND db.is_complete = true, dc.status = 'READY'::"ChunkStatus") AS "isComplete",
       db.incomplete_reason AS "incompleteReason",
       NULL::text AS reason,
-      d.source_course_id::text AS "sourceCourseId"
+      d.source_course_id::text AS "sourceCourseId",
+      dc.injection_suspicious AS "injectionSuspicious"
     FROM document_chunks dc
     JOIN monitor_documents d ON d.id = dc.document_id
     LEFT JOIN document_blocks db ON db.id = dc.block_id

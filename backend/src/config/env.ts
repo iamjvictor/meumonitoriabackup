@@ -103,13 +103,16 @@ const envSchema = z.object({
   CHAT_OFF_TOPIC_WEAK_SCORE_MAX: z.coerce.number().default(0.02),
   // Só desempata quando o classificador falha: evidência com pontuação ≥ este valor não é redirecionada. Medido no hmg: fora do tema chegou a 0,23, então o padrão é acima disso.
   CHAT_OFF_TOPIC_STRONG_SCORE_MIN: z.coerce.number().default(0.25),
-  // Classificador barato 'pergunta relacionada às disciplinas do monitor? sim/não' (só roda com evidência fraca/ausente e sem atalho lexical; falha = deixa passar).
-  CHAT_TOPIC_CLASSIFIER_MODEL: z.string().min(1).default('openai/gpt-5-nano'),
+  // Classificador de escopo + injeção (R5: JSON, política versionada). Roda em paralelo com a busca. Padrão escolhido no eval de 15/12/2026:
+  // mistral-small-3.2 acertou 46-47/47 com p50 ~0,9 s; gpt-5-nano acertou 41/47 com p50 ~1,7 s (raciocínio mínimo). Sempre com ZDR (retenção zero).
+  CHAT_TOPIC_CLASSIFIER_MODEL: z.string().min(1).default('mistralai/mistral-small-3.2-24b-instruct'),
+  // Esforço de raciocínio do classificador: vazio = automático ('minimal' para openai/gpt-5*, omitido nos demais).
+  CHAT_TOPIC_CLASSIFIER_REASONING_EFFORT: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.enum(['none', 'minimal', 'low']).optional()),
   CHAT_TOPIC_CLASSIFIER_MAX_TOKENS: z.coerce.number().int().positive().default(128),
   CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),
-  // Preço estimado em USD por 1 milhão de tokens (entrada/saída) só para o log de custo; padrão = gpt-5-nano.
-  CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M: z.coerce.number().min(0).default(0.05),
-  CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M: z.coerce.number().min(0).default(0.4),
+  // Preço estimado em USD por 1 milhão de tokens (entrada/saída) só para o log de custo; padrão = mistral-small-3.2 (OpenRouter, 15/12/2026).
+  CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M: z.coerce.number().min(0).default(0.075),
+  CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M: z.coerce.number().min(0).default(0.2),
   CHAT_OFF_TOPIC_POLICY: z.enum(['redirect', 'allow']).default('redirect'),
   // Teto de saída do chat. Resposta cortada por este limite (finish_reason=length) gera log chat.generation_truncated.
   CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(1200),
@@ -136,6 +139,10 @@ const envSchema = z.object({
   CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS: z.coerce.number().int().positive().default(8_000),
   // Relevância mínima do trecho (fusedScore/similaridade). Vazio = sem corte (comportamento atual).
   CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.coerce.number().optional()),
+  // R3: o que fazer com trecho marcado como suspeito na ingestão: neutralize (padrão, assembler trata) ou exclude (descarta).
+  CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS: z.enum(['neutralize', 'exclude']).default('neutralize'),
+  // R2: datamarking dos trechos do material (espaços → caractere raro sorteado por requisição). 'off' só para rollback/medição.
+  CHAT_GUARDRAIL_DATAMARKING: z.enum(['on', 'off']).default('on'),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
   FLASHCARD_GENERATION_FALLBACK_MODEL: z.string().min(1).nullable().optional().default('google/gemini-3.7-flash'),
   QUESTION_EXTRACTION_MODEL: z.string().min(1).optional(),
