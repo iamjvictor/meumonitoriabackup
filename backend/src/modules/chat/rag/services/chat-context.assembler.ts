@@ -1,7 +1,8 @@
 import type { AuthorizedQuestionContext } from '../../models/chat-generation.model.js';
 import type { ChatHistoryMessage } from '../../models/chat-history.model.js';
 import type { ChatRagResult } from '../models/chat-rag.model.js';
-import { createBlockNonce, DEFAULT_CHUNK_MAX_CHARS, sanitizeUntrusted, wrapUntrusted, type UntrustedBlockMeta } from '../../guardrails/untrusted-content.js';
+import { createBlockNonce, DEFAULT_CHUNK_MAX_CHARS, NEUTRALIZED_INSTRUCTION, sanitizeUntrusted, wrapUntrusted, type UntrustedBlockMeta } from '../../guardrails/untrusted-content.js';
+import { logGuardrail } from '../../guardrails/guardrail-log.js';
 
 const DEFAULT_MAX_CHARS = 12_000;
 // Neutro de propósito: a ausência de trecho não é motivo para abrir a resposta com ressalva sobre documentos.
@@ -51,6 +52,8 @@ export class ChatContextAssembler {
     const maxChars = this.options.maxChars ?? DEFAULT_MAX_CHARS;
     const base = renderWithinBudget(sections, nonce, Math.max(0, maxChars - currentSection.length - 2));
     const assembled = base ? `${base}\n\n${currentSection}` : currentSection;
+    const neutralized = base.split(NEUTRALIZED_INSTRUCTION).length - 1;
+    if (neutralized > 0) logGuardrail('chat.guardrail_neutralized', { metric: 'chat_indirect_injection_neutralized', layer: 'documents', neutralized });
     return assembled.length <= maxChars ? assembled : assembled.slice(-maxChars);
   }
 }

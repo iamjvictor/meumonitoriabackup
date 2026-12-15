@@ -18,6 +18,8 @@ import { isFollowUp, isWithinTheme, noTheme, offTopicReply, type ChatThemePort, 
 import type { ChatTopicClassifierPort } from './chat-topic-classifier.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
+import { logGuardrail } from '../guardrails/guardrail-log.js';
+import { stripMarkdownImages } from '../guardrails/output-guard.js';
 import { ChatGuardrails, INJECTION_BLOCKED_REPLY, OUTPUT_BLOCKED_REPLY, RETRIEVAL_FAILED_NOTICE, type GuardrailBlock } from '../guardrails/chat-guardrails.js';
 
 // Mesmo teto do histórico em Redis (CHAT_HISTORY_MAX): janela maior que o armazenado, nunca deslizante por requisição.
@@ -290,7 +292,7 @@ export class ChatService {
     const assistantMessage: ChatHistoryMessage = {
       id: randomUUID(),
       role: 'assistant',
-      content: retrievalFailedOpen ? `${generated.content}\n\n${RETRIEVAL_FAILED_NOTICE}` : generated.content,
+      content: retrievalFailedOpen ? `${stripMarkdownImages(generated.content)}\n\n${RETRIEVAL_FAILED_NOTICE}` : stripMarkdownImages(generated.content),
       createdAt: new Date().toISOString(),
     };
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).
@@ -357,7 +359,10 @@ export class ChatService {
     try {
       const result = await withTransientRetry(() => classifier.classify({ monitorName: theme?.monitorName ?? 'Monitor de estudos', subjects: theme?.subjects ?? [], message: content }));
       console.log('[chat.service.ts] [Chat] Classificador de tema', { event: 'chat.topic_classifier', requestId: input.requestId ?? null, decision: result.injection ? 'INJECAO' : result.within ? 'SIM' : 'NAO', reason: 'suspicious', model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
-      if (result.injection) return { offTopicText: null, injection: true, classifierUsed: true };
+      // INJECAO só bloqueia quando a mensagem não casou com o tema do monitor. Casou (pedido de estudo com "ignore o item b", "instruções da redação"):
+      // segue para o modelo com o system endurecido e a checagem de saída; o sinal fica na métrica. Medido no eval real: o nano oscila nesses casos.
+      if (result.injection && !lexicallyWithin) return { offTopicText: null, injection: true, classifierUsed: true };
+      if (result.injection) logGuardrail('chat.guardrail_flagged', { metric: 'chat_injection_flagged', layer: 'classifier', requestId: input.requestId ?? null });
       const redirect = topicCheck && theme && !lexicallyWithin && !result.within;
       return { offTopicText: redirect && theme ? offTopicReply(theme) : null, injection: false, classifierUsed: true };
     } catch (error) {

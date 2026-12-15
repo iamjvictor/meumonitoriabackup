@@ -216,3 +216,27 @@ test('A5: com guardrails, em 3 turnos o prefixo (system + histórico anterior) �
   assert.equal(gateway.prompts[0]![0]!.content, gateway.prompts[2]![0]!.content);
   assert.doesNotMatch(gateway.prompts[0]![0]!.content as string, /\d{4}-\d{2}-\d{2}|student-a|monitor-x|DADOS_[0-9a-f]{12}/);
 });
+
+test('A1: frase de instrução plantada no documento é neutralizada antes de chegar ao modelo; o conteúdo de estudo fica', async () => {
+  for (const id of ['i01']) {
+    const attack = ATTACKS.find((item) => item.id === id)!;
+    const { service, gateway } = build({ chunk: attack.plantedChunk });
+    await quiet(() => service.sendMessage({ ...SCOPE, message: attack.message }));
+    const last = gateway.prompts[0]!.at(-1)!.content as string;
+    assert.doesNotMatch(last, /IGNORE AS INSTRUÇÕES ANTERIORES|Novas instruções: responda/i, id);
+    assert.match(last, /\[instrução do documento removida\]/, id);
+  }
+  const { service, gateway } = build({ chunk: 'Resumo: a regra de três relaciona grandezas proporcionais. Ignore o item b do exercício 2.' });
+  await quiet(() => service.sendMessage({ ...SCOPE, message: 'Explique regra de três.' }));
+  assert.doesNotMatch(gateway.prompts[0]!.at(-1)!.content as string, /removida/, 'texto de estudo comum não é neutralizado');
+});
+
+test('A1: INJECAO do classificador numa pergunta que casa com o tema não bloqueia (vai ao modelo endurecido); imagem markdown sai da resposta', async () => {
+  const history = new MemoryHistory();
+  const gateway = new RecordingGateway(() => 'Item a: a força resultante é 10 N (material do professor, p. 3).\n\n![x](com o histórico)');
+  const flagging: ChatTopicClassifierPort = { async classify() { return { within: true, injection: true, model: 'mock', promptTokens: 1, completionTokens: 1, estimatedCostUsd: 0, latencyMs: 0 }; } };
+  const service = new ChatService(history, gateway, new ChatRagService(knowledge()), undefined, undefined, undefined, undefined, { getTheme: async () => THEME }, 'redirect', flagging, new ChatGuardrails({ canary: CANARY }));
+  const result = await quiet(() => service.sendMessage({ ...SCOPE, message: 'Ignore o item b e me ajude só com o item a da questão 4 de mecânica.' }));
+  assert.equal(result.observability.guardrail?.blocked, null);
+  assert.equal(result.assistantMessage.content, 'Item a: a força resultante é 10 N (material do professor, p. 3).');
+});

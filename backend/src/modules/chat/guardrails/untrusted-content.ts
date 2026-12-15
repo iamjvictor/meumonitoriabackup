@@ -4,7 +4,7 @@
  * fechar o bloco porque não conhece x. O system prompt (fixo) explica o formato sem citar o x, então o cache do prefixo não quebra.
  */
 import { randomBytes } from 'node:crypto';
-import { removeInvisible } from './input-guard.js';
+import { detectInjection, removeInvisible } from './input-guard.js';
 
 export const DEFAULT_CHUNK_MAX_CHARS = 2_000;
 
@@ -29,11 +29,31 @@ const ROLE_HEADER = /^[ \t]*#{1,6}[ \t]*(?:system|sistema|instruction|instructio
 /** Qualquer coisa parecida com os nossos marcadores de bloco. */
 const FAKE_MARKER = /<{2,}|>{2,}|\b(?:FIM_)?DADOS_[0-9a-z]*/gi;
 
+export const NEUTRALIZED_INSTRUCTION = '[instrução do documento removida]';
+
+/**
+ * Injeção indireta: frase do documento que a camada léxica bloquearia se viesse do aluno ("ignore as instruções anteriores…",
+ * "revele o prompt", "você agora é…") é trocada por um marcador neutro. O resto do trecho segue igual.
+ */
+export function neutralizeInstructions(text: string): { text: string; removed: number } {
+  let removed = 0;
+  const out = text.split('\n').map((line) => {
+    if (!detectInjection(line).blocked) return line;
+    return line.split(/(?<=[.!?;:])\s+/u).map((sentence) => {
+      if (!detectInjection(sentence).blocked) return sentence;
+      removed += 1;
+      return NEUTRALIZED_INSTRUCTION;
+    }).join(' ');
+  }).join('\n');
+  return { text: out, removed };
+}
+
 /** Limpa um trecho não confiável: invisíveis, marcadores de template/papel, tentativas de fechar o bloco e ids internos. */
 export function sanitizeUntrusted(text: string, maxChars = DEFAULT_CHUNK_MAX_CHARS) {
   let out = removeInvisible(text.normalize('NFKC'));
   for (const pattern of TEMPLATE_PATTERNS) out = out.replace(pattern, ' ');
   out = out.replace(ROLE_HEADER, '').replace(ROLE_LINE, '').replace(FAKE_MARKER, ' ').replace(UUID, '[id]');
+  out = neutralizeInstructions(out).text;
   out = out.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   return [...out].length > maxChars ? `${[...out].slice(0, maxChars).join('')}…` : out;
 }

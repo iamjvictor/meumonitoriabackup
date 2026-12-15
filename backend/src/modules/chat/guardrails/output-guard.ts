@@ -80,3 +80,9 @@ export function checkOutput(text: string, context: OutputGuardContext): OutputVe
   }
   return { blocked: false };
 }
+
+/** O chat não gera imagens: sintaxe de imagem markdown na resposta só pode ter vindo de instrução plantada. Externa já bloqueia; o resto sai do texto. */
+export function stripMarkdownImages(text: string) {
+  const cleaned = text.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return cleaned || text;
+}
