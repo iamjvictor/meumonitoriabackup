@@ -15,8 +15,8 @@ function guard(options: Partial<ConstructorParameters<typeof StudentSessionGuard
 const student = (sid: string, authTime: number, sub = 'aluno-1') => fakeJwt({ sub, sessionId: sid, authTime, role: 'student' });
 
 test('claims: session_id + hora do login (maior amr.timestamp) + papel do app_metadata; sem session_id ou sem amr → null', () => {
-  const token = fakeJwt({ sub: 'u1', sessionId: 's1', role: 'student', amr: [{ method: 'password', timestamp: T0 }, { method: 'otp', timestamp: T0 + 9 }] });
-  assert.deepEqual(readSessionClaims(token), { userId: 'u1', sessionId: 's1', authTime: T0 + 9, role: 'student' });
+  const token = fakeJwt({ sub: 'u1', sessionId: 's1', role: 'student', iat: T0, exp: T0 + 3600, amr: [{ method: 'password', timestamp: T0 }, { method: 'otp', timestamp: T0 + 9 }] });
+  assert.deepEqual(readSessionClaims(token), { userId: 'u1', sessionId: 's1', authTime: T0 + 9, role: 'student', expiresAtMs: (T0 + 3600) * 1000 });
   assert.equal(readSessionClaims(fakeJwt({ sub: 'u1', authTime: T0 })), null);
   assert.equal(readSessionClaims(fakeJwt({ sub: 'u1', sessionId: 's1' })), null);
   assert.equal(readSessionClaims('lixo'), null);
@@ -104,4 +104,41 @@ test('link de vídeo (pt): só confere, nunca registra; logout apaga só a próp
   assert.equal(redis.store.size, 0);
   assert.equal(g.key('aluno-1'), 'sandbox:auth:active_session:v1:aluno-1');
   assert.equal(new StudentSessionGuard({ redis, environment: 'production' }).key('aluno-1'), 'auth:active_session:v1:aluno-1');
+});
+
+test('token RECUSADO pelo Supabase (revogado pelo login novo): wasReplaced = true em toda chamada até o JWT vencer; nunca para sessão ativa, alheia ou forjada', async () => {
+  const { guard: g, redis, clock, logs } = guard();
+  const tokenA = fakeJwt({ sub: 'aluno-1', sessionId: 'A', authTime: T0, role: 'student', iat: 1_000, exp: 1_000 + 3600 }); // vence em clock 4_600_000
+  const tokenB = fakeJwt({ sub: 'aluno-1', sessionId: 'B', authTime: T0 + 60, role: 'student', iat: 1_000, exp: 1_000 + 3600 });
+  assert.equal(await g.wasReplaced(tokenA), false, 'sem troca registrada: 401 genérico');
+  await g.check(tokenA); await g.check(tokenB);
+  for (let i = 0; i < 3; i += 1) assert.equal(await g.wasReplaced(tokenA), true, `chamada sequencial ${i + 1}`);
+  assert.deepEqual(await Promise.all([g.wasReplaced(tokenA), g.wasReplaced(tokenA)]), [true, true], 'chamadas paralelas');
+  assert.equal(await g.wasReplaced(tokenB), false, 'sessão ativa nunca vira SESSION_REPLACED');
+  // 3ª sessão nunca registrada, revogada junto pelo signOut('others'): login mais antigo que o ativo → também SESSION_REPLACED
+  assert.equal(await g.wasReplaced(fakeJwt({ sub: 'aluno-1', sessionId: 'C', authTime: T0 + 30, role: 'student', iat: 1_000, exp: 1_000 + 3600 })), true);
+  // token forjado com login MAIS NOVO que o ativo, ou de outro aluno sem troca: 401 genérico
+  assert.equal(await g.wasReplaced(fakeJwt({ sub: 'aluno-1', sessionId: 'X', authTime: T0 + 999, role: 'student', iat: 1_000, exp: 1_000 + 3600 })), false);
+  assert.equal(await g.wasReplaced(fakeJwt({ sub: 'aluno-2', sessionId: 'A', authTime: T0, role: 'student', iat: 1_000, exp: 1_000 + 3600 })), false);
+  assert.equal(await g.wasReplaced('lixo'), false);
+  assert.ok(logs.some((log) => log.channel === 'revoked_token' && log.metric === 'session_replaced_request'));
+  clock.now = 4_600_000; // o JWT antigo venceu
+  assert.equal(await g.wasReplaced(tokenA), false, 'JWT vencido: 401 genérico de sessão expirada');
+  assert.equal(redis.replaced.get(g.replacedKey('aluno-1'))?.has('A'), true);
+  assert.equal(g.replacedKey('aluno-1'), 'sandbox:auth:replaced_sessions:v1:aluno-1');
+});
+
+test('wasReplaced: monitor/off nunca; Redis fora → false (401 genérico) com disjuntor', async () => {
+  const tokenA = fakeJwt({ sub: 'aluno-1', sessionId: 'A', authTime: T0, role: 'student', iat: 1_000, exp: 1_000 + 3600 });
+  const tokenB = fakeJwt({ sub: 'aluno-1', sessionId: 'B', authTime: T0 + 60, role: 'student', iat: 1_000, exp: 1_000 + 3600 });
+  const monitor = guard({ mode: 'monitor' });
+  await monitor.guard.check(tokenA); await monitor.guard.check(tokenB);
+  assert.equal(await monitor.guard.wasReplaced(tokenA), false);
+  const { guard: g, redis } = guard();
+  await g.check(tokenA); await g.check(tokenB);
+  redis.failWith = new Error('down');
+  const before = redis.calls;
+  assert.equal(await g.wasReplaced(tokenA), false);
+  assert.equal(await g.wasReplaced(tokenA), false);
+  assert.equal(redis.calls, before + 1, 'segunda chamada não tenta (disjuntor aberto)');
 });

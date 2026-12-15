@@ -98,6 +98,11 @@ export async function authMiddleware(request: FastifyRequest) {
 
   if (error || !data.user) {
     sessionCache.delete(accessToken);
+    // Sessão única do aluno: o login novo revoga as outras sessões no Supabase, então o token derrubado falha AQUI (antes do guard).
+    // Enquanto o JWT não vence, toda chamada dele responde SESSION_REPLACED (não só a primeira), para a tela mostrar o aviso certo.
+    if (await studentSessionGuard()?.wasReplaced(accessToken)) {
+      throw new AppError({ code: SESSION_REPLACED_CODE, statusCode: 401, publicMessage: SESSION_REPLACED_MESSAGE });
+    }
     console.log('Sessao invalida ou expirada', { event: 'auth.session_invalid', requestId: request.id, providerMessage: error?.message });
     throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessao invalida ou expirada.' });
   }

@@ -97,6 +97,7 @@ configureStudentSessionGuard(studentSessions);
 const sessionRefresh = createSessionRefresh({
   refresh: (refreshToken) => sessionRefresher.refresh(refreshToken), isOriginAllowed: isCorsOriginAllowed,
   checkSession: async (accessToken) => (await studentSessions.check(accessToken)).allowed,
+  isReplacedSession: (accessToken) => studentSessions.wasReplaced(accessToken),
 });
 app.addHook('onRequest', sessionRefresh.hook); // renova a sessão por cookie antes da autenticação; tem limite por IP e disjuntor próprios (hook de app roda antes do rate limit por rota)
 app.post('/api/v1/auth/refresh', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, sessionRefresh.refreshRoute);

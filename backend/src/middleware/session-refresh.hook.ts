@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
-import { getTokenExpirationMs, markSessionReplaced } from './auth.middleware.js';
+import { getRequestAccessToken, getTokenExpirationMs, markSessionReplaced } from './auth.middleware.js';
 import { SESSION_REPLACED_CODE, SESSION_REPLACED_MESSAGE } from '../core/session/student-active-session.js';
 
 export type RefreshedSession = { accessToken: string; refreshToken: string; expiresIn: number };
@@ -47,6 +47,8 @@ export function createSessionRefresh(deps: {
   ipExchangeLimit?: { max: number; windowMs: number }; breaker?: { failures: number; windowMs: number; openMs: number };
   /** Sessão única do aluno (R3): recebe o access token NOVO; false = sessão substituída por outro login (refresh recusado, cookies limpos). */
   checkSession?: (accessToken: string) => Promise<boolean>;
+  /** Sessão única do aluno: o Supabase recusou o refresh; o access token antigo (ainda válido) é de sessão derrubada por login novo? */
+  isReplacedSession?: (accessToken: string) => Promise<boolean>;
 }) {
   const now = deps.now ?? (() => Date.now());
   const skewMs = deps.skewMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000, unavailableTtlMs = deps.unavailableTtlMs ?? 5_000;
@@ -189,7 +191,15 @@ export function createSessionRefresh(deps: {
     }
     const refreshToken = request.cookies?.mm_refresh_token;
     const session = isRefreshTokenFormatValid(refreshToken) ? await exchange(refreshToken, request.ip) : null;
-    if (!session) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessão expirada. Entre novamente.' });
+    if (!session) {
+      // Refresh recusado porque o login em outro aparelho revogou esta sessão: responde SESSION_REPLACED enquanto o JWT antigo não vence.
+      const oldAccessToken = getRequestAccessToken(request);
+      if (oldAccessToken && deps.isReplacedSession && (await deps.isReplacedSession(oldAccessToken))) {
+        if (isRefreshTokenFormatValid(refreshToken)) clearSessionCookies(request, reply, refreshToken);
+        return reply.code(401).send({ error: SESSION_REPLACED_CODE, code: SESSION_REPLACED_CODE, message: SESSION_REPLACED_MESSAGE });
+      }
+      return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessão expirada. Entre novamente.' });
+    }
     if (deps.checkSession && !(await deps.checkSession(session.accessToken))) {
       clearSessionCookies(request, reply, refreshToken!);
       return reply.code(401).send({ error: SESSION_REPLACED_CODE, code: SESSION_REPLACED_CODE, message: SESSION_REPLACED_MESSAGE });
