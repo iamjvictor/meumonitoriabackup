@@ -139,6 +139,10 @@ const envSchema = z.object({
   CHAT_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   // Guardrails do chat (spec chat-guardrails-injection-20261215). 'enforce' bloqueia; 'monitor' só registra (rollback sem deploy).
   CHAT_GUARDRAIL_MODE: z.enum(['enforce', 'monitor']).default('enforce'),
+  // Sessão única do aluno (spec sessao-unica-aluno-20261215): enforce = derruba a sessão antiga; monitor = só loga; off = desliga.
+  STUDENT_SINGLE_SESSION_MODE: z.enum(['enforce', 'monitor', 'off']).default('enforce'),
+  // Ao derrubar, revoga também as outras sessões do aluno no Supabase (refresh tokens antigos). Só age em enforce.
+  STUDENT_SINGLE_SESSION_REVOKE_OTHERS: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   // Tamanho máximo da mensagem do aluno depois da normalização (a rota ainda corta em 4.000 por segurança).
   CHAT_MESSAGE_MAX_CHARS: z.coerce.number().int().min(100).max(4_000).default(2_000),
   // Token-canário do system prompt (segredo, fixo por deploy, ≥ 12 caracteres). Vazio = derivado por HMAC do segredo do Supabase.

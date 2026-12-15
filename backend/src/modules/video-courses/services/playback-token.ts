@@ -9,7 +9,8 @@ export const PLAYBACK_TOKEN_PARAM = 'pt';
 export const DEFAULT_PLAYBACK_TOKEN_TTL_SECONDS = 15 * 60;
 const MIN_SECRET_LENGTH = 32;
 
-export type PlaybackTokenClaims = { userId: string; courseId: string; lessonId: string; expiresAt: number };
+/** sessionId (opcional): session_id do JWT do aluno que pediu o link; sessão substituída por outro login derruba o link (sessão única). */
+export type PlaybackTokenClaims = { userId: string; courseId: string; lessonId: string; expiresAt: number; sessionId?: string };
 export type PlaybackTokenFailure = 'MALFORMED' | 'BAD_SIGNATURE' | 'EXPIRED';
 
 export class PlaybackTokenError extends Error {
@@ -29,7 +30,7 @@ export function playbackTokenConfigFromEnv(env: Record<string, string | undefine
 }
 
 export function signPlaybackToken(config: { secret: string; ttlSeconds: number }, claims: Omit<PlaybackTokenClaims, 'expiresAt'>, now: Date): string {
-  const body = b64(JSON.stringify({ u: claims.userId, c: claims.courseId, l: claims.lessonId, e: Math.floor(now.getTime() / 1000) + config.ttlSeconds }));
+  const body = b64(JSON.stringify({ u: claims.userId, c: claims.courseId, l: claims.lessonId, e: Math.floor(now.getTime() / 1000) + config.ttlSeconds, ...(claims.sessionId ? { s: claims.sessionId } : {}) }));
   return `v1.${body}.${b64(mac(config.secret, body))}`;
 }
 
@@ -39,11 +40,11 @@ export function verifyPlaybackToken(secret: string, token: string, now: Date): P
   const expected = mac(secret, parts[1]);
   const given = Buffer.from(parts[2], 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new PlaybackTokenError('BAD_SIGNATURE');
-  let payload: { u?: unknown; c?: unknown; l?: unknown; e?: unknown };
+  let payload: { u?: unknown; c?: unknown; l?: unknown; e?: unknown; s?: unknown };
   try { payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { throw new PlaybackTokenError('MALFORMED'); }
   if (typeof payload.u !== 'string' || typeof payload.c !== 'string' || typeof payload.l !== 'string' || typeof payload.e !== 'number') throw new PlaybackTokenError('MALFORMED');
   if (payload.e * 1000 <= now.getTime()) throw new PlaybackTokenError('EXPIRED');
-  return { userId: payload.u, courseId: payload.c, lessonId: payload.l, expiresAt: payload.e };
+  return { userId: payload.u, courseId: payload.c, lessonId: payload.l, expiresAt: payload.e, ...(typeof payload.s === 'string' && payload.s ? { sessionId: payload.s } : {}) };
 }
 
 /** Troca o valor do token por [REDACTED] em qualquer URL/linha antes de logar. */

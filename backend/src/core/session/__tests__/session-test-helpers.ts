@@ -1,0 +1,40 @@
+/** JWT falso no formato do Supabase (assinatura irrelevante: o getUser é dublê). Só dados fictícios. */
+export function fakeJwt(claims: { sub: string; sessionId?: string; authTime?: number; role?: string; iat?: number; exp?: number; amr?: unknown }) {
+  const iat = claims.iat ?? Math.floor(Date.now() / 1000);
+  const payload = {
+    sub: claims.sub,
+    ...(claims.sessionId ? { session_id: claims.sessionId } : {}),
+    amr: claims.amr ?? (claims.authTime ? [{ method: 'password', timestamp: claims.authTime }] : undefined),
+    app_metadata: claims.role ? { role: claims.role } : {},
+    iat, exp: claims.exp ?? iat + 3600, aud: 'authenticated', role: 'authenticated',
+  };
+  const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}.assinatura-falsa`;
+}
+
+export function decodeFakeJwt(token: string) {
+  return JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as { sub: string; session_id?: string; app_metadata?: { role?: string } };
+}
+
+/** Redis em memória que entende os 3 scripts Lua do guard (testes unitários; a integração usa Redis real). */
+export class FakeSessionRedis {
+  store = new Map<string, string>();
+  calls = 0;
+  failWith: Error | null = null;
+  async eval(script: string, _numKeys: number, key: string, ...args: (string | number)[]) {
+    this.calls += 1;
+    if (this.failWith) throw this.failWith;
+    const current = this.store.get(key);
+    const stored = current ? (JSON.parse(current) as { sid: string; at: number }) : null;
+    if (script.includes("'DEL'")) {
+      if (stored?.sid === args[0]) { this.store.delete(key); return 1; }
+      return 0;
+    }
+    if (!script.includes('cjson.encode')) return stored?.sid ?? '';
+    const value = JSON.stringify({ sid: String(args[0]), at: Number(args[1]) });
+    if (!stored) { this.store.set(key, value); return ['registered', '']; }
+    if (stored.sid === args[0]) return ['active', ''];
+    if (Number(args[1]) > stored.at) { this.store.set(key, value); return ['replaced_previous', stored.sid]; }
+    return ['rejected', stored.sid];
+  }
+}
