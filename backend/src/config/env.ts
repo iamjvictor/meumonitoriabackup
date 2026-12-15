@@ -128,11 +128,6 @@ const envSchema = z.object({
   CHAT_GUARDRAIL_MODE: z.enum(['enforce', 'monitor']).default('enforce'),
   // Tamanho máximo da mensagem do aluno depois da normalização (a rota ainda corta em 4.000 por segurança).
   CHAT_MESSAGE_MAX_CHARS: z.coerce.number().int().min(100).max(4_000).default(2_000),
-  // Mensagens por aluno, por monitor, por dia (America/Sao_Paulo). A pré-visualização do professor não conta.
-  CHAT_GUARDRAIL_DAILY_MESSAGE_LIMIT: z.coerce.number().int().positive().default(50),
-  // Injeções bloqueadas no dia que disparam a pausa, e a duração da pausa.
-  CHAT_GUARDRAIL_INJECTION_PAUSE_THRESHOLD: z.coerce.number().int().positive().default(5),
-  CHAT_GUARDRAIL_INJECTION_PAUSE_MINUTES: z.coerce.number().int().positive().default(15),
   // Token-canário do system prompt (segredo, fixo por deploy, ≥ 12 caracteres). Vazio = derivado por HMAC do segredo do Supabase.
   CHAT_CANARY_TOKEN: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().min(12).optional()),
   // Limite por trecho do material no prompt (o total continua 12k).

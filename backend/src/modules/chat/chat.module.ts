@@ -16,7 +16,6 @@ import { OpenRouterTopicClassifier } from './services/chat-topic-classifier.js';
 import { OpenRouterClient } from '../../worker/client/openrouter.client.js';
 import { env } from '../../config/env.js';
 import { ChatGuardrails } from './guardrails/chat-guardrails.js';
-import type { ChatAgentStateStore } from './guardrails/chat-agent-state.js';
 import { SafeChatHistory } from './guardrails/safe-history.js';
 
 export type ChatModuleDependencies = {
@@ -25,8 +24,6 @@ export type ChatModuleDependencies = {
   generation: ChatGenerationPort;
   knowledge: ChatKnowledgePort;
   evidenceCache?: ChatEvidenceCachePort;
-  /** Estado do agente (limite diário, pausa). Sem ele os guardrails de entrada/saída continuam, sem limites. */
-  state?: ChatAgentStateStore | null;
 };
 
 export type ChatModuleMessageInput = Omit<SendChatMessageInput, 'studentId' | 'teacherId'> & {
@@ -117,7 +114,6 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
       new ChatGuardrails({
         mode: env.CHAT_GUARDRAIL_MODE,
         maxMessageChars: env.CHAT_MESSAGE_MAX_CHARS,
-        state: dependencies.state ?? null,
       }),
     ),
   );

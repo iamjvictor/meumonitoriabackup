@@ -7,8 +7,7 @@
 import type { ChatHistoryMessage, ChatHistoryScope } from '../models/chat-history.model.js';
 import type { ChatHistoryPort } from '../ports/chat-history.port.js';
 import { detectInjection } from './input-guard.js';
-import { logGuardrail } from './guardrail-log.js';
-import { scopeHash } from './chat-agent-state.js';
+import { logGuardrail, scopeHash } from './guardrail-log.js';
 
 function isValidMessage(value: unknown): value is ChatHistoryMessage {
   if (!value || typeof value !== 'object') return false;
