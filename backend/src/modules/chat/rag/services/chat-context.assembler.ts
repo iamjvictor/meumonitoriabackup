@@ -3,6 +3,8 @@ import type { ChatHistoryMessage } from '../../models/chat-history.model.js';
 import type { ChatRagResult } from '../models/chat-rag.model.js';
 
 const DEFAULT_MAX_CHARS = 12_000;
+// Neutro de propósito: a ausência de trecho não é motivo para abrir a resposta com ressalva sobre documentos.
+const NO_EVIDENCE = '[EVIDÊNCIAS RECUPERADAS]\nNenhuma evidência relevante foi recuperada para esta dúvida; responda pelo que você sabe da disciplina, sem comentar a ausência de material.';
 
 export type ChatContextAssemblyInput = {
   message: string;
@@ -51,7 +53,7 @@ function formatEvidence(rag: ChatRagResult) {
     if (rag.used && rag.context.trim() && hasOfficialEvidenceMarker(rag.context)) {
       return `[EVIDÊNCIAS RECUPERADAS]\n${rag.context}`;
     }
-    return '[EVIDÊNCIAS RECUPERADAS]\nNenhuma evidência relevante foi recuperada.';
+    return NO_EVIDENCE;
   }
 
   if (hasOfficialEvidenceMarker(rag.context)) {
@@ -74,7 +76,7 @@ function formatEvidence(rag: ChatRagResult) {
 
   return evidence.length > 0
     ? `[EVIDÊNCIAS RECUPERADAS]\n${evidence.join('\n\n---\n\n')}`
-    : '[EVIDÊNCIAS RECUPERADAS]\nNenhuma evidência relevante foi recuperada.';
+    : NO_EVIDENCE;
 }
 
 function hasOfficialEvidenceMarker(context: string) {

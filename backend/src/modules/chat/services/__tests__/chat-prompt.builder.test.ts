@@ -92,3 +92,13 @@ test('mantém descrição factual da imagem no contexto do chat', () => {
   });
   assert.match(messages[1]?.content ?? '', /O eixo y indica pressão em kPa/);
 });
+
+test('conversa longa: histórico completo em ordem, uma única instrução de sistema e sem preâmbulo obrigatório sobre documentos', () => {
+  const history = Array.from({ length: 24 }, (_, index) => ({ id: `m${index}`, role: index % 2 === 0 ? 'student' as const : 'assistant' as const, content: `mensagem ${index}`, createdAt: `2026-12-15T10:${String(index).padStart(2, '0')}:00.000Z` }));
+  const messages = new ChatPromptBuilder().build({ message: 'Explique a refração da luz', monitorId: 'm', subjectId: 's', history, questionContext: null });
+  assert.equal(messages.length, 26); assert.equal(messages.filter((m) => m.role === 'system').length, 1);
+  assert.deepEqual(messages.slice(1, 25).map((m) => m.content), history.map((m) => m.content)); assert.equal(messages.at(-1)?.content, 'Explique a refração da luz');
+  const system = messages[0]!.content;
+  assert.doesNotMatch(system, /deixe explícito quando uma informação não estiver disponível/);
+  assert.match(system, /Nunca use essa frase como preâmbulo/); assert.match(system, /responda normalmente/); assert.match(system, /Só diga que a informação não está disponível quando você realmente não puder responder/);
+});

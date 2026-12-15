@@ -16,7 +16,7 @@ interface CachedUserSession {
 
 const sessionCache = new Map<string, CachedUserSession>();
 
-function getTokenExpirationMs(token: string): number | null {
+export function getTokenExpirationMs(token: string): number | null {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;

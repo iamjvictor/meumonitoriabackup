@@ -172,8 +172,13 @@ export class ChatService {
       questionEvidence: input.questionEvidence ?? null,
       flashcardEvidence: input.flashcardEvidence ?? null,
     });
+    // Material OBRIGATÓRIO: anexo/questão/flashcard/imagem ou pedido que cita o material explicitamente. Dúvida de estudo comum não é obrigatória.
+    const hardMaterial = Boolean(resolvedContext) || Boolean(explicitAttachment) || Boolean(input.imageAttachmentIds?.length) || mentionsMaterial(normalizedMessage);
     if (!rag.result.used) {
-      const materialRequired = asksForMaterial || Boolean(resolvedContext);
+      // Busca que FALHOU (erro, pooler, indisponível) numa dúvida comum: segue sem material (prompt novo) em vez de bloquear com 503. Sem trecho correspondente mantém o bloqueio de antes.
+      const failedOpen = rag.result.retrievalFailed === true && !hardMaterial;
+      const materialRequired = failedOpen ? false : (asksForMaterial || Boolean(resolvedContext));
+      if (failedOpen) console.log('[chat.service.ts] [Chat] Busca indisponível; respondendo sem material', { event: 'chat.retrieval_fail_open', metric: 'chat_retrieval_fail_open', count: 1, requestId: input.requestId ?? null });
       console.log('[chat.service.ts] [Chat] Material indisponível no contexto', {
         event: 'chat.material_unavailable',
         requestId: input.requestId ?? null,
@@ -228,7 +233,7 @@ export class ChatService {
     // Evidência 'fraca' (o RAG devolve trechos de qualquer jeito: used=true com pontuação quase nula/negativa) conta como ausente nesta checagem.
     const weakEvidence = rag.result.used && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax < env.CHAT_OFF_TOPIC_WEAK_SCORE_MAX;
     let offTopicText: string | null = null;
-    if ((!rag.result.used || weakEvidence) && !asksForMaterial && !resolvedContext && this.offTopicPolicy === 'redirect') {
+    if ((!rag.result.used || weakEvidence) && !hardMaterial && this.offTopicPolicy === 'redirect') {
       offTopicText = await this.offTopicRedirect(input, content, history.length > 0);
     }
     if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
@@ -309,6 +314,11 @@ export class ChatService {
       return null;
     }
   }
+}
+
+/** Pedido que cita o material explicitamente (apostila, gabarito, enunciado, flashcard, capítulo, 'o material'): sem material não dá para responder. */
+export function mentionsMaterial(normalized: string) {
+  return /\b(?:material|apostilas?|gabaritos?|enunciados?|flashcards?|capitulos?)\b/u.test(normalized);
 }
 
 function normalizeStudyMessage(message: string) {
