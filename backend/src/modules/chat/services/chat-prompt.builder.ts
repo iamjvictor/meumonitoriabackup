@@ -42,7 +42,8 @@ export class ChatPromptBuilder {
     for (const message of input.history) {
       messages.push({
         role: message.role === 'assistant' ? 'assistant' : 'user',
-        content: message.content,
+        // modelContent só chega aqui com CHAT_PROMPT_CACHE_EXTEND=on (o serviço tira o campo quando desligado)
+        content: message.role === 'assistant' ? message.content : (message.modelContent ?? message.content),
       });
     }
 

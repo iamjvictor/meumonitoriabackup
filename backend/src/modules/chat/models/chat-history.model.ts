@@ -34,4 +34,9 @@ export type ChatHistoryMessage = {
   imageAttachmentIds?: string[];
   /** Turno redirecionado/bloqueado por guardrail: fica gravado (tela e métrica), mas NUNCA volta como contexto ao modelo nem ao classificador. */
   excludedFromContext?: boolean;
+  /**
+   * Só servidor (nunca vai para a tela): texto exato que o modelo recebeu neste turno do aluno (RAG montado). Com CHAT_PROMPT_CACHE_EXTEND=on, o próximo
+   * pedido reenvia este texto no lugar da pergunta crua, e cada pedido passa a CONTER o anterior inteiro — é o que faz o cache de prefixo do DeepInfra pegar.
+   */
+  modelContent?: string;
 };

@@ -123,6 +123,7 @@ export function createChatModule(dependencies: ChatModuleDependencies) {
         mode: env.CHAT_GUARDRAIL_MODE,
         maxMessageChars: env.CHAT_MESSAGE_MAX_CHARS,
       }),
+      env.CHAT_PROMPT_CACHE_EXTEND === 'on',
     ),
   );
 }
