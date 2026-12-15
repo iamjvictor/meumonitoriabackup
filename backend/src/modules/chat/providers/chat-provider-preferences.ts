@@ -8,5 +8,7 @@ export type ProviderPreferenceConfig = { providerOrder?: string[]; providerFallb
 export function buildProviderPreferences(config: ProviderPreferenceConfig) {
   const order = (config.providerOrder ?? []).map((item) => item.trim()).filter(Boolean);
   if (order.length === 0) return undefined;
-  return { order, allow_fallbacks: config.providerFallbacks ?? false, data_collection: 'deny' as const, zdr: true };
+  const allowFallbacks = config.providerFallbacks ?? false;
+  // Com fallback ligado, `only` repete a lista: o failover nunca cai num fornecedor fora dela (todos devem ser ZDR); zdr=true reforça no OpenRouter. O cache só se perde no failover.
+  return { order, ...(allowFallbacks ? { only: order } : {}), allow_fallbacks: allowFallbacks, data_collection: 'deny' as const, zdr: true };
 }

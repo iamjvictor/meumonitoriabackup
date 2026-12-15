@@ -49,7 +49,11 @@ test('A2: com as envs do DeepSeek o body leva model, provider.order, allow_fallb
   const usage = JSON.parse(usageLine!);
   assert.deepEqual(usage, { event: 'chat.generation_usage', requestId: 'req-1', model: 'deepseek/deepseek-v4-flash', provider: 'DeepInfra', promptTokens: 100, cachedTokens: 80, completionTokens: 20, costUsd: 0.0000123, latencyMs: usage.latencyMs });
   assert.ok(!usageLine!.includes('Resposta') && !usageLine!.includes('"oi"'), 'sem texto do aluno nem da resposta');
-  assert.deepEqual(buildProviderPreferences({ providerOrder: ['a', 'b'], providerFallbacks: true }), { order: ['a', 'b'], allow_fallbacks: true, data_collection: 'deny', zdr: true });
+  // fallback ligado: provider.only com a mesma lista (nunca cai fora dela) + order + zdr + data_collection=deny
+  assert.deepEqual(buildProviderPreferences({ providerOrder: ['deepinfra/fp8', 'parasail'], providerFallbacks: true }), { order: ['deepinfra/fp8', 'parasail'], only: ['deepinfra/fp8', 'parasail'], allow_fallbacks: true, data_collection: 'deny', zdr: true });
+  // fallback desligado (padrão): sem `only`
+  const off = buildProviderPreferences({ providerOrder: ['deepinfra/fp8', 'parasail'] })!; assert.equal('only' in off, false); assert.equal(off.allow_fallbacks, false);
+  assert.equal(buildProviderPreferences({ providerOrder: [] }), undefined); assert.equal(buildProviderPreferences({ providerFallbacks: true }), undefined); // env vazia: nenhum campo
 });
 
 test('A3: em 3 turnos seguidos o prefixo (system + histórico anterior) é byte a byte igual ao do turno anterior', () => {
@@ -118,4 +122,11 @@ test('resposta cortada por limite (finish_reason=length) gera log/métrica chat.
   assert.deepEqual(seen, [1200, 2400]);
   const truncated = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.event === 'chat.generation_truncated');
   assert.deepEqual(truncated && { metric: truncated.metric, finishReason: truncated.finishReason, willRetry: truncated.willRetry, maxTokens: truncated.maxTokens }, { metric: 'chat_generation_truncated', finishReason: 'length', willRetry: true, maxTokens: 1200 });
+});
+
+test('body com CHAT_AI_PROVIDER_FALLBACKS=true leva order + only (mesma lista) e a lista da env aceita vírgulas', async () => {
+  const gateway = new OpenRouterChatGateway(new OpenRouterClient(), undefined, { model: 'deepseek/deepseek-v4-flash', maxTokens: 1200, temperature: 0.2, timeoutMs: 1000, providerOrder: ['deepinfra/fp8', 'parasail'], providerFallbacks: true });
+  const body = await captureBody(() => gateway.generate({ message: 'oi', history: [], studentId: 's', teacherId: 't', monitorId: 'm', subjectId: 'x', questionContext: null } as never));
+  assert.deepEqual(body.provider, { order: ['deepinfra/fp8', 'parasail'], only: ['deepinfra/fp8', 'parasail'], allow_fallbacks: true, data_collection: 'deny', zdr: true });
+  assert.deepEqual(body.usage, { include: true });
 });
