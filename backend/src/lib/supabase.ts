@@ -21,3 +21,15 @@ export const refreshTokenExchanger = {
     return { accessToken: data.session?.access_token ?? null };
   },
 };
+
+/** Troca o refresh token por uma sessão nova completa (o Supabase rotaciona o refresh token a cada troca). Cliente descartável por chamada, como acima. */
+export const sessionRefresher = {
+  async refresh(refreshToken: string): Promise<{ accessToken: string; refreshToken: string; expiresIn: number } | null> {
+    const client = createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    });
+    const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
+    if (error || !data.session) return null;
+    return { accessToken: data.session.access_token, refreshToken: data.session.refresh_token, expiresIn: data.session.expires_in };
+  },
+};

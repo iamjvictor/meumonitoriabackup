@@ -13,6 +13,8 @@ import multipart from '@fastify/multipart';
 import { corsAllowedHeaders, env, isCorsOriginAllowed } from './config/env.js';
 import { createCorsOptions, createCorsOriginGuard } from './config/cors-options.js';
 import { authRoutes } from './routes/auth.routes.js';
+import { createSessionRefresh } from './middleware/session-refresh.hook.js';
+import { sessionRefresher } from './lib/supabase.js';
 import { protectedRoutes } from './routes/protected.routes.js';
 import { teacherRoutes } from './routes/teacher.routes.js';
 import { profileImageRoutes } from './routes/profile-image.routes.js';
@@ -77,6 +79,9 @@ app.addHook('onRequest', createCorsOriginGuard(isCorsOriginAllowed));
 
 await app.register(helmet);
 await app.register(cookie);
+const sessionRefresh = createSessionRefresh({ refresh: (refreshToken) => sessionRefresher.refresh(refreshToken) });
+app.addHook('onRequest', sessionRefresh.hook); // renova a sessão por cookie antes da autenticação das rotas
+app.post('/api/v1/auth/refresh', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, sessionRefresh.refreshRoute);
 await app.register(multipart, { limits: { fileSize: 500 * 1024 * 1024, files: 1 } });
 await app.register(cors, createCorsOptions(isCorsOriginAllowed, corsAllowedHeaders));
 await app.register(rateLimit, { max: env.LOAD_TEST_RATE_LIMIT_MAX, timeWindow: '1 minute' });
