@@ -5,6 +5,7 @@ import { LoginRepositoryError } from '../repositories/login.repository.js';
 import { LoginService } from '../services/login.service.js';
 import { AppError } from '../core/errors/app-error.js';
 import { sessionCookieOptions } from './session-cookie-options.js';
+import { studentSessionGuard } from '../core/session/student-active-session.js';
 
 export class LoginController {
   constructor(private readonly service: LoginService) {}
@@ -32,6 +33,8 @@ export class LoginController {
 
     try {
       const login = await this.service.execute(result.data);
+      // Sessão única do aluno (R1): o login novo vira a sessão ativa na hora; a do outro aparelho cai no próximo pedido. Professor/admin: nada.
+      await studentSessionGuard()?.check(login.session.accessToken, typeof login.role === 'string' ? login.role : null);
       const cookieOptions = sessionCookieOptions(request);
 
       reply.setCookie('mm_access_token', login.session.accessToken, {

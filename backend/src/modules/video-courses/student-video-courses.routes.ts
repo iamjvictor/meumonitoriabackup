@@ -4,7 +4,8 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
-import { authMiddleware } from '../../middleware/auth.middleware.js';
+import { authMiddleware, getRequestAccessToken } from '../../middleware/auth.middleware.js';
+import { readSessionClaims, SESSION_REPLACED_CODE, SESSION_REPLACED_MESSAGE, studentSessionGuard } from '../../core/session/student-active-session.js';
 import { resolveCourseCoverUrl } from './storage/course-cover-url.js';
 import { createGoogleCourseMaterialStorage, type CourseMaterialStorage } from './storage/course-material-storage.js';
 import { createCourseVideoGcsStorage, type CourseVideoStorage } from './storage/course-video-gcs.storage.js';
@@ -70,6 +71,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
   const tokenConfig = playbackTokenConfigFromEnv(storageEnv);
   const baseAuth = dependencies.auth ?? authMiddleware;
   const tokenAuthenticated = new WeakSet<object>();
+  const tokenSession = new WeakMap<object, string>(); // session_id do link ?pt= (renovação do link mantém a mesma sessão)
 
   /**
    * HLS nativo (iOS) não envia Authorization: GET de playlist/segmento aceita `?pt=` (token curto, de uma aula e um aluno).
@@ -87,10 +89,14 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
       throw error;
     }
     if (claims.courseId !== courseId || claims.lessonId !== lessonId) fail('FORBIDDEN', 403, 'Este link de reprodução não vale para esta aula.');
+    // Sessão única (R4): link emitido para uma sessão que outro login derrubou não toca mais o vídeo. Links antigos (sem sessão) valem até o TTL.
+    const guard = studentSessionGuard();
+    if (claims.sessionId && guard && !(await guard.isActiveSession(claims.userId, claims.sessionId))) fail(SESSION_REPLACED_CODE, 401, SESSION_REPLACED_MESSAGE);
     request.user = { id: claims.userId, role: 'student', emailVerified: true };
     tokenAuthenticated.add(request);
+    if (claims.sessionId) tokenSession.set(request, claims.sessionId);
   });
-  const nativeToken = (userId: string, courseId: string, lessonId: string) => tokenConfig ? signPlaybackToken(tokenConfig, { userId, courseId, lessonId }, now()) : null;
+  const nativeToken = (userId: string, courseId: string, lessonId: string, sessionId?: string) => tokenConfig ? signPlaybackToken(tokenConfig, { userId, courseId, lessonId, ...(sessionId ? { sessionId } : {}) }, now()) : null;
 
   async function studentIdFor(user: { id: string; role?: string } | null) {
     if (!user) fail('UNAUTHENTICATED', 401, 'Sessão de aluno obrigatória.');
@@ -286,7 +292,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     const apiPath = `/api/v1/student/courses/${enrollment.course.id}/lessons/${lesson.id}/playback`;
     const manifestName = video.outputKey.split('/').slice(-1)[0] ?? 'index.m3u8';
     const manifestPath = `${apiPath}/${encodeURIComponent(manifestName)}`;
-    const token = nativeToken(request.user!.id, enrollment.course.id, lesson.id);
+    const token = nativeToken(request.user!.id, enrollment.course.id, lesson.id, readSessionClaims(getRequestAccessToken(request))?.sessionId);
     const resumePositionSeconds = resumePositionFor(await progressStore.get(studentId, lesson.id), lesson.durationSeconds ?? null);
     return { data: {
       playbackUrl: absoluteApiUrl(request, manifestPath, publicApiUrl),
@@ -345,7 +351,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
       if (!video.outputKey.toLowerCase().endsWith('.m3u8')) fail('VIDEO_MANIFEST_INVALID', 502, 'O processador não retornou uma lista HLS válida.');
       const apiPath = `/api/v1/student/courses/${enrollment.course.id}/lessons/${lesson.id}/playback`;
       // pedido por token: as playlists-filhas (e segmentos do proxy) herdam um token novo, renovado a cada playlist; segmentos do R2 vão sem credencial
-      const renewed = tokenAuthenticated.has(request) ? nativeToken(request.user!.id, enrollment.course.id, lesson.id) : null;
+      const renewed = tokenAuthenticated.has(request) ? nativeToken(request.user!.id, enrollment.course.id, lesson.id, tokenSession.get(request)) : null;
       const text = rewriteHlsManifest(await readHlsManifest(objectStream!), apiPath, assetPath,
         videoDelivery ? (asset) => videoDelivery.presignGet(`${outputPrefix}${asset}`, now()) : undefined,
         renewed ? `?${PLAYBACK_TOKEN_PARAM}=${renewed}` : '');

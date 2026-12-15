@@ -14,7 +14,8 @@ import { corsAllowedHeaders, env, isCorsOriginAllowed } from './config/env.js';
 import { createCorsOptions, createCorsOriginGuard } from './config/cors-options.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { createSessionRefresh } from './middleware/session-refresh.hook.js';
-import { sessionRefresher } from './lib/supabase.js';
+import { sessionRefresher, supabaseAuth } from './lib/supabase.js';
+import { configureStudentSessionGuard, StudentSessionGuard } from './core/session/student-active-session.js';
 import { protectedRoutes } from './routes/protected.routes.js';
 import { teacherRoutes } from './routes/teacher.routes.js';
 import { profileImageRoutes } from './routes/profile-image.routes.js';
@@ -80,7 +81,23 @@ app.addHook('onRequest', createCorsOriginGuard(isCorsOriginAllowed));
 await app.register(helmet);
 await app.register(cookie);
 await app.register(rateLimit, { max: env.LOAD_TEST_RATE_LIMIT_MAX, timeWindow: '1 minute' }); // ANTES da rota de refresh: o plugin só limita rotas registradas depois dele
-const sessionRefresh = createSessionRefresh({ refresh: (refreshToken) => sessionRefresher.refresh(refreshToken), isOriginAllowed: isCorsOriginAllowed });
+// Sessão única do aluno: cliente Redis próprio com timeout curto (Redis lento/fora → fail-open no guard, sem segurar o pedido).
+const studentSessionRedis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, commandTimeout: 300, connectTimeout: 2_000 });
+studentSessionRedis.on('error', () => undefined);
+void studentSessionRedis.connect().catch(() => undefined); // conecta já no boot; a falha aparece como session_check_fail_open; sem log por tentativa de reconexão
+const studentSessions = new StudentSessionGuard({
+  redis: studentSessionRedis,
+  environment: env.ASAAS_ENV,
+  mode: env.STUDENT_SINGLE_SESSION_MODE,
+  onReplaced: env.STUDENT_SINGLE_SESSION_REVOKE_OTHERS && env.STUDENT_SINGLE_SESSION_MODE === 'enforce'
+    ? async (_claims, accessToken) => { await supabaseAuth.auth.admin.signOut(accessToken, 'others'); }
+    : undefined,
+});
+configureStudentSessionGuard(studentSessions);
+const sessionRefresh = createSessionRefresh({
+  refresh: (refreshToken) => sessionRefresher.refresh(refreshToken), isOriginAllowed: isCorsOriginAllowed,
+  checkSession: async (accessToken) => (await studentSessions.check(accessToken)).allowed,
+});
 app.addHook('onRequest', sessionRefresh.hook); // renova a sessão por cookie antes da autenticação; tem limite por IP e disjuntor próprios (hook de app roda antes do rate limit por rota)
 app.post('/api/v1/auth/refresh', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, sessionRefresh.refreshRoute);
 await app.register(multipart, { limits: { fileSize: 500 * 1024 * 1024, files: 1 } });

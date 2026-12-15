@@ -1,0 +1,224 @@
+/**
+ * Sessão única do ALUNO (spec sessao-unica-aluno-20261215): o último login vence; professores e admins não entram aqui.
+ *
+ * Regra (sem depender de onde o login aconteceu — senha pelo backend, OAuth ou magic link direto no Supabase):
+ * - cada JWT do Supabase traz `session_id` (fixo durante toda a sessão, inclusive nos refreshes) e `amr[].timestamp` (hora do login dessa sessão);
+ * - `auth:active_session:v1:{userId}` (Redis, com prefixo por ambiente) guarda { sid, at } da sessão ativa;
+ * - pedido com o mesmo sid → passa; sid diferente com login MAIS NOVO que o ativo → vira a ativa (a antiga é derrubada); sid diferente com login
+ *   mais antigo ou igual → SESSION_REPLACED. Sem registro → registra a sessão atual (migração suave: ninguém cai no deploy).
+ * - Comparar pela hora do login (e não por "quem chegou por último") evita o pingue-pongue entre dois aparelhos e torna a regra autocurável:
+ *   se o Redis perder a chave, o próximo pedido de qualquer sessão registra e a de login mais novo volta a vencer. Por isso não há tabela-espelho
+ *   (nem migração de banco).
+ * - Redis fora do ar/lento → fail-open (deixa passar) com métrica `session_check_fail_open`; um disjuntor curto evita somar a espera em todo pedido.
+ * - Cache em memória ≤ 5 s só para resultado POSITIVO (sid ativo); uma troca vista nesta instância atualiza o cache na hora.
+ * - Logs sem e-mail e sem token: só hash do userId.
+ */
+import { createHash } from 'node:crypto';
+import { environmentScopedRedisKey, type RedisEnvironment } from '../redis-environment.js';
+
+export const SESSION_REPLACED_CODE = 'SESSION_REPLACED';
+export const SESSION_REPLACED_MESSAGE = 'Sua conta foi acessada em outro dispositivo. Entre novamente para continuar.';
+/** Igual ao cookie de refresh (30 dias): a chave some sozinha quando nenhuma sessão do aluno pode mais ser renovada. */
+export const ACTIVE_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+
+export type SessionClaims = { userId: string; sessionId: string; authTime: number; role: string | null };
+export type ActiveSessionDecision = 'active' | 'registered' | 'replaced_previous' | 'rejected' | 'fail_open' | 'skipped';
+export type ActiveSessionRedis = {
+  eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
+};
+type LogFn = (message: string, details: Record<string, unknown>) => void;
+
+export const userHash = (userId: string) => createHash('sha256').update(userId).digest('hex').slice(0, 16);
+
+/** Lê as claims do JWT JÁ VALIDADO pelo Supabase (getUser/refresh). Sem session_id ou sem amr → null (não dá para aplicar a regra). */
+export function readSessionClaims(accessToken: string | undefined | null): SessionClaims | null {
+  if (!accessToken) return null;
+  try {
+    const segment = accessToken.split('.')[1];
+    if (!segment) return null;
+    const payload = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as {
+      sub?: unknown; session_id?: unknown; amr?: unknown; app_metadata?: { role?: unknown } | null;
+    };
+    if (typeof payload.sub !== 'string' || typeof payload.session_id !== 'string' || !payload.session_id) return null;
+    const times = Array.isArray(payload.amr)
+      ? payload.amr.map((entry) => (entry && typeof entry === 'object' ? Number((entry as { timestamp?: unknown }).timestamp) : NaN)).filter((value) => Number.isFinite(value) && value > 0)
+      : [];
+    if (times.length === 0) return null;
+    const role = typeof payload.app_metadata?.role === 'string' ? payload.app_metadata.role : null;
+    return { userId: payload.sub, sessionId: payload.session_id, authTime: Math.max(...times), role };
+  } catch {
+    return null;
+  }
+}
+
+export const isStudentRole = (role: string | null | undefined) => role?.trim().toLowerCase() === 'student';
+
+/**
+ * Decisão atômica no Redis. Retorna { decisão, sid anterior }.
+ * ARGV: sid, authTime, ttl. Valor guardado: JSON {sid, at}.
+ */
+const CHECK_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+local value = cjson.encode({ sid = ARGV[1], at = tonumber(ARGV[2]) })
+if not current then
+  redis.call('SET', KEYS[1], value, 'EX', tonumber(ARGV[3]))
+  return { 'registered', '' }
+end
+local ok, stored = pcall(cjson.decode, current)
+if not ok or type(stored) ~= 'table' or type(stored.sid) ~= 'string' then
+  redis.call('SET', KEYS[1], value, 'EX', tonumber(ARGV[3]))
+  return { 'registered', '' }
+end
+if stored.sid == ARGV[1] then
+  return { 'active', '' }
+end
+if tonumber(ARGV[2]) > (tonumber(stored.at) or 0) then
+  redis.call('SET', KEYS[1], value, 'EX', tonumber(ARGV[3]))
+  return { 'replaced_previous', stored.sid }
+end
+return { 'rejected', stored.sid }
+`;
+
+/** Apaga a sessão ativa só se for a do logout (outra sessão mais nova continua). */
+const CLEAR_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if not current then return 0 end
+local ok, stored = pcall(cjson.decode, current)
+if ok and type(stored) == 'table' and stored.sid == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+`;
+
+const PEEK_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if not current then return '' end
+local ok, stored = pcall(cjson.decode, current)
+if ok and type(stored) == 'table' and type(stored.sid) == 'string' then return stored.sid end
+return ''
+`;
+
+export type StudentSessionGuardOptions = {
+  redis: ActiveSessionRedis;
+  environment: RedisEnvironment;
+  mode?: 'enforce' | 'monitor' | 'off';
+  now?: () => number;
+  cacheTtlMs?: number;
+  breakerOpenMs?: number;
+  log?: LogFn;
+  /** Chamado quando uma sessão nova derruba a anterior (ex.: revogar as outras sessões no Supabase). Erros são engolidos. */
+  onReplaced?: (claims: SessionClaims, accessToken: string) => Promise<void> | void;
+};
+
+export class StudentSessionGuard {
+  private readonly positive = new Map<string, { sid: string; at: number }>();
+  private breakerOpenUntil = 0;
+  private readonly now: () => number;
+  private readonly cacheTtlMs: number;
+  private readonly breakerOpenMs: number;
+  private readonly log: LogFn;
+  readonly mode: 'enforce' | 'monitor' | 'off';
+
+  constructor(private readonly options: StudentSessionGuardOptions) {
+    this.now = options.now ?? (() => Date.now());
+    this.cacheTtlMs = Math.min(options.cacheTtlMs ?? 5_000, 5_000);
+    this.breakerOpenMs = options.breakerOpenMs ?? 5_000;
+    this.mode = options.mode ?? 'enforce';
+    this.log = options.log ?? ((message, details) => console.log(message, details));
+  }
+
+  key(userId: string) {
+    return environmentScopedRedisKey(`auth:active_session:v1:${userId}`, this.options.environment);
+  }
+
+  /**
+   * Checa um token de aluno já validado. `true` = pode seguir; `false` = sessão substituída (o chamador responde 401 SESSION_REPLACED).
+   * Nunca lança: erro de Redis vira fail-open.
+   */
+  async check(accessToken: string, fallbackRole?: string | null): Promise<{ allowed: boolean; decision: ActiveSessionDecision }> {
+    if (this.mode === 'off') return { allowed: true, decision: 'skipped' };
+    const claims = readSessionClaims(accessToken);
+    if (!claims) {
+      this.log('Sessão sem session_id/amr: checagem de sessão única pulada', { event: 'auth.session_check_skipped', metric: 'session_check_skipped' });
+      return { allowed: true, decision: 'skipped' };
+    }
+    if (!isStudentRole(fallbackRole ?? claims.role)) return { allowed: true, decision: 'skipped' };
+
+    const cached = this.positive.get(claims.userId);
+    if (cached && cached.sid === claims.sessionId && this.now() - cached.at < this.cacheTtlMs) return { allowed: true, decision: 'active' };
+    if (this.now() < this.breakerOpenUntil) return this.failOpen(claims, 'breaker_open');
+
+    let result: unknown;
+    try {
+      result = await this.options.redis.eval(CHECK_SCRIPT, 1, this.key(claims.userId), claims.sessionId, Math.floor(claims.authTime), ACTIVE_SESSION_TTL_SECONDS);
+    } catch (error) {
+      this.breakerOpenUntil = this.now() + this.breakerOpenMs;
+      return this.failOpen(claims, error instanceof Error ? error.name : 'UNKNOWN');
+    }
+    const decision = (Array.isArray(result) ? String(result[0]) : 'fail_open') as ActiveSessionDecision;
+    if (decision === 'rejected') {
+      this.positive.delete(claims.userId);
+      this.log('Sessão de aluno substituída por login mais novo', { event: 'auth.session_replaced_request', metric: 'session_replaced_request', user: userHash(claims.userId), mode: this.mode });
+      return { allowed: this.mode !== 'enforce', decision };
+    }
+    if (decision === 'active' || decision === 'registered' || decision === 'replaced_previous') {
+      this.positive.set(claims.userId, { sid: claims.sessionId, at: this.now() });
+      if (decision === 'registered') this.log('Sessão ativa do aluno registrada', { event: 'auth.session_registered', metric: 'session_registered', user: userHash(claims.userId) });
+      if (decision === 'replaced_previous') {
+        this.log('Login novo derrubou a sessão anterior do aluno', { event: 'auth.session_replaced', metric: 'session_replaced', user: userHash(claims.userId), mode: this.mode });
+        if (this.options.onReplaced) {
+          try { await this.options.onReplaced(claims, accessToken); } catch (error) {
+            this.log('Falha ao revogar sessões antigas no Supabase', { event: 'auth.session_revoke_others_failed', user: userHash(claims.userId), errorType: error instanceof Error ? error.name : 'UNKNOWN' });
+          }
+        }
+      }
+      return { allowed: true, decision };
+    }
+    return this.failOpen(claims, 'unexpected_reply');
+  }
+
+  /**
+   * Link de vídeo `?pt=` (HLS nativo, sem Authorization): o token carrega o session_id de quem pediu. Só confere — nunca registra nem troca.
+   * Sem registro ou Redis fora → passa (fail-open). `false` só quando há OUTRA sessão ativa.
+   */
+  async isActiveSession(userId: string, sessionId: string): Promise<boolean> {
+    if (this.mode === 'off') return true;
+    const cached = this.positive.get(userId);
+    if (cached && cached.sid === sessionId && this.now() - cached.at < this.cacheTtlMs) return true;
+    if (this.now() < this.breakerOpenUntil) { this.failOpenPeek(userId, 'breaker_open'); return true; }
+    let stored: unknown;
+    try { stored = await this.options.redis.eval(PEEK_SCRIPT, 1, this.key(userId)); } catch (error) {
+      this.breakerOpenUntil = this.now() + this.breakerOpenMs;
+      this.failOpenPeek(userId, error instanceof Error ? error.name : 'UNKNOWN');
+      return true;
+    }
+    if (typeof stored !== 'string' || stored === '' || stored === sessionId) return true;
+    this.log('Link de vídeo de sessão substituída recusado', { event: 'auth.session_replaced_request', metric: 'session_replaced_request', user: userHash(userId), channel: 'playback_token', mode: this.mode });
+    return this.mode !== 'enforce';
+  }
+
+  private failOpenPeek(userId: string, reason: string) {
+    this.log('Checagem de sessão única indisponível: liberado (fail-open)', { event: 'auth.session_check_fail_open', metric: 'session_check_fail_open', user: userHash(userId), reason });
+  }
+
+  /** Logout (R7): apaga a sessão ativa se for a deste token. Best-effort. */
+  async clear(accessToken: string | undefined | null) {
+    const claims = readSessionClaims(accessToken);
+    if (!claims || this.mode === 'off') return;
+    this.positive.delete(claims.userId);
+    try { await this.options.redis.eval(CLEAR_SCRIPT, 1, this.key(claims.userId), claims.sessionId); } catch (error) {
+      this.log('Falha ao limpar a sessão ativa no logout', { event: 'auth.session_clear_failed', user: userHash(claims.userId), errorType: error instanceof Error ? error.name : 'UNKNOWN' });
+    }
+  }
+
+  private failOpen(claims: SessionClaims, reason: string) {
+    this.log('Checagem de sessão única indisponível: liberado (fail-open)', { event: 'auth.session_check_fail_open', metric: 'session_check_fail_open', user: userHash(claims.userId), reason });
+    return { allowed: true, decision: 'fail_open' as const };
+  }
+}
+
+let configured: StudentSessionGuard | null = null;
+/** Ligado no server.ts. Sem configuração (testes e scripts), nada é checado. */
+export function configureStudentSessionGuard(guard: StudentSessionGuard | null) { configured = guard; }
+export function studentSessionGuard() { return configured; }

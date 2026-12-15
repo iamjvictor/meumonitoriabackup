@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import { safeUrlForLog } from '../core/logging/safe-url.js';
 import { supabaseAuth } from '../lib/supabase.js';
 import { AppError } from '../core/errors/app-error.js';
+import { SESSION_REPLACED_CODE, SESSION_REPLACED_MESSAGE, studentSessionGuard } from '../core/session/student-active-session.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -45,8 +46,12 @@ export function getRequestAccessToken(request: FastifyRequest): string | undefin
   const authorization = request.headers.authorization;
   return authorization?.startsWith('Bearer ')
     ? authorization.slice('Bearer '.length).trim()
-    : request.cookies.mm_access_token;
+    : request.cookies?.mm_access_token;
 }
+
+const replacedRequests = new WeakSet<object>();
+/** A renovação por cookie descobriu que a sessão foi substituída: a autenticação desta requisição responde SESSION_REPLACED (e não "sessão ausente"). */
+export function markSessionReplaced(request: FastifyRequest) { replacedRequests.add(request); }
 
 export function evictCachedSession(accessToken: string) {
   sessionCache.delete(accessToken);
@@ -61,6 +66,10 @@ export async function authMiddleware(request: FastifyRequest) {
   const cookieAccessToken = request.cookies.mm_access_token;
   const accessToken = getRequestAccessToken(request);
 
+  if (!accessToken && replacedRequests.has(request)) {
+    throw new AppError({ code: SESSION_REPLACED_CODE, statusCode: 401, publicMessage: SESSION_REPLACED_MESSAGE });
+  }
+
   if (!accessToken) {
     console.log('Sessao nao enviada', { event: 'auth.session_missing', requestId: request.id, url: safeUrlForLog(request.url) });
     throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessao de usuario obrigatoria.' });
@@ -71,6 +80,7 @@ export async function authMiddleware(request: FastifyRequest) {
   const cached = sessionCache.get(accessToken);
   if (cached) {
     if (cached.expiresAt > now) {
+      await enforceSingleStudentSession(accessToken, cached.user.role);
       request.user = cached.user;
       return;
     }
@@ -105,8 +115,22 @@ export async function authMiddleware(request: FastifyRequest) {
     sessionCache.set(accessToken, { user: userObj, expiresAt });
   }
 
+  await enforceSingleStudentSession(accessToken, userObj.role);
   request.user = userObj;
   console.log('Sessao validada', { event: 'auth.session_validated', requestId: request.id, userId: data.user.id });
+}
+
+/**
+ * Sessão única do aluno (R2): roda em TODA rota com authMiddleware, inclusive no atalho do cache de 60 s. O papel vem do Supabase (app_metadata,
+ * servidor), nunca do cliente; professor/admin passam direto. Redis fora → fail-open dentro do guard.
+ */
+async function enforceSingleStudentSession(accessToken: string, role: string | undefined) {
+  const guard = studentSessionGuard();
+  if (!guard) return;
+  const { allowed } = await guard.check(accessToken, role ?? null);
+  if (allowed) return;
+  sessionCache.delete(accessToken);
+  throw new AppError({ code: SESSION_REPLACED_CODE, statusCode: 401, publicMessage: SESSION_REPLACED_MESSAGE });
 }
 
 export function mapAuthenticatedUser(user: { id: string; email?: string; email_confirmed_at?: string | null; user_metadata?: Record<string, unknown>; app_metadata?: Record<string, unknown> }) {

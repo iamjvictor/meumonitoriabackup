@@ -10,6 +10,7 @@ import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
 import { invalidateRefreshSessionCache } from '../middleware/session-refresh.hook.js';
 import { revokeCurrentSession, SessionRevocationUnavailableError } from '../services/session-revocation.service.js';
 import { AppError } from '../core/errors/app-error.js';
+import { studentSessionGuard } from '../core/session/student-active-session.js';
 import { LoginController } from '../controllers/login.controller.js';
 import { LoginRepository } from '../repositories/login.repository.js';
 import { LoginService } from '../services/login.service.js';
@@ -25,6 +26,7 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/signup', { config: { rateLimit: signupRateLimit } }, authController.signup.bind(authController));
   app.post('/login', { preHandler: createLoginIpCeilingHook(app), config: { rateLimit: loginRateLimit } }, loginController.handle.bind(loginController));
   app.post('/logout', async (request, reply) => {
+    await studentSessionGuard()?.clear(getRequestAccessToken(request)); // R7: apaga a sessão ativa só se for esta
     try {
       await revokeCurrentSession({
         accessToken: getRequestAccessToken(request),

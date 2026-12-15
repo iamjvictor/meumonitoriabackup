@@ -18,7 +18,8 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieOptions } from '../controllers/session-cookie-options.js';
-import { getTokenExpirationMs } from './auth.middleware.js';
+import { getTokenExpirationMs, markSessionReplaced } from './auth.middleware.js';
+import { SESSION_REPLACED_CODE, SESSION_REPLACED_MESSAGE } from '../core/session/student-active-session.js';
 
 export type RefreshedSession = { accessToken: string; refreshToken: string; expiresIn: number };
 export type SessionRefresher = (refreshToken: string) => Promise<RefreshedSession | null>;
@@ -44,6 +45,8 @@ export function createSessionRefresh(deps: {
   refresh: SessionRefresher; now?: () => number; skewMs?: number; successTtlMs?: number; failureTtlMs?: number; unavailableTtlMs?: number;
   isOriginAllowed?: (origin: string) => boolean; log?: LogFn; cacheMax?: number;
   ipExchangeLimit?: { max: number; windowMs: number }; breaker?: { failures: number; windowMs: number; openMs: number };
+  /** Sessão única do aluno (R3): recebe o access token NOVO; false = sessão substituída por outro login (refresh recusado, cookies limpos). */
+  checkSession?: (accessToken: string) => Promise<boolean>;
 }) {
   const now = deps.now ?? (() => Date.now());
   const skewMs = deps.skewMs ?? 30_000, failureTtlMs = deps.failureTtlMs ?? 60_000, unavailableTtlMs = deps.unavailableTtlMs ?? 5_000;
@@ -160,7 +163,22 @@ export function createSessionRefresh(deps: {
     if (!isTrustedRequest(request)) return;
     const session = await exchange(refreshToken, request.ip);
     if (!session) return;
+    if (deps.checkSession && !(await deps.checkSession(session.accessToken))) {
+      // Sessão derrubada por login em outro aparelho: não renova, limpa os cookies e deixa a rota protegida responder SESSION_REPLACED.
+      clearSessionCookies(request, reply, refreshToken);
+      markSessionReplaced(request);
+      return;
+    }
     setSessionCookies(request, reply, session);
+  }
+
+  function clearSessionCookies(request: FastifyRequest, reply: FastifyReply, refreshToken: string) {
+    const options = { ...sessionCookieOptions(request), httpOnly: true };
+    reply.clearCookie('mm_access_token', options);
+    reply.clearCookie('mm_refresh_token', options);
+    delete request.cookies.mm_access_token;
+    delete request.cookies.mm_refresh_token;
+    invalidate(refreshToken);
   }
 
   /** POST /api/v1/auth/refresh: renovação explícita (clientes com token em localStorage/Authorization). Exige Origin permitida. 200, 401 ou 403. */
@@ -172,6 +190,10 @@ export function createSessionRefresh(deps: {
     const refreshToken = request.cookies?.mm_refresh_token;
     const session = isRefreshTokenFormatValid(refreshToken) ? await exchange(refreshToken, request.ip) : null;
     if (!session) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessão expirada. Entre novamente.' });
+    if (deps.checkSession && !(await deps.checkSession(session.accessToken))) {
+      clearSessionCookies(request, reply, refreshToken!);
+      return reply.code(401).send({ error: SESSION_REPLACED_CODE, code: SESSION_REPLACED_CODE, message: SESSION_REPLACED_MESSAGE });
+    }
     setSessionCookies(request, reply, session);
     return reply.send({ data: { accessToken: session.accessToken, expiresIn: session.expiresIn } });
   }
