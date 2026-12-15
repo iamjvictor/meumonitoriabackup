@@ -256,6 +256,8 @@ export class OpenRouterClient {
     temperature?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** Esforço de raciocínio; `null` omite o campo (classificadores curtos não podem gastar tokens pensando). Padrão: aiModels.reasoningEffort. */
+    reasoningEffort?: string | null;
   }): Promise<ChatCompletionResult> {
     if (!env.OPENROUTER_API_KEY) {
       throw new Error('OPENROUTER_API_KEY nao configurada para o worker.');
@@ -290,7 +292,7 @@ export class OpenRouterClient {
           messages: input.messages,
           temperature: input.temperature ?? 0.2,
           max_tokens: input.maxTokens ?? 600,
-          reasoning: { effort: aiModels.reasoningEffort },
+          ...(input.reasoningEffort === null ? {} : { reasoning: { effort: input.reasoningEffort ?? aiModels.reasoningEffort } }),
         }),
       });
 

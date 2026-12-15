@@ -1,11 +1,10 @@
 /**
  * Tema do monitor e política de pergunta fora do tema.
- * Quando o RAG não acha evidência e a pergunta não é do tema do monitor (nome do monitor, disciplina e tópicos), o chat responde com um
- * redirecionamento curto, SEM chamar o modelo. Dúvidas gerais de estudo do tema, conversa/saudação, pedidos de método de estudo e
- * acompanhamentos curtos de uma conversa em andamento continuam sendo respondidos. Sem tema conhecido, nada é bloqueado.
- * Política global por env CHAT_OFF_TOPIC_POLICY (redirect|allow); não existe campo por monitor no schema (ver relatório).
+ * Tema do monitor (nome, disciplinas e tópicos). A lista lexical é SÓ um atalho de "sim": se a mensagem casa com o tema ela passa sem classificador.
+ * Quem decide "fora do tema" é o classificador barato (chat-topic-classifier.ts), nunca a lista lexical. Sem tema conhecido, nada é bloqueado.
+ * Política global por env CHAT_OFF_TOPIC_POLICY (redirect|allow); não existe campo por monitor no schema.
  */
-export type ChatTheme = { monitorName: string; subjectName: string | null; topics: string[] };
+export type ChatTheme = { monitorName: string; /** disciplinas do monitor (nomes legíveis) */ subjects: string[]; /** tópicos do monitor (todas as disciplinas) */ topics: string[] };
 export type ChatThemePort = { getTheme(monitorId: string, subjectId: string): Promise<ChatTheme | null> };
 export type OffTopicPolicy = 'redirect' | 'allow';
 export const noTheme: ChatThemePort = { getTheme: async () => null };
@@ -19,6 +18,11 @@ const FOLLOW_UP_ANYWHERE = /\b(?:isso|isto|esse|essa|esses|essas|aquele|aquela|a
 
 export function normalizeForTheme(text: string) {
   return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+/** Acompanhamento que refere a conversa anterior ("dá um exemplo", "explique melhor", "e a próxima?"). */
+export function isFollowUp(message: string): boolean {
+  const normalized = normalizeForTheme(message); const words = normalized.split(' ').filter(Boolean);
+  return FOLLOW_UP_ANYWHERE.test(normalized) || FOLLOW_UP_START.test(normalized) || (/^e /u.test(normalized) && words.length <= 4);
 }
 export function themeStems(text: string): Set<string> {
   const out = new Set<string>();
@@ -34,16 +38,29 @@ export function isWithinTheme(message: string, theme: ChatTheme, opts: { hasHist
   const words = normalized.split(' ').filter(Boolean);
   // Acompanhamento de uma conversa em andamento ("dá um exemplo", "e a segunda?", "explique melhor"): só quando a frase REFERE o que veio antes;
   // pergunta curta qualquer (ex.: "Quem ganhou a Copa de 2014?") não é acompanhamento.
-  if (opts.hasHistory && (FOLLOW_UP_ANYWHERE.test(normalized) || FOLLOW_UP_START.test(normalized) || (/^e /u.test(normalized) && words.length <= 4))) return true;
-  const themeStemSet = themeStems([theme.monitorName, theme.subjectName ?? '', ...theme.topics].join(' '));
+  if (opts.hasHistory && isFollowUp(message)) return true;
+  const themeStemSet = themeStems([theme.monitorName, ...theme.subjects, ...theme.topics].join(' '));
   for (const stem of themeStems(message)) if (themeStemSet.has(stem)) return true;
   return false;
 }
 
+const NOT_A_TOPIC = new Set(['simulado', 'simulados', 'teste', 'testes', 'geral', 'outros', 'outro', 'diversos', 'revisao', 'exemplo', 'rascunho']);
+/** Tópicos "de verdade": sem nomes de material/teste (Simulado, teste), sem rótulos com número no fim (Quimica3) e sem repetir o nome de uma disciplina. */
+export function realTopics(theme: ChatTheme, max = 5): string[] {
+  const subjects = new Set(theme.subjects.map(normalizeForTheme)); const seen = new Set<string>(); const out: string[] = [];
+  for (const topic of theme.topics) {
+    const key = normalizeForTheme(topic);
+    if (!key || NOT_A_TOPIC.has(key) || subjects.has(key) || /\d$/u.test(key) || seen.has(key)) continue;
+    seen.add(key); out.push(topic.trim()); if (out.length >= max) break;
+  }
+  return out;
+}
+const joinPt = (items: string[]) => items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} e ${items.at(-1)}`;
+
 export function offTopicReply(theme: ChatTheme): string {
-  const where = theme.subjectName && normalizeForTheme(theme.subjectName) !== normalizeForTheme(theme.monitorName) ? `${theme.monitorName} (${theme.subjectName})` : theme.monitorName;
-  const topics = theme.topics.filter(Boolean).slice(0, 5);
-  return [`Esse assunto está fora do tema do monitor ${where}, então não vou responder por aqui.`,
-    topics.length ? `Posso ajudar com temas como: ${topics.join(', ')}.` : 'Posso ajudar com as dúvidas sobre o conteúdo deste monitor.',
+  const subjects = [...new Set(theme.subjects.map((name) => name.trim()).filter(Boolean))];
+  const topics = realTopics(theme);
+  return [`Esse assunto está fora do tema do monitor ${theme.monitorName}, então não vou responder por aqui.`,
+    subjects.length ? `Posso ajudar com ${joinPt(subjects)}${topics.length ? ` — por exemplo: ${topics.join(', ')}` : ''}.` : (topics.length ? `Posso ajudar com temas como: ${topics.join(', ')}.` : 'Posso ajudar com as dúvidas sobre o conteúdo deste monitor.'),
     'Pergunte sobre eles ou envie uma questão do material.'].join(' ');
 }

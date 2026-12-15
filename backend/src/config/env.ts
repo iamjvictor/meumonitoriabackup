@@ -99,6 +99,13 @@ const envSchema = z.object({
   // Pergunta sem evidência e fora do tema do monitor: 'redirect' responde curto sem chamar o modelo; 'allow' mantém o comportamento antigo.
   // Pontuação máxima da melhor evidência abaixo da qual ela é considerada fraca na checagem de tema (calibrado no hmg: perguntas do tema ≥ 0,03; fora do tema ≤ -0,02).
   CHAT_OFF_TOPIC_WEAK_SCORE_MAX: z.coerce.number().default(0.02),
+  // Classificador barato 'pergunta relacionada às disciplinas do monitor? sim/não' (só roda com evidência fraca/ausente e sem atalho lexical; falha = deixa passar).
+  CHAT_TOPIC_CLASSIFIER_MODEL: z.string().min(1).default('openai/gpt-5-nano'),
+  CHAT_TOPIC_CLASSIFIER_MAX_TOKENS: z.coerce.number().int().positive().default(128),
+  CHAT_TOPIC_CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),
+  // Preço estimado em USD por 1 milhão de tokens (entrada/saída) só para o log de custo; padrão = gpt-5-nano.
+  CHAT_TOPIC_CLASSIFIER_PRICE_IN_PER_M: z.coerce.number().min(0).default(0.05),
+  CHAT_TOPIC_CLASSIFIER_PRICE_OUT_PER_M: z.coerce.number().min(0).default(0.4),
   CHAT_OFF_TOPIC_POLICY: z.enum(['redirect', 'allow']).default('redirect'),
   CHAT_AI_MAX_TOKENS: z.coerce.number().int().positive().default(600),
   CHAT_AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
