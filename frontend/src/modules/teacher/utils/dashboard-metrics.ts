@@ -8,7 +8,19 @@ export type DashboardStudentSubscription = {
   createdAt?: string | null;
   updatedAt?: string | null;
   cancelledAt?: string | null;
+  billingInterval?: 'MONTHLY' | 'ANNUAL';
+  serviceMonths?: number;
+  /** equivalentes mensais calculados pela API (parte do professor / bruto, anual ÷ 12) */
+  monthlyTeacherCents?: number;
+  monthlyGrossCents?: number;
 };
+
+/** Meses cobertos pela cobrança: mensal = 1; anual = 12. */
+const monthsOf = (item: DashboardStudentSubscription) => (item.serviceMonths && item.serviceMonths >= 1 ? item.serviceMonths : item.billingInterval === 'ANNUAL' ? 12 : 1);
+/** Repasse mensal do professor: usa o valor da API; sem ele, a parte do professor (nunca o bruto) ÷ meses cobertos. */
+export const monthlyTeacherCentsOf = (item: DashboardStudentSubscription) =>
+  item.monthlyTeacherCents ?? Math.round((item.expectedTeacherCents !== undefined ? item.expectedTeacherCents : item.priceCents) / monthsOf(item));
+export const monthlyGrossCentsOf = (item: DashboardStudentSubscription) => item.monthlyGrossCents ?? Math.round(item.priceCents / monthsOf(item));
 
 export type DashboardMonitor = {
   knowledgeBaseCount?: number;
@@ -45,11 +57,8 @@ export function calculateTeacherDashboardMetrics(
   return {
     activeStudentCount: new Set(activeSubscriptions.map((item) => item.studentId)).size,
     activeSubscriptionsCount: activeSubscriptions.length,
-    activeMonthlyPayoutCents: activeSubscriptions.reduce(
-      (total, item) => total + (item.expectedTeacherCents !== undefined ? item.expectedTeacherCents : item.priceCents),
-      0,
-    ),
-    monthlyRevenueCents: activeSubscriptions.reduce((total, item) => total + item.priceCents, 0),
+    activeMonthlyPayoutCents: activeSubscriptions.reduce((total, item) => total + monthlyTeacherCentsOf(item), 0),
+    monthlyRevenueCents: activeSubscriptions.reduce((total, item) => total + monthlyGrossCentsOf(item), 0),
     monthlyCancellationsCount: cancelledSubscriptions.length,
     materialsCount: monitors.reduce(
       (total, monitor) => total + (monitor.knowledgeBaseCount ?? 0) + (monitor.questionsCount ?? 0) + (monitor.flashcardsCount ?? 0),

@@ -20,6 +20,8 @@ export class TeacherPayoutRepository {
         monitor: { select: { id: true, name: true } },
         subscription: {
           select: {
+            orderId: true,
+            order: { select: { billingInterval: true, serviceMonths: true } },
             status: true,
             currentPeriodEnd: true,
             cancelledAt: true,
@@ -29,9 +31,18 @@ export class TeacherPayoutRepository {
       },
       orderBy: { createdAt: 'desc' },
     });
+    // Combo (curso + monitor) nasce como assinatura do monitor, mas pertence a uma compra de vídeo-curso do tipo COMBO ligada ao mesmo pedido.
+    const orderIds = [...new Set(items.map((item) => item.subscription.orderId))];
+    const comboPurchases = orderIds.length === 0 ? [] : await prisma.videoCoursePurchase.findMany({
+      where: { paymentOrderId: { in: orderIds }, kind: 'COMBO' },
+      select: { paymentOrderId: true, courseId: true, grossCents: true, teacherCents: true, billingInterval: true, serviceMonths: true, course: { select: { title: true } } },
+    });
+    const comboByOrder = new Map(comboPurchases.map((purchase) => [purchase.paymentOrderId, purchase]));
     return items.map((item) => {
       const charge = item.subscription.charges[0];
       const split = charge?.splits.find((candidate) => candidate.role === 'TEACHER');
+      const combo = comboByOrder.get(item.subscription.orderId);
+      const order = item.subscription.order;
       return {
         id: item.id,
         subscriptionId: item.subscriptionId,
@@ -42,9 +53,15 @@ export class TeacherPayoutRepository {
         monitorName: item.monitor.name,
         subscriptionStatus: item.subscription.status,
         itemStatus: item.status,
-        grossCents: charge?.grossCents ?? item.priceCentsSnapshot,
+        kind: combo ? 'COMBO' as const : 'MONITOR' as const,
+        courseId: combo?.courseId ?? null,
+        courseTitle: combo?.course.title ?? null,
+        billingInterval: (combo?.billingInterval ?? order.billingInterval) === 'ANNUAL' ? 'ANNUAL' as const : 'MONTHLY' as const,
+        serviceMonths: combo?.serviceMonths ?? order.serviceMonths,
+        grossCents: charge?.grossCents ?? combo?.grossCents ?? item.priceCentsSnapshot,
         teacherPercentageSnapshot: item.teacherPercentageSnapshot.toString(),
-        expectedCents: split?.expectedCents ?? Math.round((charge?.grossCents ?? item.priceCentsSnapshot) * Number(item.teacherPercentageSnapshot) / 100),
+        // Parte do professor: o split observado; sem split, combo usa o valor da compra (nunca o bruto do combo × % do monitor) e monitor usa bruto × %.
+        expectedCents: split?.expectedCents ?? combo?.teacherCents ?? Math.round((charge?.grossCents ?? item.priceCentsSnapshot) * Number(item.teacherPercentageSnapshot) / 100),
         settledCents: split?.settledCents ?? 0,
         splitStatus: split?.status ?? 'PENDING',
         servicePeriodEnd: item.subscription.currentPeriodEnd?.toISOString() ?? null,
