@@ -13,10 +13,12 @@ import { countHlsSegments, countingStream, playbackAssetPath, playbackDeliveryFr
 import type { VideoDelivery } from './storage/r2-video-delivery.js';
 import { consoleVideoTelemetry, type VideoTelemetry } from './services/video-telemetry.js';
 import { absoluteApiUrl } from './services/public-api-url.js';
+import { HEARTBEAT_MIN_INTERVAL_MS, HEARTBEAT_CLOCK_SLACK_SECONDS, HEARTBEAT_FIRST_PULSE_MAX_SECONDS, buildCourseProgress, lessonProgressView, resumePositionFor, type OrderedLesson, type ProgressRow } from './progress/lesson-progress.js';
+import { PrismaLessonProgressStore, type LessonProgressStore } from './progress/lesson-progress.store.js';
 import { PLAYBACK_TOKEN_PARAM, PlaybackTokenError, playbackTokenConfigFromEnv, signPlaybackToken, verifyPlaybackToken } from './services/playback-token.js';
 
 type Db = PrismaClient;
-type Dependencies = { db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry; publicApiUrl?: string | null };
+type Dependencies = { progressStore?: LessonProgressStore; db?: Db; storageEnv?: Record<string, string | undefined>; now?: () => Date; fetcher?: typeof fetch; auth?: typeof authMiddleware; courseMaterialStorage?: CourseMaterialStorage; courseVideoStorage?: CourseVideoStorage; videoDelivery?: VideoDelivery | null; telemetry?: VideoTelemetry; publicApiUrl?: string | null };
 
 const uuid = z.string().uuid();
 const heartbeatSchema = z.object({
@@ -24,13 +26,12 @@ const heartbeatSchema = z.object({
   watchedSeconds: z.number().finite().min(0).max(3_600),
   level: z.enum(['720p', '360p']).optional(),
   bufferingMs: z.number().int().min(0).max(3_600_000).optional(),
+  /** true no evento 'ended' do player: conclui a aula se a posição ≥ 90% (ou sem duração conhecida). */
+  ended: z.boolean().optional(),
 }).strict();
 
-/** Heartbeat: no máximo 1 pulso a cada 20 s por aluno e aula; o delta creditado não passa do relógio desde o último pulso. */
-export const HEARTBEAT_MIN_INTERVAL_MS = 20_000;
-export const HEARTBEAT_CLOCK_SLACK_SECONDS = 2;
-export const HEARTBEAT_FIRST_PULSE_MAX_SECONDS = 120; // sem pulso anterior conhecido: dois intervalos normais do player (60 s)
-const HEARTBEAT_STATE_MAX_ENTRIES = 50_000;
+/** Heartbeat: no máximo 1 pulso a cada 20 s por aluno e aula (medido pelo banco); o delta creditado não passa do relógio desde o último pulso. Regras em progress/lesson-progress.ts. */
+export { HEARTBEAT_MIN_INTERVAL_MS, HEARTBEAT_CLOCK_SLACK_SECONDS, HEARTBEAT_FIRST_PULSE_MAX_SECONDS };
 
 function fail(code: string, statusCode: number, publicMessage: string): never {
   throw new AppError({ code, statusCode, publicMessage });
@@ -63,12 +64,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
   const videoDelivery = dependencies.videoDelivery !== undefined ? dependencies.videoDelivery : playbackDeliveryFromEnv(storageEnv);
   const telemetry = dependencies.telemetry ?? consoleVideoTelemetry;
 
-  const lastHeartbeatAt = new Map<string, number>();
-  function pruneHeartbeatState(nowMs: number) {
-    if (lastHeartbeatAt.size < HEARTBEAT_STATE_MAX_ENTRIES) return;
-    for (const [key, at] of lastHeartbeatAt) if (nowMs - at > 3_600_000) lastHeartbeatAt.delete(key);
-    if (lastHeartbeatAt.size >= HEARTBEAT_STATE_MAX_ENTRIES) lastHeartbeatAt.clear();
-  }
+  const progressStore = dependencies.progressStore ?? new PrismaLessonProgressStore(db);
 
   const publicApiUrl = dependencies.publicApiUrl !== undefined ? dependencies.publicApiUrl : storageEnv.PUBLIC_API_URL;
   const tokenConfig = playbackTokenConfigFromEnv(storageEnv);
@@ -143,7 +139,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     return enrollment;
   }
 
-  function shapeLesson(lesson: any) {
+  function shapeLesson(lesson: any, rows?: Map<string, ProgressRow>) {
     const video = lesson.videos?.[0];
     const status = !video ? 'NONE' : video.processingStatus === 'READY' ? 'READY' : video.processingStatus === 'FAILED' || video.uploadStatus === 'FAILED' || video.uploadStatus === 'EXPIRED' ? 'FAILED' : video.processingStatus === 'QUEUED' || video.processingStatus === 'PROCESSING' || video.uploadStatus === 'UPLOADED' ? 'PROCESSING' : 'UPLOADING';
     return {
@@ -152,10 +148,28 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
       position: lesson.position,
       durationSeconds: lesson.durationSeconds ?? null,
       video: { status, hasCaptions: false },
+      progress: lessonProgressView(rows?.get(lesson.id)),
     };
   }
 
-  async function shapeSummary(course: any, acquiredAt: Date, accessEndsAt: Date | null) {
+  const byPosition = (a: any, b: any) => (a.position ?? 0) - (b.position ?? 0);
+  /** Aulas na ordem de exibição (módulo, depois aula), como o aluno as vê. */
+  function orderedLessons(course: any): any[] {
+    return [...(course.modules ?? [])].sort(byPosition).flatMap((module: any) => [...module.lessons].sort(byPosition));
+  }
+  function courseProgress(course: any, rows: Map<string, ProgressRow>) {
+    const lessons: OrderedLesson[] = orderedLessons(course).map((lesson: any) => ({ id: lesson.id, durationSeconds: lesson.durationSeconds ?? null, ready: lesson.videos?.[0]?.processingStatus === 'READY' }));
+    return buildCourseProgress(lessons, rows);
+  }
+  async function progressRows(studentId: string, courseIds: string[]) {
+    const byCourse = new Map<string, Map<string, ProgressRow>>();
+    for (const row of await progressStore.listForCourses(studentId, courseIds)) {
+      const map = byCourse.get(row.courseId) ?? new Map<string, ProgressRow>(); map.set(row.lessonId, row); byCourse.set(row.courseId, map);
+    }
+    return byCourse;
+  }
+
+  async function shapeSummary(course: any, acquiredAt: Date, accessEndsAt: Date | null, rows: Map<string, ProgressRow> = new Map()) {
     const lessons = (course.modules ?? []).flatMap((module: any) => module.lessons);
     const videos = lessons.map((lesson: any) => lesson.videos?.[0]).filter(Boolean);
     return {
@@ -171,6 +185,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
       totalDurationSeconds: lessons.reduce((total: number, lesson: any) => total + (lesson.durationSeconds ?? 0), 0),
       acquiredAt: acquiredAt.toISOString(),
       accessEndsAt: accessEndsAt?.toISOString() ?? null,
+      progress: courseProgress(course, rows),
     };
   }
 
@@ -184,18 +199,20 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
           include: {
             teacher: { select: { fullName: true } },
             monitor: { select: { id: true, name: true } },
-            modules: { include: { lessons: { include: { videos: { orderBy: { version: 'desc' }, take: 1 } } } } },
+            modules: { orderBy: { position: 'asc' }, include: { lessons: { orderBy: { position: 'asc' }, include: { videos: { orderBy: { version: 'desc' }, take: 1 } } } } },
           },
         },
       },
     });
-    return { data: await Promise.all(rows.map((row: any) => shapeSummary(row.course, row.startsAt, row.endsAt))) };
+    const progress = await progressRows(studentId, rows.map((row: any) => row.course.id));
+    return { data: await Promise.all(rows.map((row: any) => shapeSummary(row.course, row.startsAt, row.endsAt, progress.get(row.course.id)))) };
   });
 
   app.get<{ Params: { courseId: string } }>('/:courseId', async (request) => {
     const studentId = await studentIdFor(request.user);
     const enrollment = await accessibleCourse(studentId, request.params.courseId, true);
-    const summary = await shapeSummary(enrollment.course, enrollment.startsAt, enrollment.endsAt);
+    const rows = (await progressRows(studentId, [enrollment.course.id])).get(enrollment.course.id) ?? new Map<string, ProgressRow>();
+    const summary = await shapeSummary(enrollment.course, enrollment.startsAt, enrollment.endsAt, rows);
     return {
       data: {
         ...summary,
@@ -204,7 +221,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
           title: module.title,
           position: module.position,
           parentId: module.parentId ?? null,
-          lessons: module.lessons.map(shapeLesson),
+          lessons: module.lessons.map((lesson: any) => shapeLesson(lesson, rows)),
         })),
       },
     };
@@ -270,15 +287,17 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     const manifestName = video.outputKey.split('/').slice(-1)[0] ?? 'index.m3u8';
     const manifestPath = `${apiPath}/${encodeURIComponent(manifestName)}`;
     const token = nativeToken(request.user!.id, enrollment.course.id, lesson.id);
+    const resumePositionSeconds = resumePositionFor(await progressStore.get(studentId, lesson.id), lesson.durationSeconds ?? null);
     return { data: {
       playbackUrl: absoluteApiUrl(request, manifestPath, publicApiUrl),
+      resumePositionSeconds,
       // só para HLS nativo (iOS/Safari), que não envia Authorization; o hls.js continua usando playbackUrl + Authorization
       ...(token ? { nativePlaybackUrl: absoluteApiUrl(request, `${manifestPath}?${PLAYBACK_TOKEN_PARAM}=${token}`, publicApiUrl) } : {}),
       captions: [],
     } };
   });
 
-  /** Telemetria de consumo: o player envia um pulso a cada ~60 s e ao pausar/sair. Só registra log estruturado. */
+  /** Progresso + telemetria: o player envia um pulso a cada ~60 s, ao pausar/sair e ao terminar (ended). Grava o progresso por aula e registra log estruturado. */
   app.post<{ Params: { courseId: string; lessonId: string } }>('/:courseId/lessons/:lessonId/playback/heartbeat', async (request, reply) => {
     const studentId = await studentIdFor(request.user);
     const { courseId, lessonId } = request.params;
@@ -292,18 +311,10 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     });
     if (!lesson) fail('LESSON_NOT_FOUND', 404, 'Aula não encontrada.');
     const video = lesson.videos[0];
-    const nowMs = now().getTime();
-    const stateKey = `${studentId}:${lesson.id}`;
-    const previousAt = lastHeartbeatAt.get(stateKey);
-    if (previousAt !== undefined && nowMs - previousAt < HEARTBEAT_MIN_INTERVAL_MS) {
-      fail('VIDEO_HEARTBEAT_RATE_LIMITED', 429, 'Pulsos de reprodução enviados com frequência acima do permitido.'); // não registra nem renova a janela
-    }
-    pruneHeartbeatState(nowMs);
-    lastHeartbeatAt.set(stateKey, nowMs);
-    const allowedSeconds = previousAt === undefined
-      ? HEARTBEAT_FIRST_PULSE_MAX_SECONDS
-      : (nowMs - previousAt) / 1000 + HEARTBEAT_CLOCK_SLACK_SECONDS;
-    const credited = Math.min(parsed.data!.watchedSeconds, allowedSeconds);
+    // Estado no banco (linha do aluno+aula travada durante o pulso): vale entre instâncias; pulsos repetidos/rápidos não inflam o crédito.
+    const result = await progressStore.applyHeartbeat({ studentId, courseId: enrollment.course.id, lessonId: lesson.id, durationSeconds: lesson.durationSeconds ?? null, pulse: parsed.data!, now: now() });
+    if (result.rateLimited) fail('VIDEO_HEARTBEAT_RATE_LIMITED', 429, 'Pulsos de reprodução enviados com frequência acima do permitido.'); // não registra nem renova a janela
+    const credited = result.credited;
     telemetry('video.watch_heartbeat', { studentId, courseId: enrollment.course.id, lessonId: lesson.id, videoId: video?.id ?? null,
       delivery: videoDelivery?.provider ?? 'gcs-proxy', ...parsed.data!, watchedSeconds: credited,
       ...(credited < parsed.data!.watchedSeconds ? { watchedSecondsReported: parsed.data!.watchedSeconds, watchedClamped: true } : {}),

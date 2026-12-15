@@ -4,6 +4,7 @@ import multipart from '@fastify/multipart';
 import test from 'node:test';
 import { createErrorHandler } from '../../../core/errors/error-handler.js';
 import { studentVideoCoursesRoutes } from '../student-video-courses.routes.js';
+import { InMemoryLessonProgressStore } from '../progress/lesson-progress.store.js';
 import { videoCoursesRoutes } from '../video-courses.routes.js';
 
 const courseId = '11111111-1111-4111-8111-111111111111';
@@ -52,6 +53,7 @@ function setupStudent(db: Record<string, any>, storage: Record<string, any>, use
   const app = Fastify();
   app.setErrorHandler(createErrorHandler(() => undefined));
   const register = app.register(studentVideoCoursesRoutes, {
+    progressStore: new InMemoryLessonProgressStore(),
     db: db as never,
     courseMaterialStorage: storage,
     publicApiUrl: 'http://127.0.0.1:53010',
