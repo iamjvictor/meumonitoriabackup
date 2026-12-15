@@ -224,7 +224,9 @@ export class ChatService {
     await this.history.append(scope, studentMessage);
     // Sem evidência no material e fora do tema do monitor: redireciona sem chamar o modelo (menos custo, e cumpre a promessa de responder só o tema).
     let offTopicText: string | null = null;
-    if (!rag.result.used && !asksForMaterial && !resolvedContext && this.offTopicPolicy === 'redirect') {
+    // Evidência 'fraca' (o RAG devolve trechos de qualquer jeito: used=true com pontuação quase nula/negativa) conta como sem evidência para esta checagem.
+    const weakEvidence = rag.result.used && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax < env.CHAT_OFF_TOPIC_WEAK_SCORE_MAX;
+    if ((!rag.result.used || weakEvidence) && !asksForMaterial && !resolvedContext && this.offTopicPolicy === 'redirect') {
       try {
         const theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
         if (theme && !isWithinTheme(content, theme, { hasHistory: history.length > 0 })) offTopicText = offTopicReply(theme);
