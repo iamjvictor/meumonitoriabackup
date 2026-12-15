@@ -88,7 +88,7 @@ const chatModule = createChatModule({
     new OpenRouterClient(),
     new KnowledgeRetrievalService(),
     undefined,
-    { searchTimeoutMs: env.CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS, minScore: env.CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE ?? null },
+    { searchTimeoutMs: env.CHAT_GUARDRAIL_RETRIEVAL_TIMEOUT_MS, minScore: env.CHAT_GUARDRAIL_RETRIEVAL_MIN_SCORE ?? null, suspiciousChunks: env.CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS },
   ),
   evidenceCache: chatEvidenceCache,
 });

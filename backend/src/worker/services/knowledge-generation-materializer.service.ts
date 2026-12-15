@@ -1,3 +1,4 @@
+import { withInjectionScan } from './chunk-injection-scan.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { env } from '../../config/env.js';
@@ -607,8 +608,9 @@ async function persistAndEmbedChunks(input: {
     sourceKey: `kg:${input.generationId}:${chunk.chunkIndex}`,
     status: input.reviewRequiredChunks.has(chunk.chunkIndex) ? 'REVIEW_REQUIRED' as const : 'EMBEDDING_PENDING' as const,
   }));
-  for (let start = 0; start < rows.length; start += 500) {
-    const batch = rows.slice(start, start + 500);
+  const scannedRows = withInjectionScan(input.documentId, rows);
+  for (let start = 0; start < scannedRows.length; start += 500) {
+    const batch = scannedRows.slice(start, start + 500);
     await prisma.documentChunk.createMany({ data: batch, skipDuplicates: true });
   }
   if (input.topicIds.length) {

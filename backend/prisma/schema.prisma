@@ -879,6 +879,8 @@ model DocumentChunk {
   embeddingVersion  String?                      @map("embedding_version")
   embeddedAt        DateTime?                    @map("embedded_at")
   status            ChunkStatus                  @default(EMBEDDING_PENDING)
+  injectionSuspicious Boolean                    @default(false) @map("injection_suspicious")
+  injectionRule     String?                      @map("injection_rule")
   embedding         Unsupported("vector(2048)")?
   createdAt         DateTime                     @default(now()) @map("created_at")
   updatedAt         DateTime                     @updatedAt @map("updated_at")

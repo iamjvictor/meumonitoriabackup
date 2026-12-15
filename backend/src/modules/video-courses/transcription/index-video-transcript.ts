@@ -1,3 +1,4 @@
+import { withInjectionScan } from '../../../worker/services/chunk-injection-scan.js';
 import { createHash } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { countTokens } from 'gpt-tokenizer';
@@ -138,13 +139,15 @@ export async function indexVideoTranscript(db: PrismaClient, input: { videoId: s
     await tx.$executeRaw(Prisma.sql`
       DELETE FROM monitor_documents WHERE tag = 'VIDEO_TRANSCRIPT'::"DocumentTag" AND source_video_id IN (
         SELECT id FROM video_course_videos WHERE lesson_id = ${scope.lessonId}::uuid AND id <> ${input.videoId}::uuid)`);
+    const scanned = withInjectionScan(documentId, windows.map((window) => ({ content: window.text })));
+    const scans = scanned;
     for (const [index, window] of windows.entries()) {
       const provenance = { source: 'video_course', courseId: scope.courseId, lessonId: scope.lessonId, videoId: input.videoId, version: input.version, startSec: window.startSec, endSec: window.endSec };
       await tx.$executeRaw(Prisma.sql`
-        INSERT INTO document_chunks (id, document_id, teacher_id, monitor_id, subject_id, chunk_index, content, embedding_content, content_hash, char_count, token_count, chunk_type, engine, chunker_version, provenance, doc_hash, source_key, embedding_model, embedding_version, embedded_at, status, embedding, updated_at)
+        INSERT INTO document_chunks (id, document_id, teacher_id, monitor_id, subject_id, chunk_index, content, embedding_content, content_hash, char_count, token_count, chunk_type, engine, chunker_version, provenance, doc_hash, source_key, embedding_model, embedding_version, embedded_at, status, injection_suspicious, injection_rule, embedding, updated_at)
         VALUES (gen_random_uuid(), ${documentId}::uuid, ${scope.teacherId}::uuid, ${scope.monitorId}::uuid, ${scope.subjectId}::uuid, ${index}, ${window.text}, ${window.text}, ${sha256(window.text)}, ${window.text.length}, ${countTokens(window.text)},
           'video_transcript', 'video_transcript', ${VIDEO_TRANSCRIPT_CHUNKER_VERSION}, ${JSON.stringify(provenance)}::jsonb, ${docHash}, ${`${input.videoId}:v${input.version}:${index}`},
-          ${deps.embeddings.model}, ${deps.embeddings.version}, now(), 'READY'::"ChunkStatus", ${JSON.stringify(vectors[index])}::${vectorType}, now())`);
+          ${deps.embeddings.model}, ${deps.embeddings.version}, now(), 'READY'::"ChunkStatus", ${scans[index]!.injectionSuspicious}, ${scans[index]!.injectionRule}, ${JSON.stringify(vectors[index])}::${vectorType}, now())`);
     }
     await setIndexStatus(tx, input.videoId, input.version, 'INDEXED');
     return { indexStatus: 'INDEXED' as const, chunkCount: windows.length };
