@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildProviderPreferences } from '../../src/modules/chat/providers/chat-provider-preferences.js';
 import { ChatPromptBuilder } from '../../src/modules/chat/services/chat-prompt.builder.js';
-import { OFF_TOPIC_QUESTIONS, STUDY_CONVERSATIONS, type EvalQuestion } from './questions.js';
+import { OFF_TOPIC_QUESTIONS, STUDY_CONVERSATIONS, type EvalQuestion } from '../../src/modules/chat/eval/chat-eval-questions.js';
 
 type Side = { label: string; model: string; maxTokens: number; effort?: string; providerOrder?: string[] };
 type Record = {

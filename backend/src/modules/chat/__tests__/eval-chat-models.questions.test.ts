@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OFF_TOPIC_QUESTIONS, STUDY_CONVERSATIONS } from '../../../../scripts/eval-chat-models/questions.js';
+import { OFF_TOPIC_QUESTIONS, STUDY_CONVERSATIONS } from '../eval/chat-eval-questions.js';
 
 test('conjunto de avaliação offline: 30 perguntas de estudo em 4 conversas + 10 fora do tema, sem dado pessoal', () => {
   const study = STUDY_CONVERSATIONS.flatMap((conversation) => conversation.turns);
