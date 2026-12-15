@@ -13,6 +13,7 @@ import { ChatVisualContextService } from '../rag/services/chat-visual-context.se
 import { PrismaChatVisualContextRepository } from '../rag/repositories/prisma-chat-visual-context.repository.js';
 import { env } from '../../../config/env.js';
 import { prisma } from '../../../lib/prisma.js';
+import { isWithinTheme, noTheme, offTopicReply, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
 import { PrismaChatQuestionContextRepository } from '../repositories/prisma-chat-question-context.repository.js';
 
@@ -80,6 +81,8 @@ export class ChatService {
     private readonly visualContextResolver = createVisualContextResolver(),
     private readonly questionContextHydrator = createQuestionContextHydrator(),
     private readonly materialPresence: ChatMaterialPresencePort = alwaysHasMaterial,
+    private readonly themeProvider: ChatThemePort = noTheme,
+    private readonly offTopicPolicy: OffTopicPolicy = 'redirect',
   ) {}
 
   async listMessages(scope: ChatScope) {
@@ -219,7 +222,18 @@ export class ChatService {
     };
 
     await this.history.append(scope, studentMessage);
-    const generated = await this.generation.generate({
+    // Sem evidência no material e fora do tema do monitor: redireciona sem chamar o modelo (menos custo, e cumpre a promessa de responder só o tema).
+    let offTopicText: string | null = null;
+    if (!rag.result.used && !asksForMaterial && !resolvedContext && this.offTopicPolicy === 'redirect') {
+      try {
+        const theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
+        if (theme && !isWithinTheme(content, theme, { hasHistory: history.length > 0 })) offTopicText = offTopicReply(theme);
+      } catch (error) {
+        console.warn('[chat.service.ts] [Chat] Falha ao ler o tema do monitor; segue sem bloquear', { event: 'chat.theme_lookup_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
+      }
+    }
+    if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
+    const generated = offTopicText !== null ? { content: offTopicText } : await this.generation.generate({
       requestId: input.requestId,
       message: content,
       history: rag.result.used ? history : [],
