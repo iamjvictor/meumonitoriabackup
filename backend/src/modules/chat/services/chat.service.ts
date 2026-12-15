@@ -13,6 +13,7 @@ import { ChatVisualContextService } from '../rag/services/chat-visual-context.se
 import { PrismaChatVisualContextRepository } from '../rag/repositories/prisma-chat-visual-context.repository.js';
 import { env } from '../../../config/env.js';
 import { prisma } from '../../../lib/prisma.js';
+import { withTransientRetry } from '../transient-retry.js';
 import { isFollowUp, isWithinTheme, noTheme, offTopicReply, type ChatThemePort, type OffTopicPolicy } from './chat-theme.js';
 import type { ChatTopicClassifierPort } from './chat-topic-classifier.js';
 import { ChatQuestionContextService } from './chat-question-context.service.js';
@@ -230,11 +231,14 @@ export class ChatService {
     };
 
     await this.history.append(scope, studentMessage);
-    // Evidência 'fraca' (o RAG devolve trechos de qualquer jeito: used=true com pontuação quase nula/negativa) conta como ausente nesta checagem.
+    // O RAG devolve trechos para QUALQUER pergunta (used=true) e a pontuação não separa tema de fora do tema: medido no hmg (00056), perguntas fora do tema
+    // tiveram scoreMax de 0,026 a 0,23 (a consulta carrega o tópico do monitor). Por isso o score NÃO decide se pula a checagem: só decide o desempate
+    // quando o classificador falha. A checagem (atalho lexical → classificador) roda sempre que o pedido não exige material.
     const weakEvidence = rag.result.used && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax < env.CHAT_OFF_TOPIC_WEAK_SCORE_MAX;
+    const strongEvidence = rag.result.used && !weakEvidence && rag.result.metrics.scoreMax !== null && rag.result.metrics.scoreMax !== undefined && rag.result.metrics.scoreMax >= env.CHAT_OFF_TOPIC_STRONG_SCORE_MIN;
     let offTopicText: string | null = null;
-    if ((!rag.result.used || weakEvidence) && !hardMaterial && this.offTopicPolicy === 'redirect') {
-      offTopicText = await this.offTopicRedirect(input, content, history.length > 0);
+    if (!hardMaterial && this.offTopicPolicy === 'redirect') {
+      offTopicText = await this.offTopicRedirect(input, content, history.length > 0, strongEvidence);
     }
     if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
     // Acompanhamento com evidência fraca: a evidência é ruído (ex.: outra questão); o assunto está na conversa, então vai o histórico e não o trecho.
@@ -299,19 +303,26 @@ export class ChatService {
     };
   }
 
-  /** Texto do redirecionamento quando a pergunta é de outro assunto; `null` deixa passar. Ordem: atalho lexical (sim) → classificador barato; erro/timeout = passa. */
-  private async offTopicRedirect(input: SendChatMessageInput, content: string, hasHistory: boolean): Promise<string | null> {
+  /**
+   * Texto do redirecionamento quando a pergunta é de outro assunto; `null` deixa passar. Ordem: atalho lexical (sim) → classificador barato.
+   * Se o classificador falhar (timeout/erro) o desempate é lexical + evidência: sem atalho lexical e sem evidência FORTE do material, redireciona
+   * (antes liberava tudo e vazava); com evidência forte, passa (não redireciona pergunta legítima por falha do classificador).
+   */
+  private async offTopicRedirect(input: SendChatMessageInput, content: string, hasHistory: boolean, strongEvidence: boolean): Promise<string | null> {
+    let theme: Awaited<ReturnType<ChatThemePort['getTheme']>> = null;
     try {
-      const theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
+      theme = await this.themeProvider.getTheme(input.monitorId, input.subjectId);
       if (!theme) return null;
       if (isWithinTheme(content, theme, { hasHistory })) return null; // casou com o tema: passa sem classificador
       if (!this.topicClassifier) return null; // sem classificador configurado a lista lexical nunca bloqueia
-      const result = await this.topicClassifier.classify({ monitorName: theme.monitorName, subjects: theme.subjects, message: content });
+      const classifier = this.topicClassifier; const subjectsForClassifier = theme;
+      const result = await withTransientRetry(() => classifier.classify({ monitorName: subjectsForClassifier.monitorName, subjects: subjectsForClassifier.subjects, message: content }));
       console.log('[chat.service.ts] [Chat] Classificador de tema', { event: 'chat.topic_classifier', requestId: input.requestId ?? null, decision: result.within ? 'SIM' : 'NAO', model: result.model, promptTokens: result.promptTokens, completionTokens: result.completionTokens, estimatedCostUsd: Number(result.estimatedCostUsd.toFixed(8)), latencyMs: result.latencyMs });
       return result.within ? null : offTopicReply(theme);
     } catch (error) {
-      console.warn('[chat.service.ts] [Chat] Falha na checagem de tema; deixando passar', { event: 'chat.topic_check_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError' });
-      return null;
+      const tiebreak = theme && !strongEvidence ? 'REDIRECT' : 'PASS';
+      console.warn('[chat.service.ts] [Chat] Falha na checagem de tema; desempate lexical/evidência', { event: 'chat.topic_check_failed', requestId: input.requestId ?? null, errorType: error instanceof Error ? error.name : 'UnknownError', errorCode: (error as { code?: unknown } | null)?.code ?? null, tiebreak });
+      return tiebreak === 'REDIRECT' && theme ? offTopicReply(theme) : null;
     }
   }
 }
