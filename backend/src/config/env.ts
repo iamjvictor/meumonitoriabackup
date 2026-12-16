@@ -155,6 +155,8 @@ const envSchema = z.object({
   CHAT_GUARDRAIL_SUSPICIOUS_CHUNKS: z.enum(['neutralize', 'exclude']).default('neutralize'),
   // R2: datamarking dos trechos do material (espaços → caractere raro sorteado por requisição). 'off' só para rollback/medição.
   CHAT_GUARDRAIL_DATAMARKING: z.enum(['on', 'off']).default('on'),
+  // Cache de prefixo: reenvia no histórico o RAG montado de cada turno (cada pedido contém o anterior). Proposta 15/12; padrão off.
+  CHAT_PROMPT_CACHE_EXTEND: z.enum(['on', 'off']).default('off'),
   FLASHCARD_GENERATION_MODEL: z.string().min(1).default('openai/gpt-5-mini'),
   FLASHCARD_GENERATION_FALLBACK_MODEL: z.string().min(1).nullable().optional().default('google/gemini-3.7-flash'),
   QUESTION_EXTRACTION_MODEL: z.string().min(1).optional(),

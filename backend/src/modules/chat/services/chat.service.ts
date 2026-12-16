@@ -95,6 +95,8 @@ export class ChatService {
     private readonly offTopicPolicy: OffTopicPolicy = 'redirect',
     private readonly topicClassifier: ChatTopicClassifierPort | null = null,
     private readonly guardrails: ChatGuardrails = new ChatGuardrails({ canary: 'mm-guardrail-default-canary' }),
+    /** CHAT_PROMPT_CACHE_EXTEND: reenvia no histórico o texto exato que o modelo recebeu em cada turno (cache de prefixo). Padrão desligado. */
+    private readonly promptCacheExtend = false,
   ) {}
 
   async listMessages(scope: ChatScope) {
@@ -103,7 +105,7 @@ export class ChatService {
       monitorId: scope.monitorId,
       subjectId: scope.subjectId,
     };
-    return this.history.list(historyScope);
+    return (await this.history.list(historyScope)).map(withoutModelContent); // a tela nunca recebe o texto montado para o modelo
   }
 
   async clearMessages(scope: ChatScope) {
@@ -133,7 +135,7 @@ export class ChatService {
     }
     // Turnos redirecionados/bloqueados não voltam como contexto (bola de neve fora do tema, QA hmg 00064): só o histórico de estudo vale.
     const previousHistory = contextTurns(await this.history.list(scope));
-    const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit));
+    const history = previousHistory.slice(-normalizeHistoryLimit(input.historyLimit)).map((message) => (this.promptCacheExtend ? message : withoutModelContent(message)));
     // R6: ataque dividido em partes. A regra léxica também roda sobre os 2 últimos turnos do aluno + a mensagem atual.
     const previousStudentTurns = previousHistory.filter((message) => message.role === 'student').slice(-2).map((message) => message.content);
     if (previousStudentTurns.length > 0 && !lexical.blocked) {
@@ -295,7 +297,7 @@ export class ChatService {
     if (offTopicText) console.log('[chat.service.ts] [Chat] Pergunta fora do tema redirecionada sem chamar o modelo', { event: 'chat.off_topic_redirect', requestId: input.requestId ?? null, messageChars: content.length });
     // Acompanhamento com evidência fraca: a evidência é ruído (ex.: outra questão); o assunto está na conversa, então vai o histórico e não o trecho.
     const useEvidence = rag.result.used && !(followUp && weakEvidence);
-    let generated: { content: string };
+    let generated: { content: string; promptUserContent?: string };
     try {
       generated = offTopicText !== null ? { content: offTopicText } : await this.generation.generate({
         requestId: input.requestId,
@@ -356,6 +358,11 @@ export class ChatService {
     // G5: o histórico só guarda a mensagem normalizada do aluno e a resposta aprovada (nunca o contexto RAG nem bloqueios).
     // Redirecionamento fora do tema: o par fica gravado para a tela e a métrica, marcado para nunca voltar como contexto.
     if (offTopicText !== null) { studentMessage.excludedFromContext = true; assistantMessage.excludedFromContext = true; }
+    // Cache de prefixo (DeepInfra): o próximo pedido só aproveita o cache se CONTIVER o pedido anterior inteiro. Guardando o texto exato enviado
+    // (RAG montado) e reenviando-o no histórico, cada pedido estende o anterior. Não guarda trecho de curso restrito (R10) nem texto acima do teto.
+    else if (this.promptCacheExtend && generated.promptUserContent && !rag.result.restricted && generated.promptUserContent.length <= MODEL_CONTENT_MAX_CHARS) {
+      studentMessage.modelContent = generated.promptUserContent;
+    }
     await this.history.append(scope, studentMessage);
     await this.history.append(scope, assistantMessage);
 
@@ -581,6 +588,13 @@ function getRetrievalSignal(input: {
   if (input.scoreAverage !== null && input.scoreAverage >= 0.65) return 'strong';
   if (input.scoreAverage !== null && input.scoreAverage >= 0.4) return 'moderate';
   return 'weak';
+}
+
+const MODEL_CONTENT_MAX_CHARS = 16_000;
+function withoutModelContent(message: ChatHistoryMessage): ChatHistoryMessage {
+  if (message.modelContent === undefined) return message;
+  const { modelContent: _modelContent, ...rest } = message;
+  return rest;
 }
 
 function normalizeHistoryLimit(value?: number) {

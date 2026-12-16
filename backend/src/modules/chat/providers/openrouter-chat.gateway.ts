@@ -123,7 +123,8 @@ export class OpenRouterChatGateway implements ChatGenerationPort {
         promptTokens: response.usage.promptTokens, cachedTokens: response.usage.cachedTokens ?? null, completionTokens: response.usage.completionTokens,
         costUsd: response.usage.costUsd ?? null, latencyMs: Date.now() - startedAt,
       }));
-      return { content: normalizeResponse(response) };
+      const last = messages.at(-1);
+      return { content: normalizeResponse(response), ...(last?.role === 'user' && typeof last.content === 'string' ? { promptUserContent: last.content } : {}) };
     } catch (error) {
       if (errorCode(error) === 'MODEL_OUTPUT_TRUNCATED') logTruncated(input.requestId, model, this.config.maxTokens, false);
       if (error instanceof ChatGenerationError) throw error;
