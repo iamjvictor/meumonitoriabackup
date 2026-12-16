@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import Fastify from 'fastify';
-import { loadGrossPricingPolicy } from '../../payments/gross-pricing-policy.js';
 
 const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
-const policy = loadGrossPricingPolicy({});
 
 async function setup(status: string) {
   process.env.DATABASE_URL = url!; process.env.ASAAS_ENV = 'sandbox';
@@ -27,7 +25,7 @@ async function setup(status: string) {
   await x(`INSERT INTO students (id, user_id, full_name, email, updated_at) VALUES ($1::uuid, $2::uuid, 'Aluno', $3, now())`, ids.student, ids.sUser, `a-${run}@exemplo.com`);
   const calls: unknown[] = [];
   const provider = { createHostedCheckout: async (cmd: unknown) => { calls.push(cmd); return { providerCheckoutId: `chk_${id().slice(0, 8)}`, checkoutUrl: 'https://sandbox.asaas.com/x', expiresAt: null }; } };
-  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider as never, policy, 'sandbox');
+  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider as never, 'sandbox');
   const buy = (kind: 'COURSE' | 'COMBO') => checkout.execute(ids.sUser, { courseId: ids.course, kind, interval: 'ANNUAL', billingType: 'PIX', idempotencyKey: id(), returnBaseUrl: 'https://app' });
   const showcaseIds = async () => (await new TeacherRepository().findPublicCoursesByPageSlug(`p-${run}`)).map((r) => r.id);
   const publish = async () => {

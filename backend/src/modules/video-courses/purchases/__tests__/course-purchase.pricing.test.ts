@@ -1,30 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadGrossPricingPolicy } from '../../../payments/gross-pricing-policy.js';
 import { quoteCoursePurchase } from '../course-purchase.pricing.js';
+import { STANDARD_PRICING, standardPrice } from '../../../payments/domain/standard-pricing.js';
 
-const policy = loadGrossPricingPolicy({});
+const cases = [
+  ['COURSE', 'MONTHLY', 8990, 6293, 2697, 1],
+  ['COURSE', 'ANNUAL', 86304, 60413, 25891, 12],
+  ['COMBO', 'MONTHLY', 14990, 9293, 5697, 1],
+  ['COMBO', 'ANNUAL', 119880, 74319, 45561, 12],
+] as const;
 
-test('curso: valor vem do catálogo, professor 70%, plataforma ≥ piso', () => {
-  const annual = quoteCoursePurchase({ kind: 'COURSE', interval: 'ANNUAL', coursePriceCents: 86304, policy });
-  assert.equal(annual.grossCents, 86304); assert.equal(annual.serviceMonths, 12);
-  assert.equal(annual.teacherCents + annual.platformCents, annual.grossCents);
-  assert.ok(annual.platformCents >= 25891);
-  assert.ok(Math.abs(Number(annual.splitPercentage) - 70) < 0.001); assert.ok(Number(annual.splitPercentage) / 100 * annual.grossCents <= annual.teacherCents + 1e-6);
-  const monthly = quoteCoursePurchase({ kind: 'COURSE', interval: 'MONTHLY', coursePriceCents: 86304, policy });
-  assert.equal(monthly.serviceMonths, 1); assert.ok(monthly.platformCents >= 2697); assert.ok(monthly.grossCents < annual.grossCents);
+for (const [kind, interval, gross, teacher, platform, months] of cases) {
+  test(`${kind} ${interval}: ${gross} = ${teacher} + ${platform} (tabela padrão)`, () => {
+    const quote = quoteCoursePurchase({ kind, interval });
+    assert.deepEqual([quote.grossCents, quote.teacherCents, quote.platformCents, quote.serviceMonths], [gross, teacher, platform, months]);
+    assert.equal(quote.teacherCents + quote.platformCents, quote.grossCents);
+    // O Asaas recebe o % truncado: o professor nunca recebe mais que teacherCents.
+    assert.ok(Number(quote.splitPercentage) / 100 * quote.grossCents <= quote.teacherCents + 1e-6);
+  });
+}
+
+test('parcela anual × 12 = total anual (monitor 4792, curso 7192, combo 9990)', () => {
+  assert.deepEqual(['MONITOR', 'COURSE', 'COMBO'].map((p) => standardPrice(p as never, 'ANNUAL').installmentCents), [4792, 7192, 9990]);
+  for (const product of Object.values(STANDARD_PRICING)) assert.equal(product.annual.installmentCents * 12, product.annual.totalCents);
 });
 
-test('curso abaixo do piso da plataforma é recusado', () => {
-  assert.throws(() => quoteCoursePurchase({ kind: 'COURSE', interval: 'ANNUAL', coursePriceCents: 10000, policy }), /piso|mínimo|plataforma/i);
-});
-
-test('combo exige monitor; soma curso + parcela da plataforma no monitor e respeita o piso do combo', () => {
-  assert.throws(() => quoteCoursePurchase({ kind: 'COMBO', interval: 'ANNUAL', coursePriceCents: 86304, policy }), /COMBO_REQUIRES_MONITOR/);
-  const combo = quoteCoursePurchase({ kind: 'COMBO', interval: 'MONTHLY', coursePriceCents: 86304, monitor: { priceCents: 5990, teacherPercentage: 50 }, policy });
-  const course = quoteCoursePurchase({ kind: 'COURSE', interval: 'MONTHLY', coursePriceCents: 86304, policy });
-  assert.ok(combo.grossCents > course.grossCents);
-  assert.ok(combo.platformCents >= 3697);
-  assert.equal(combo.teacherCents, course.teacherCents); // professor do curso só recebe a parte do curso
-  assert.equal(combo.teacherCents + combo.platformCents, combo.grossCents);
+test('a cotação ignora qualquer dado do produto: só tipo e período entram', () => {
+  assert.deepEqual(quoteCoursePurchase({ kind: 'COMBO', interval: 'ANNUAL', coursePriceCents: 1, comboExtraAnnualCents: 1 } as never), quoteCoursePurchase({ kind: 'COMBO', interval: 'ANNUAL' }));
 });

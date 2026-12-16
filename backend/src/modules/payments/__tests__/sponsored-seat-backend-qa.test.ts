@@ -25,10 +25,10 @@ function createHarness() {
 }
 
 const cases = [
-  { interval: 'MONTHLY', billingType: 'PIX', amountPerStudent: 6000, chargeTypes: ['DETACHED'], cycle: undefined },
-  { interval: 'MONTHLY', billingType: 'CREDIT_CARD', amountPerStudent: 6000, chargeTypes: ['RECURRENT'], cycle: 'MONTHLY' },
-  { interval: 'ANNUAL', billingType: 'PIX', amountPerStudent: 57600, chargeTypes: ['DETACHED'], cycle: undefined },
-  { interval: 'ANNUAL', billingType: 'CREDIT_CARD', amountPerStudent: 57600, chargeTypes: ['DETACHED', 'INSTALLMENT'], maxInstallmentCount: 12, cycle: undefined },
+  { interval: 'MONTHLY', billingType: 'PIX', amountPerStudent: 2995, chargeTypes: ['DETACHED'], cycle: undefined },
+  { interval: 'MONTHLY', billingType: 'CREDIT_CARD', amountPerStudent: 2995, chargeTypes: ['RECURRENT'], cycle: 'MONTHLY' },
+  { interval: 'ANNUAL', billingType: 'PIX', amountPerStudent: 28752, chargeTypes: ['DETACHED'], cycle: undefined },
+  { interval: 'ANNUAL', billingType: 'CREDIT_CARD', amountPerStudent: 28752, chargeTypes: ['DETACHED', 'INSTALLMENT'], maxInstallmentCount: 12, cycle: undefined },
 ] as const;
 
 for (const scenario of cases) {

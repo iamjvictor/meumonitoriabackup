@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   buildPublicCourseItem,
   isTeacherListedForPublicCourses,
-  monthlyReferenceCents,
   parsePublicCoursesAllowlist,
   type PublicCourseRow,
 } from '../public-course-catalog.js';
@@ -27,33 +26,40 @@ test('allowlist aceita usernames separados por vírgula, sem diferenciar maiúsc
   assert.equal(isTeacherListedForPublicCourses(null, env), false);
 });
 
-test('referência mensal = ceil(anual × 5 / 48) em inteiros', () => {
-  assert.equal(monthlyReferenceCents(86304), 8990);
-  assert.equal(monthlyReferenceCents(105504), 10990);
-  assert.equal(monthlyReferenceCents(1), 1);
-  assert.equal(monthlyReferenceCents(48), 5);
-  assert.equal(monthlyReferenceCents(47), 5);
-});
-
-test('curso sem extra de combo devolve combo null e purchasable false', () => {
+test('curso sem combo ligado devolve combo null, com os preços da tabela padrão', () => {
   const item = buildPublicCourseItem(row(), null);
   assert.equal(item.combo, null);
-  assert.equal(item.purchasable, false);
+  assert.equal(item.purchasable, true);
   assert.equal(item.annualPriceCents, 86304);
+  assert.equal(item.annualInstallmentCents, 7192);
+  assert.equal(item.monthlyPriceCents, 8990);
   assert.equal(item.monthlyReferenceCents, 8990);
   assert.equal(item.lessonCount, 5);
 });
 
-test('combo = curso + extra quando a coluna tem valor', () => {
-  const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 19200 }), 'https://x');
-  assert.equal(item.combo!.annualPriceCents, 105504);
-  assert.equal(item.combo!.monthlyReferenceCents, 10990);
-  assert.equal(item.combo!.purchasable, false); // sem política não há cotação
+test('preço gravado no curso (espelho) não muda a vitrine: sempre a tabela', () => {
+  const item = buildPublicCourseItem(row({ priceCents: 12345, comboExtraAnnualCents: 1 }), null);
+  assert.equal(item.annualPriceCents, 86304);
+  assert.equal(item.combo!.annualPriceCents, 119880);
+});
+
+test('combo ligado usa a tabela do combo: 12x R$ 99,90 = R$ 1.198,80 e mensal R$ 149,90', () => {
+  const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 33576 }), 'https://x');
+  assert.equal(item.combo!.annualPriceCents, 119880);
+  assert.equal(item.combo!.annualInstallmentCents, 9990);
+  assert.equal(item.combo!.monthlyPriceCents, 14990);
+  assert.equal(item.combo!.purchasable, true);
+  assert.deepEqual(item.combo!.purchasableByPeriod, { MONTHLY: true, ANNUAL: true });
   assert.equal(item.coverUrl, 'https://x');
 });
 
+test('combo ligado sem monitor do mesmo professor não é comprável', () => {
+  const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 33576, monitor: null }), null);
+  assert.equal(item.combo!.purchasable, false);
+});
+
 test('item não expõe divisão professor/plataforma', () => {
-  const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 19200 }), null) as Record<string, unknown>;
+  const item = buildPublicCourseItem(row({ comboExtraAnnualCents: 33576 }), null) as Record<string, unknown>;
   for (const key of ['teacherShareCents', 'platformShareCents', 'teacherCents', 'platformCents', 'priceCents']) {
     assert.equal(key in item, false, key);
   }

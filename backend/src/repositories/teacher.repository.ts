@@ -222,7 +222,7 @@ export class TeacherRepository {
         priceCents: true,
         comboExtraAnnualCents: true,
         monitorId: true,
-        monitor: { select: { name: true, priceCents: true, teacher: { select: { teacherPercentage: true } } } },
+        monitor: { select: { name: true } },
         modules: { select: { _count: { select: { lessons: true } } } },
       },
     });

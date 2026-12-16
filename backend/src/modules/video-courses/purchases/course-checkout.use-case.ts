@@ -6,7 +6,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { HostedCheckoutResult, PaymentProvider } from '../../payments/domain/ports/payment-provider.port.js';
-import type { PricingPolicy } from '../../payments/domain/gross-pricing.js';
 import { resolveCheckoutPayout, CheckoutTeacherPayoutUnavailableError } from '../../payments/domain/checkout-payout.js';
 import { AsaasApiError } from '../../payments/infrastructure/providers/asaas/asaas-http.client.js';
 import type { AsaasEnvironment } from '../../payments/infrastructure/providers/asaas/asaas.config.js';
@@ -26,7 +25,7 @@ export class CourseCheckoutPendingError extends Error {}
 export class CourseCheckoutProviderRejectedError extends Error { constructor(readonly providerStatus: number) { super('O provedor de pagamentos recusou a cobrança.'); } }
 
 export type PurchasableCourse = {
-  id: string; title: string; priceCents: number; comboExtraAnnualCents: number | null; teacherId: string;
+  id: string; title: string; priceCents?: number; comboExtraAnnualCents: number | null; teacherId: string;
   teacher: { id: string; currentPaymentAccount: { walletId: string | null; status: string; generalStatus: string | null } | null };
   /** Monitor vinculado ao curso (combo). Deve ser do mesmo professor e estar publicado. */
   monitor: { id: string; name: string; priceCents: number; teacherId: string; teacherPercentage: Prisma.Decimal } | null;
@@ -53,7 +52,6 @@ export class CreateCourseCheckoutUseCase {
   constructor(
     private readonly repository: CourseCheckoutRepository,
     private readonly provider: PaymentProvider,
-    private readonly policy: PricingPolicy,
     private readonly environment: AsaasEnvironment = process.env.ASAAS_ENV === 'production' ? 'production' : 'sandbox',
     private readonly raceWaitMs = 15_000,
   ) {}
@@ -89,11 +87,11 @@ export class CreateCourseCheckoutUseCase {
     const course = await this.repository.findPurchasableCourse(input.courseId);
     if (!course) throw new CourseCheckoutCourseNotFoundError();
     // Mesma regra da vitrine (course-offer-eligibility): combo indisponível, depois cotação.
-    const offer = evaluateCourseOffer(course, input.kind, interval, this.policy);
+    const offer = evaluateCourseOffer(course, input.kind, interval);
     if (!offer.eligible && offer.reason === 'COMBO_UNAVAILABLE') throw new CourseCheckoutComboUnavailableError();
     if (await this.repository.hasActiveEnrollment(student.id, course.id)) throw new CourseCheckoutAlreadyEnrolledError();
 
-    if (!offer.eligible) throw (offer as { error: unknown }).error;
+    if (!offer.eligible) throw new CourseCheckoutComboUnavailableError();
     const quote = offer.quote;
     // Conta de repasse aprovada é pré-requisito: sem carteira elegível a cobrança não é criada em produção (mesma regra do monitor).
     const payout = resolveCheckoutPayout({ currentPaymentAccount: course.teacher.currentPaymentAccount, teacherPercentage: new Prisma.Decimal(quote.splitPercentage) }, this.environment);

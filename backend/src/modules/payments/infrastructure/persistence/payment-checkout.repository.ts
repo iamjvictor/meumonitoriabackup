@@ -1,4 +1,4 @@
-import { monitorCheckoutAmountCents } from '../../domain/gross-pricing.js';
+import { standardPrice, STANDARD_MONITOR_TEACHER_PERCENTAGE } from '../../domain/standard-pricing.js';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../../lib/prisma.js';
@@ -126,7 +126,7 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
   }
 
   async createIntent(input: { studentId: string; monitor: CheckoutMonitor; interval: 'MONTHLY' | 'ANNUAL'; idempotencyKey: string; requestFingerprint: string }) {
-    const amountCents = monitorCheckoutAmountCents(input.monitor.priceCents, input.monitor.teacher.teacherPercentage.toString(), input.interval);
+    const amountCents = standardPrice('MONITOR', input.interval).grossCents;
     const serviceMonths = input.interval === 'ANNUAL' ? 12 : 1;
     const referral = input.monitor.teacher.referralReceived?.status === 'ACTIVE' ? input.monitor.teacher.referralReceived : null;
     const orderId = randomUUID();
@@ -140,7 +140,7 @@ export class PaymentCheckoutRepository implements CreateCheckoutRepository {
           select: { walletId: true, status: true, generalStatus: true },
         })
         : input.monitor.teacher.currentPaymentAccount;
-      const payout = resolveCheckoutPayout({ ...input.monitor.teacher, currentPaymentAccount: account }, this.environment);
+      const payout = resolveCheckoutPayout({ ...input.monitor.teacher, teacherPercentage: new Prisma.Decimal(STANDARD_MONITOR_TEACHER_PERCENTAGE), currentPaymentAccount: account }, this.environment);
       const scope = { studentId: input.studentId, operation: this.operation, key: input.idempotencyKey };
       // Reserve the key before writing the order or contacting the provider.
       const reservation = await tx.paymentIdempotencyKey.createMany({

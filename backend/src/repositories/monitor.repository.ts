@@ -1,6 +1,5 @@
-import { quoteGrossPricing, requireGrossPrice } from '../modules/payments/domain/gross-pricing.js';
+import { STANDARD_MONITOR_MONTHLY_CENTS, standardPrice } from '../modules/payments/domain/standard-pricing.js';
 import { prisma } from '../lib/prisma.js';
-import { calculateAnnualPriceCents } from '../modules/payments/domain/annual-plan-price.js';
 import type { AddMonitorSubjectsInput, CreateMonitorInput } from '../models/monitor.model.js';
 import {
   buildMonitorTopicName,
@@ -90,10 +89,6 @@ export class MonitorRepository {
 
     if (!teacher) return { kind: 'TEACHER_NOT_FOUND' as const };
 
-    if (input.priceCents !== undefined) requireGrossPrice(quoteGrossPricing({
-      type: 'MONITOR', priceCents: input.priceCents, monitorTeacherPercentage: teacher.teacherPercentage?.toString(),
-    }));
-
     const normalizedSelections = Array.from(
       new Map(
         (input.questionBankSelections ?? [])
@@ -120,7 +115,7 @@ export class MonitorRepository {
             teacherId: teacher.id,
             name: input.name,
             description: input.description || null,
-            ...(input.priceCents !== undefined ? { priceCents: input.priceCents } : {}),
+            priceCents: STANDARD_MONITOR_MONTHLY_CENTS,
             status: 'DRAFT',
             subjects: {
               create: input.subjects.map((subject, subjectIndex) => ({
@@ -419,7 +414,7 @@ export class MonitorRepository {
     monitors.sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime());
     const monitorsWithSummary = monitors.map((monitor) => ({
       ...monitor,
-      annualPriceCents: monitor.priceCents > 0 ? calculateAnnualPriceCents(monitor.priceCents) : null,
+      annualPriceCents: standardPrice('MONITOR', 'ANNUAL').grossCents,
       subjects: (subjectsByMonitor.get(monitor.id) ?? [])
         .sort((left, right) => left.position - right.position)
         .map((subject) => ({
@@ -808,7 +803,6 @@ export class MonitorRepository {
       description?: string | null;
       avatarUrl?: string | null;
       detailedDescription?: string | null;
-      priceCents?: number;
       status?: 'DRAFT' | 'READY_TO_PUBLISH' | 'PUBLISHED' | 'PAUSED' | 'ARCHIVED';
     }
   ) {
@@ -817,10 +811,6 @@ export class MonitorRepository {
       include: { teacher: { select: { teacherPercentage: true } } },
     });
     if (!monitor) return null;
-
-    if (data.priceCents !== undefined || data.status === 'PUBLISHED') requireGrossPrice(quoteGrossPricing({
-      type: 'MONITOR', priceCents: data.priceCents ?? monitor.priceCents, monitorTeacherPercentage: monitor.teacher?.teacherPercentage?.toString(),
-    }));
 
     if (data.status === 'PUBLISHED') {
       const teacher = await prisma.teacher.findUnique({
@@ -859,7 +849,6 @@ export class MonitorRepository {
         description: data.description !== undefined ? data.description : undefined,
         avatarUrl: data.avatarUrl !== undefined ? data.avatarUrl : undefined,
         detailedDescription: data.detailedDescription !== undefined ? data.detailedDescription : undefined,
-        ...(data.priceCents !== undefined ? { priceCents: data.priceCents } : {}),
         ...(data.status !== undefined ? { status: data.status, publishedAt: data.status === 'PUBLISHED' ? new Date() : undefined } : {}),
       },
     });

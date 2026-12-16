@@ -29,13 +29,12 @@ test('creates the materialization run in the same transaction as monitor selecti
 
   const result = await new MonitorRepository().createDraft('user-1', {
     name: 'Monitor Matemática',
-    priceCents: 6000,
     totalSelectedQuestions: 73,
     subjects: [{ name: 'Matemática', topics: [{ name: 'Álgebra' }] }],
     questionBankSelections: [{ subject: 'Matemática', topic: 'Álgebra', examType: 'ENEM' }],
   });
 
-  assert.equal(createdPrice, 6000);
+  assert.equal(createdPrice, 5990); // preço padrão (tabela), nunca enviado pelo cliente
   assert.equal(result.kind, 'CREATED');
   if (result.kind !== 'CREATED') return;
   assert.deepEqual(result.materializationRun, { id: 'run-1', status: 'QUEUED', totalSelected: 73 });

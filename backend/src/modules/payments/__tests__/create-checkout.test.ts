@@ -165,12 +165,17 @@ test('cria checkout anual à vista ou em até 12 parcelas com desconto e split p
   assert.equal(result.amountCents, 57504);
 });
 
-test('não cria checkout anual quando o preço mensal é inválido', async () => {
-  let providerCalled = false;
-  const repo = repository({ findPublishedMonitor: async () => ({ ...monitor, priceCents: 0 }) });
-  const useCase = new CreateCheckoutUseCase(repo, { async createHostedCheckout() { providerCalled = true; throw new Error('not expected'); } });
-  await assert.rejects(() => useCase.execute('user_1', { monitorId: monitor.id, interval: 'ANNUAL', idempotencyKey: 'annual-no-price-key', returnBaseUrl: 'https://app.test' }), CheckoutAnnualPlanUnavailableError);
-  assert.equal(providerCalled, false);
+test('monitor antigo com preço gravado diferente (ou zerado): mensal e anual cobram a tabela padrão', async () => {
+  const sent: number[] = [];
+  const provider = { async createHostedCheckout(input: any) { sent.push(input.amountCents); return { providerCheckoutId: 'co_t', checkoutUrl: 'https://sandbox.asaas.com/checkout/co_t', expiresAt: null }; } };
+  for (const [index, [priceCents, interval]] of ([[0, 'MONTHLY'], [1234, 'ANNUAL'], [999_999, 'MONTHLY'], [0, 'ANNUAL']] as const).entries()) {
+    const repo = repository({
+      findPublishedMonitor: async () => ({ ...monitor, priceCents, teacher: { ...monitor.teacher, teacherPercentage: new Prisma.Decimal('80') } }),
+      createIntent: async ({ monitor: m }) => ({ order: { id: 'order_1', subscriptionId: 'subscription_1', status: 'PENDING', amountCents: 0 }, checkout: null, payout: { walletId: 'wallet_teacher', percentage: '50.0000' } }),
+    });
+    const result = await new CreateCheckoutUseCase(repo, provider).execute('user_1', { monitorId: monitor.id, interval, idempotencyKey: `legacy-${index}`, returnBaseUrl: 'https://app.test' });
+  }
+  assert.deepEqual(sent, [5990, 57504, 5990, 57504]);
 });
 
 test('wallet bloqueada no split: marca o pedido como falho e responde erro de repasse, não 500', async () => {

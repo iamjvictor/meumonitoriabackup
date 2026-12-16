@@ -3,7 +3,6 @@ import test from 'node:test';
 import { Prisma } from '@prisma/client';
 import Fastify from 'fastify';
 import { createErrorHandler } from '../../../../core/errors/error-handler.js';
-import { loadGrossPricingPolicy } from '../../../payments/gross-pricing-policy.js';
 import type { HostedCheckoutCommand } from '../../../payments/domain/ports/payment-provider.port.js';
 import { AsaasApiError } from '../../../payments/infrastructure/providers/asaas/asaas-http.client.js';
 import {
@@ -12,7 +11,6 @@ import {
 } from '../course-checkout.use-case.js';
 import { courseCheckoutRoutes } from '../course-checkout.routes.js';
 
-const policy = loadGrossPricingPolicy({});
 const approved = { walletId: 'wallet-prof', status: 'APPROVED', generalStatus: 'APPROVED' };
 const course = (over: Partial<PurchasableCourse> = {}): PurchasableCourse => ({
   id: '11111111-1111-4111-8111-111111111111', title: 'Curso X', priceCents: 86304, comboExtraAnnualCents: 19200, teacherId: 't1',
@@ -45,7 +43,7 @@ function provider(fail?: unknown) {
   const calls: HostedCheckoutCommand[] = [];
   return { calls, createHostedCheckout: async (c: HostedCheckoutCommand) => { calls.push(c); if (fail) throw fail; return { providerCheckoutId: 'chk_1', checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show/chk_1', expiresAt: null }; } };
 }
-const run = (repo: CourseCheckoutRepository, p: ReturnType<typeof provider>, env: 'sandbox' | 'production' = 'sandbox') => new CreateCourseCheckoutUseCase(repo, p, policy, env);
+const run = (repo: CourseCheckoutRepository, p: ReturnType<typeof provider>, env: 'sandbox' | 'production' = 'sandbox') => new CreateCourseCheckoutUseCase(repo, p, env);
 const base = { courseId: '11111111-1111-4111-8111-111111111111', returnBaseUrl: 'https://app.exemplo.com/' };
 
 test('curso mensal no cartão = RECURRENT/MONTHLY; valor e split vêm do catálogo; sem plano anual de parcelamento', async () => {

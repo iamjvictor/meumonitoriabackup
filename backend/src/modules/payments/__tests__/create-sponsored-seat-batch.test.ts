@@ -29,14 +29,14 @@ test('cobra somente o complemento da plataforma, normaliza emails e nunca envia 
   });
   const provider = calls.provider[0];
 
-  assert.equal(result.amountCents, 6000);
+  assert.equal(result.amountCents, 2995);
   assert.equal(calls.created[0].beneficiaryEmails[0], 'aluno@exemplo.com');
   assert.deepEqual(provider.splits, []);
-  assert.equal(provider.amountCents, 6000);
+  assert.equal(provider.amountCents, 2995);
   assert.equal(provider.chargeType, 'RECURRENT');
 });
 
-test('usa preço calculado (12 mensalidades menos 20%) no checkout detached anual', async () => {
+test('usa a tabela padrão (anual 57504, plataforma 28752 por vaga) no checkout detached anual', async () => {
   const { calls, useCase } = setup();
   const result = await useCase.execute('teacher-user', {
     monitorId: 'monitor-1', interval: 'ANNUAL', billingType: 'CREDIT_CARD', beneficiaryEmails: ['a@exemplo.com', 'b@exemplo.com'],
@@ -44,12 +44,12 @@ test('usa preço calculado (12 mensalidades menos 20%) no checkout detached anua
   });
   const provider = calls.provider[0];
 
-  assert.equal(result.amountCents, 115200);
+  assert.equal(result.amountCents, 57504);
   assert.equal(calls.created[0].serviceMonths, 12);
-  assert.equal(calls.created[0].grossPriceCents, 96000);
+  assert.equal(calls.created[0].grossPriceCents, 57504);
   assert.equal(provider.chargeType, 'DETACHED');
   assert.equal(provider.items[0].quantity, 2);
-  assert.equal(provider.items[0].unitAmountCents, 57600);
+  assert.equal(provider.items[0].unitAmountCents, 28752);
   assert.deepEqual(provider.splits, []);
 });
 
@@ -58,16 +58,16 @@ test('checkout anual por Pix preserva o preço anual atual sem desconto adiciona
   const quote = await useCase.quote('teacher-user', {
     monitorId: 'monitor-1', interval: 'ANNUAL', beneficiaryEmails: ['a@example.com'],
   });
-  assert.equal(quote.platformAmountCents, 57600);
-  assert.equal(quote.totalAmountCents, 57600);
+  assert.equal(quote.platformAmountCents, 28752);
+  assert.equal(quote.totalAmountCents, 28752);
 
   const checkout = await useCase.execute('teacher-user', {
     monitorId: 'monitor-1', interval: 'ANNUAL', billingType: 'PIX', beneficiaryEmails: ['a@example.com'],
     expectedTotalAmountCents: quote.totalAmountCents, idempotencyKey: 'annual-pix-key', returnBaseUrl: 'https://app.example',
   });
-  assert.equal(checkout.amountCents, 57600);
-  assert.equal(calls.provider[0].amountCents, 57600);
-  assert.equal(calls.provider[0].items[0].unitAmountCents, 57600);
+  assert.equal(checkout.amountCents, 28752);
+  assert.equal(calls.provider[0].amountCents, 28752);
+  assert.equal(calls.provider[0].items[0].unitAmountCents, 28752);
 });
 
 test('rejeita duplicatas normalizadas antes de criar checkout', async () => {
@@ -197,62 +197,17 @@ test('mesma chave com outro método conflita, mesma combinação de método reut
   assert.equal(different.calls.provider.length, 0);
 });
 
-test('legado abaixo do piso impede nova cotação e checkout patrocinado, preservando o existente', async () => {
-  const finder = async () => ({
-    teacherId: 'teacher-1', teacherPercentage: 50,
-    monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 5979 },
-  });
-  const input = {
-    monitorId: 'monitor-1', interval: 'MONTHLY' as const, billingType: 'PIX' as const,
-    beneficiaryEmails: ['a@example.com'], idempotencyKey: 'existing-key', returnBaseUrl: 'https://app.example',
-  };
-  const fresh = setup({ findTeacherMonitor: finder });
-  await assert.rejects(fresh.useCase.quote('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
-  await assert.rejects(fresh.useCase.execute('teacher-user', input), { code: 'PRICE_BELOW_PLATFORM_FLOOR' });
-  assert.equal(fresh.calls.provider.length, 0);
-  assert.equal(fresh.calls.created.length, 0);
-  const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: input.monitorId, classId: null, interval: input.interval, billingType: input.billingType, emails: input.beneficiaryEmails })).digest('hex');
-  const old = setup({ findTeacherMonitor: finder, findBatchByIdempotency: async () => ({
-    fingerprint, batch: { id: 'batch-old', amountCents: 2989, status: 'PENDING', checkoutUrl: 'https://pay.test/old', expiresAt: null },
-  }) });
-  assert.equal((await old.useCase.execute('teacher-user', input)).amountCents, 2989);
-  assert.equal(old.calls.provider.length, 0);
-});
-
-test('turma de alto valor é recusada antes de exceder o limite de armazenamento em centavos', async () => {
-  const { calls, useCase } = setup({
-    findTeacherMonitor: async () => ({
-      teacherId: 'teacher-1', teacherPercentage: 50,
-      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_000 },
-    }),
-  });
-  const input = {
-    monitorId: 'monitor-1', interval: 'ANNUAL' as const,
-    beneficiaryEmails: Array.from({ length: 5 }, (_, i) => `a${i}@example.com`),
-  };
-  const accepted = await useCase.quote('teacher-user', { ...input, beneficiaryEmails: input.beneficiaryEmails.slice(0, 4) });
-  assert.equal(accepted.grossPriceCents, 960_000_000);
-  assert.equal(accepted.totalAmountCents, 1_920_000_000);
-  await assert.rejects(useCase.quote('teacher-user', input), { code: 'BATCH_AMOUNT_TOO_HIGH' });
-  await assert.rejects(useCase.execute('teacher-user', {
-    ...input, billingType: 'PIX', idempotencyKey: 'overflow', returnBaseUrl: 'https://app.example',
-  }), { code: 'BATCH_AMOUNT_TOO_HIGH' });
-  assert.equal(calls.created.length, 0);
-  assert.equal(calls.provider.length, 0);
-});
-
-test('turma com preço legado acima do teto de catálogo é recusada como fora do catálogo, sem pedido nem Asaas', async () => {
-  const { calls, useCase } = setup({
-    findTeacherMonitor: async () => ({
-      teacherId: 'teacher-1', teacherPercentage: 50,
-      monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 100_000_001 },
-    }),
-  });
-  const input = { monitorId: 'monitor-1', interval: 'ANNUAL' as const, beneficiaryEmails: ['a@example.com'] };
-  await assert.rejects(useCase.quote('teacher-user', input), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
-  await assert.rejects(useCase.execute('teacher-user', {
-    ...input, billingType: 'PIX', idempotencyKey: 'over-cap', returnBaseUrl: 'https://app.example',
-  }), { code: 'CATALOG_PRICE_OUT_OF_RANGE' });
-  assert.equal(calls.created.length, 0);
-  assert.equal(calls.provider.length, 0);
+test('preço gravado no monitor (legado baixo, alto ou acima do teto) e % do professor não mudam a cotação: sempre a tabela', async () => {
+  const input = { monitorId: 'monitor-1', interval: 'ANNUAL' as const, beneficiaryEmails: ['a@example.com', 'b@example.com'] };
+  for (const [priceCents, teacherPercentage] of [[5979, 50], [100_000_000, 10], [100_000_001, 90], [0, 50]] as const) {
+    const { calls, useCase } = setup({
+      findTeacherMonitor: async () => ({ teacherId: 'teacher-1', teacherPercentage, monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents } }),
+    });
+    const quote = await useCase.quote('teacher-user', input);
+    assert.deepEqual([quote.grossPriceCents, quote.platformAmountCents, quote.totalAmountCents], [57504, 28752, 57504]);
+    const monthly = await useCase.quote('teacher-user', { ...input, interval: 'MONTHLY' });
+    assert.deepEqual([monthly.grossPriceCents, monthly.platformAmountCents, monthly.totalAmountCents], [5990, 2995, 5990]);
+    await useCase.execute('teacher-user', { ...input, billingType: 'PIX', idempotencyKey: `legacy-${priceCents}`, returnBaseUrl: 'https://app.example' });
+    assert.equal(calls.provider[0].amountCents, 57504);
+  }
 });

@@ -5,11 +5,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { loadGrossPricingPolicy } from '../../payments/gross-pricing-policy.js';
 
 const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
-const policy = loadGrossPricingPolicy({});
 
 async function setup(opts: { priceCents?: number; extra?: number | null; monitorTeacherPct?: number } = {}) {
   process.env.DATABASE_URL = url!; process.env.ASAAS_ENV = 'sandbox';
@@ -28,13 +26,12 @@ async function setup(opts: { priceCents?: number; extra?: number | null; monitor
   await x(`INSERT INTO students (id, user_id, full_name, email, updated_at) VALUES ($1::uuid, $2::uuid, 'Aluno', $3, now())`, ids.student, ids.sUser, `a-${run}@exemplo.com`);
   const sent: Array<{ amountCents: number }> = [];
   const provider = { createHostedCheckout: async (cmd: { amountCents: number }) => { sent.push(cmd); return { providerCheckoutId: `chk_${id().slice(0, 8)}`, checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show/x', expiresAt: null }; } };
-  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider as never, policy, 'sandbox');
+  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider as never, 'sandbox');
   const buy = (kind: 'COURSE' | 'COMBO', interval: 'MONTHLY' | 'ANNUAL') => checkout.execute(ids.sUser, { courseId: ids.course, kind, interval, billingType: 'PIX', idempotencyKey: id(), returnBaseUrl: 'https://app' });
   const showcase = async () => {
     const rows = await new TeacherRepository().findPublicCoursesByPageSlug(`p-${run}`);
     const row = rows.find((r) => r.id === ids.course)!;
-    const monitor = row.monitor ? { name: row.monitor.name, priceCents: row.monitor.priceCents, teacherPercentage: row.monitor.teacher?.teacherPercentage } : null;
-    return buildPublicCourseItem({ ...row, monitor } as never, null, policy);
+    return buildPublicCourseItem(row as never, null);
   };
   return { buy, showcase, sent };
 }
@@ -51,36 +48,22 @@ test('vitrine = checkout nos 4 casos, lendo a vitrine do banco', { skip }, async
   assert.deepEqual(c.sent.map((s) => s.amountCents), [item.monthlyPriceCents, item.annualPriceCents, item.combo!.monthlyPriceCents, item.combo!.annualPriceCents]);
 });
 
-test('B1: combo com acréscimo abaixo do piso da plataforma fica purchasable=false e o checkout do combo recusa; o curso segue comprável', { skip }, async () => {
-  const { CatalogPricingError } = await import('../../payments/domain/gross-pricing.js');
-  const c = await setup({ priceCents: 86302, extra: 100 });
+test('produto antigo com preço gravado diferente (curso, monitor e % do professor): vitrine e checkout usam a tabela', { skip }, async () => {
+  const c = await setup({ priceCents: 86302, extra: 100, monitorTeacherPct: 80 });
   const item = await c.showcase();
-  assert.equal(item.purchasable, true);
-  assert.ok(item.combo); assert.equal(item.combo!.purchasable, false); assert.deepEqual(item.combo!.purchasableByPeriod, { MONTHLY: false, ANNUAL: false });
-  await assert.rejects(() => c.buy('COMBO', 'ANNUAL'), (error) => error instanceof CatalogPricingError);
-  await assert.rejects(() => c.buy('COMBO', 'MONTHLY'), (error) => error instanceof CatalogPricingError);
-  assert.equal(c.sent.length, 0);
-  assert.equal((await c.buy('COURSE', 'ANNUAL')).amountCents, item.annualPriceCents);
+  assert.deepEqual([item.monthlyPriceCents, item.annualPriceCents, item.combo!.monthlyPriceCents, item.combo!.annualPriceCents], [8990, 86304, 14990, 119880]);
+  assert.equal(item.combo!.purchasable, true);
+  const amounts: number[] = [];
+  for (const [kind, interval] of [['COURSE', 'MONTHLY'], ['COURSE', 'ANNUAL'], ['COMBO', 'MONTHLY'], ['COMBO', 'ANNUAL']] as const) amounts.push((await c.buy(kind, interval)).amountCents);
+  assert.deepEqual(amounts, [8990, 86304, 14990, 119880]);
+  assert.deepEqual(c.sent.map((s) => s.amountCents).sort((a, b) => a - b), [8990, 14990, 86304, 119880]);
 });
 
-test('B1: professor com 80% no monitor — combo sem cotação válida não é comprável na vitrine e o checkout recusa', { skip }, async () => {
-  const { CatalogPricingError } = await import('../../payments/domain/gross-pricing.js');
-  const c = await setup({ monitorTeacherPct: 80, extra: 0 });
-  const item = await c.showcase();
-  assert.equal(item.combo!.purchasable, false);
-  assert.deepEqual(item.combo!.purchasableByPeriod, { MONTHLY: false, ANNUAL: false });
-  await assert.rejects(() => c.buy('COMBO', 'ANNUAL'), (error) => error instanceof CatalogPricingError);
-  await assert.rejects(() => c.buy('COMBO', 'MONTHLY'), (error) => error instanceof CatalogPricingError);
-  assert.equal(c.sent.length, 0);
-});
-
-test('B4: combo sem acréscimo some da vitrine e o checkout do combo recusa com COMBO_UNAVAILABLE', { skip }, async () => {
+test('combo desligado (sem flag) não aparece na vitrine e o checkout do combo recusa', { skip }, async () => {
   const { CourseCheckoutComboUnavailableError } = await import('../purchases/course-checkout.use-case.js');
   const c = await setup({ extra: null });
   const item = await c.showcase();
   assert.equal(item.combo, null);
-  await assert.rejects(() => c.buy('COMBO', 'ANNUAL'), CourseCheckoutComboUnavailableError);
+  await assert.rejects(() => c.buy('COMBO', 'ANNUAL'), (error) => error instanceof CourseCheckoutComboUnavailableError);
   assert.equal(c.sent.length, 0);
-  assert.equal(item.purchasable, true);
-  assert.equal((await c.buy('COURSE', 'ANNUAL')).amountCents, item.annualPriceCents);
 });

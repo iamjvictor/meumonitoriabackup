@@ -31,24 +31,24 @@ test('allowlist vazia: resposta idêntica à atual, sem chave courses', async ()
   assert.equal(calls.courses, 0);
 });
 
-test('professor listado vê os cursos publicados com combo e purchasable quando a cotação é válida', async () => {
+test('professor listado vê os cursos publicados com combo e purchasable com os valores da tabela', async () => {
   process.env.PUBLIC_COURSES_ENABLED_TEACHERS = 'joao';
   const { service } = makeService({ courses: [courseRow('a'), courseRow('b', { comboExtraAnnualCents: null })] });
   const result = await service.findPublicProfile('joao-professor') as any;
   assert.equal(result.courses.length, 2);
-  assert.equal(result.courses[0].combo.annualPriceCents, 105504);
-  assert.equal(result.courses[0].combo.monthlyReferenceCents, 10990);
-  assert.equal(typeof result.courses[0].combo.monthlyPriceCents, 'number');
-  assert.equal(result.courses[1].combo, null);
+  assert.equal(result.courses[0].combo.annualPriceCents, 119880);
+  assert.equal(result.courses[0].combo.annualInstallmentCents, 9990);
+  assert.equal(result.courses[0].combo.monthlyPriceCents, 14990);
+    assert.equal(result.courses[1].combo, null);
   assert.ok(result.courses.every((course: any) => course.purchasable === true));
   delete process.env.PUBLIC_COURSES_ENABLED_TEACHERS;
 });
 
-test('curso sem preço positivo fica fora da vitrine', async () => {
+test('curso com preço gravado zerado (espelho antigo) continua na vitrine com o preço da tabela', async () => {
   process.env.PUBLIC_COURSES_ENABLED_TEACHERS = 'joao';
   const { service } = makeService({ courses: [courseRow('a', { priceCents: 0 }), courseRow('b')] });
   const result = await service.findPublicProfile('joao-professor') as any;
-  assert.deepEqual(result.courses.map((c: any) => c.id), ['b']);
+  assert.deepEqual(result.courses.map((c: any) => [c.id, c.annualPriceCents]), [['a', 86304], ['b', 86304]]);
   delete process.env.PUBLIC_COURSES_ENABLED_TEACHERS;
 });
 

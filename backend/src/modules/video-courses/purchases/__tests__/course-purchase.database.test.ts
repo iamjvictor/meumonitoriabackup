@@ -2,12 +2,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { loadGrossPricingPolicy } from '../../../payments/gross-pricing-policy.js';
 import { quoteCoursePurchase } from '../course-purchase.pricing.js';
 
 const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
-const policy = loadGrossPricingPolicy({});
 
 async function setup() {
   process.env.DATABASE_URL = url!;
@@ -20,7 +18,7 @@ async function setup() {
   await x(`INSERT INTO teachers (id, user_id, full_name, email, username, area, page_slug, terms_accepted_at, updated_at) VALUES ($1::uuid, $2::uuid, 'Prof', $3, $3, 'a', $3, now(), now())`, ids.teacher, ids.tUser, `p-${run}`);
   await x(`INSERT INTO students (id, user_id, full_name, email, updated_at) VALUES ($1::uuid, $2::uuid, 'Aluno', $3, now())`, ids.student, ids.sUser, `a-${run}@exemplo.com`);
   await x(`INSERT INTO video_courses (id, teacher_id, title, status, price_cents, updated_at) VALUES ($1::uuid, $2::uuid, 'C', 'PUBLISHED', 86304, now())`, ids.course, ids.teacher);
-  const quote = quoteCoursePurchase({ kind: 'COURSE', interval: 'ANNUAL', coursePriceCents: 86304, policy });
+  const quote = quoteCoursePurchase({ kind: 'COURSE', interval: 'ANNUAL' });
   const intent = async (kind: 'COURSE' | 'COMBO' = 'COURSE', key: string = id()) => svc.createPurchaseIntent(prisma as never, {
     id: id(), studentId: ids.student, courseId: ids.course, monitorId: kind === 'COMBO' ? ids.monitor : null, teacherId: ids.teacher, environment: 'SANDBOX',
     kind, interval: 'ANNUAL', quote, splitWalletId: 'wallet-teste', idempotencyKey: key });
@@ -85,7 +83,7 @@ test('intenção idempotente: mesma chave devolve a mesma compra; chave reusada 
 test('mensal: só o pagamento libera; renova +1 mês por pagamento novo; pagamento repetido não renova; cancelar assinatura mantém até o fim; estorno antigo não revoga', { skip }, async () => {
   const c = await setup();
   try {
-    const mq = quoteCoursePurchase({ kind: 'COURSE', interval: 'MONTHLY', coursePriceCents: 86304, policy });
+    const mq = quoteCoursePurchase({ kind: 'COURSE', interval: 'MONTHLY' });
     const { purchase } = await c.svc.createPurchaseIntent(c.prisma as never, { id: randomUUID(), studentId: c.ids.student, courseId: c.ids.course, monitorId: null, teacherId: c.ids.teacher, environment: 'SANDBOX', kind: 'COURSE', interval: 'MONTHLY', quote: mq, splitWalletId: null, idempotencyKey: randomUUID() });
     const now1 = new Date('2026-12-13T10:00:00Z'), now2 = new Date('2027-01-13T10:00:00Z'), now3 = new Date('2027-02-13T10:00:00Z');
     const pay = (id: string, when: string, now: Date, type = 'PAID') => c.svc.applyPurchaseEvent(c.prisma as never, { environment: 'SANDBOX', externalReference: purchase.externalReference, providerSubscriptionId: 'sub_1', providerPaymentId: id, type: type as never, occurredAt: new Date(when), now });

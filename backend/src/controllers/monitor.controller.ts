@@ -1,4 +1,4 @@
-import { CatalogPricingError } from '../modules/payments/domain/gross-pricing.js';
+import { assertNoPriceFields } from '../modules/payments/http/price-not-editable.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../core/errors/app-error.js';
@@ -27,6 +27,7 @@ export class MonitorController {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem criar Monitores de IA.' });
     }
 
+    assertNoPriceFields(request.body);
     const parsed = createMonitorSchema.safeParse(request.body);
     if (!parsed.success) {
       console.log('Criacao de Monitor de IA rejeitada na validacao', {
@@ -71,7 +72,6 @@ export class MonitorController {
         materialization: result.materialization,
       });
     } catch (error) {
-      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 422, publicMessage: error.message });
       console.log('Falha ao criar Monitor de IA', {
         event: 'monitor.create_failed',
         requestId: request.id,
@@ -260,6 +260,7 @@ export class MonitorController {
     const params = monitorIdParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Identificador de monitor invalido.' });
 
+    assertNoPriceFields(request.body);
     const parsed = updateMonitorSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({
@@ -275,7 +276,6 @@ export class MonitorController {
 
       return reply.code(200).send({ data: monitor });
     } catch (error) {
-      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: parsed.data.priceCents === undefined ? 409 : 422, publicMessage: error.message });
       if (error instanceof MonitorContentPublicationBlockedError) {
         return reply.code(409).send({ error: 'MONITOR_CONTENT_INCOMPLETE', message: 'Cada tópico precisa de base de conhecimento pronta e questões antes da publicação.' });
       }

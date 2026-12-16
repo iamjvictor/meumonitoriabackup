@@ -21,21 +21,21 @@ function setup(status = 'CHECKOUT_PENDING', interval = 'MONTHLY', billingType = 
 
 test('edita beneficiários não pagos só após cancelar checkout e recria valor/checkout sem split', async () => {
   const { calls, useCase } = setup();
-  const result = await useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com', 'other@test.com'], expectedTotalAmountCents: 12000, returnBaseUrl: 'https://app.test' });
-  assert.deepEqual(calls, ['cancel:old-checkout', 'create:12000:2:0:PIX', 'replace:12000:new@test.com,other@test.com']);
+  const result = await useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com', 'other@test.com'], expectedTotalAmountCents: 5990, returnBaseUrl: 'https://app.test' });
+  assert.deepEqual(calls, ['cancel:old-checkout', 'create:5990:2:0:PIX', 'replace:5990:new@test.com,other@test.com']);
   assert.equal(result.checkoutUrl, 'https://pay.test/new');
-  assert.ok(calls.includes('create:12000:2:0:PIX')); 
+  assert.ok(calls.includes('create:5990:2:0:PIX')); 
 });
 
 test('não altera lote já pago ou em processamento', async () => {
   const { calls, useCase } = setup('CHECKOUT_PAID_PENDING_PAYMENT');
-  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
+  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
   assert.deepEqual(calls, []);
 });
 
 test('edição de lote anual pendente mantém cartão à vista e parcelamento até 12x', async () => {
   const fixture = setup('CHECKOUT_PENDING', 'ANNUAL', 'CREDIT_CARD');
-  await fixture.useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 57600, returnBaseUrl: 'https://app.test' });
+  await fixture.useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 28752, returnBaseUrl: 'https://app.test' });
   const replacementCheckout = fixture.replacementCheckout;
   assert.ok(replacementCheckout, `checkout replacement was not created: ${fixture.calls.join(',')}`);
   assert.equal(replacementCheckout.billingType, 'CREDIT_CARD');
@@ -47,7 +47,7 @@ test('edição de lote anual pendente mantém cartão à vista e parcelamento at
 
 test('edição de lote mensal por Pix recria checkout detached sem ciclo recorrente', async () => {
   const fixture = setup('CHECKOUT_PENDING', 'MONTHLY', 'PIX');
-  await fixture.useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' });
+  await fixture.useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' });
   assert.equal(fixture.replacementCheckout.chargeType, 'DETACHED');
   assert.equal(fixture.replacementCheckout.billingType, 'PIX');
   assert.equal(fixture.replacementCheckout.cycle, undefined);
@@ -58,7 +58,7 @@ test('não troca beneficiários quando cancelamento do checkout anterior falha',
   const { calls, useCase } = setup();
   const provider = (useCase as any).provider;
   provider.cancelHostedCheckout = async () => { calls.push('cancel-failed'); throw new Error('already paid'); };
-  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' }), /CHECKOUT_CANNOT_BE_CANCELLED/);
+  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' }), /CHECKOUT_CANNOT_BE_CANCELLED/);
   assert.deepEqual(calls, ['cancel-failed']);
 });
 
@@ -66,15 +66,15 @@ test('revalida o estado após cancelamento remoto e não cria substituto se paga
   const { calls, useCase } = setup();
   let reads = 0;
   (useCase as any).repository.findBatchForEditing = async () => ({ id: 'batch-1', monitorId: 'monitor-1', interval: 'MONTHLY', status: ++reads === 1 ? 'CHECKOUT_PENDING' : 'ACTIVE', providerCheckoutId: 'old-checkout', paidAt: null });
-  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
+  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
   assert.deepEqual(calls, ['cancel:old-checkout']);
 });
 
 test('cancela checkout substituto se atualização condicional perde corrida', async () => {
   const { calls, useCase } = setup();
   (useCase as any).repository.replacePendingBatch = async () => false;
-  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
-  assert.deepEqual(calls, ['cancel:old-checkout', 'create:6000:1:0:PIX', 'cancel:new-checkout']);
+  await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
+  assert.deepEqual(calls, ['cancel:old-checkout', 'create:2995:1:0:PIX', 'cancel:new-checkout']);
 });
 
 test('registra checkout substituto para reconciliação se cancelamento compensatório falhar', async () => {
@@ -88,9 +88,9 @@ test('registra checkout substituto para reconciliação se cancelamento compensa
   let logged: any;
   console.error = (...args: any[]) => { logged = args; };
   try {
-    await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 6000, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
+    await assert.rejects(() => useCase.updatePending('teacher-user', 'batch-1', { beneficiaryEmails: ['new@test.com'], expectedTotalAmountCents: 2995, returnBaseUrl: 'https://app.test' }), /BATCH_NOT_EDITABLE/);
   } finally { console.error = originalError; }
-  assert.deepEqual(calls, ['cancel:old-checkout', 'create:6000:1:0:PIX', 'cancel:new-checkout']);
+  assert.deepEqual(calls, ['cancel:old-checkout', 'create:2995:1:0:PIX', 'cancel:new-checkout']);
   assert.equal(logged?.[1]?.event, 'payments.sponsored_batch_replacement_checkout_orphaned');
   assert.equal(logged?.[1]?.checkoutId, 'new-checkout');
 });

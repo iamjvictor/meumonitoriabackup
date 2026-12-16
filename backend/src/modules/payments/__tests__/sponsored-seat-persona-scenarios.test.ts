@@ -25,12 +25,12 @@ test('persona professor particular compra uma vaga mensal para aluno ainda sem c
   const { record, useCase } = setup();
   const quote = await useCase.quote('teacher-persona', { monitorId: 'monitor-persona', interval: 'MONTHLY', beneficiaryEmails: ['Aluno.Particular@example.test'] });
   assert.equal(quote.seatCount, 1);
-  assert.equal(quote.totalAmountCents, 6000);
+  assert.equal(quote.totalAmountCents, 2995);
   const result = await useCase.execute('teacher-persona', {
     monitorId: 'monitor-persona', interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: [' Aluno.Particular@example.test '],
     expectedTotalAmountCents: quote.totalAmountCents, idempotencyKey: 'private-student-0001', returnBaseUrl: 'https://app.test',
   });
-  assert.equal(result.amountCents, 6000);
+  assert.equal(result.amountCents, 2995);
   assert.deepEqual(record.batches[0]?.beneficiaryEmails, ['aluno.particular@example.test']);
   assert.equal(record.batches[0]?.teacherId, 'teacher-persona');
   assert.equal(record.checkoutCommands[0]?.chargeType, 'RECURRENT');
@@ -45,16 +45,16 @@ test('persona cursinho Exatas ENEM compra lote anual para cinco alunos sem split
   const quote = await useCase.quote('teacher-persona', { monitorId: 'monitor-persona', interval: 'ANNUAL', beneficiaryEmails });
   assert.equal(quote.monitorName, 'Exatas ENEM');
   assert.equal(quote.serviceMonths, 12);
-  assert.equal(quote.grossPriceCents, 96000);
-  assert.equal(quote.platformAmountCents, 57600);
-  assert.equal(quote.totalAmountCents, 288000);
+  assert.equal(quote.grossPriceCents, 57504);
+  assert.equal(quote.platformAmountCents, 28752);
+  assert.equal(quote.totalAmountCents, 143760);
   await useCase.execute('teacher-persona', {
     monitorId: 'monitor-persona', interval: 'ANNUAL', billingType: 'CREDIT_CARD', beneficiaryEmails,
     expectedTotalAmountCents: quote.totalAmountCents, idempotencyKey: 'exatas-enem-cohort-0001', returnBaseUrl: 'https://app.test',
   });
   assert.equal(record.checkoutCommands[0]?.chargeType, 'DETACHED');
   assert.equal(record.checkoutCommands[0]?.items[0]?.quantity, 5);
-  assert.equal(record.checkoutCommands[0]?.amountCents, 288000);
+  assert.equal(record.checkoutCommands[0]?.amountCents, 143760);
   assert.deepEqual(record.checkoutCommands[0]?.splits, []);
   assert.equal(record.batches[0]?.serviceMonths, 12);
 });
@@ -71,7 +71,7 @@ test('persona de curso mensal cadastra nova turma em outro lote independente', a
   assert.notEqual(record.batches[0]?.idempotencyKey, record.batches[1]?.idempotencyKey);
   assert.equal(record.checkoutCommands[0]?.items[0]?.quantity, 2);
   assert.equal(record.checkoutCommands[1]?.items[0]?.quantity, 3);
-  assert.equal(record.checkoutCommands[1]?.amountCents, 18000);
+  assert.equal(record.checkoutCommands[1]?.amountCents, 8985);
 });
 
 test('persona professor pode cotar e comprar plano mensal ou anual para aluno com acesso vigente', async () => {
@@ -81,9 +81,9 @@ test('persona professor pode cotar e comprar plano mensal ou anual para aluno co
     const quote = await useCase.quote('teacher-persona', { monitorId: 'monitor-persona', interval, beneficiaryEmails });
     assert.equal(quote.seatCount, 1);
     assert.equal(quote.serviceMonths, interval === 'MONTHLY' ? 1 : 12);
-    assert.equal(quote.grossPriceCents, interval === 'MONTHLY' ? 10000 : 96000);
-    assert.equal(quote.platformAmountCents, interval === 'MONTHLY' ? 6000 : 57600);
-    assert.equal(quote.totalAmountCents, interval === 'MONTHLY' ? 6000 : 57600);
+    assert.equal(quote.grossPriceCents, interval === 'MONTHLY' ? 5990 : 57504);
+    assert.equal(quote.platformAmountCents, interval === 'MONTHLY' ? 2995 : 28752);
+    assert.equal(quote.totalAmountCents, interval === 'MONTHLY' ? 2995 : 28752);
     const purchase = await useCase.execute('teacher-persona', { monitorId: 'monitor-persona', interval, billingType: 'CREDIT_CARD', beneficiaryEmails, expectedTotalAmountCents: quote.totalAmountCents, idempotencyKey: `active-student-${interval.toLowerCase()}`, returnBaseUrl: 'https://app.test' });
     assert.equal(purchase.amountCents, quote.totalAmountCents);
   }
@@ -99,7 +99,7 @@ test('persona professor mantém validações de email, duplicatas e cotação de
   const activeAccessQuote = await useCase.quote('teacher-persona', { monitorId: 'monitor-persona', interval: 'MONTHLY', beneficiaryEmails: ['ativo@example.test'] });
   await assert.rejects(() => useCase.execute('teacher-persona', { monitorId: 'monitor-persona', interval: 'MONTHLY', billingType: 'CREDIT_CARD', beneficiaryEmails: ['novo@example.test'], expectedTotalAmountCents: 5999, idempotencyKey: 'stale-quote-0001', returnBaseUrl: 'https://app.test' }), (error: any) => error.code === 'PRICE_CHANGED');
   assert.equal(record.checkoutCommands.length, 0);
-  assert.equal(activeAccessQuote.totalAmountCents, 6000);
+  assert.equal(activeAccessQuote.totalAmountCents, 2995);
 });
 
 test('controller não expõe o bloqueio legado de acesso vigente', async () => {

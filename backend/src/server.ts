@@ -1,4 +1,4 @@
-import { grossPricingRoutes } from './modules/payments/http/gross-pricing.routes.js';
+import { standardPricingRoutes } from './modules/payments/http/standard-pricing.routes.js';
 import { logRequestReceived } from './core/logging/request-received-log.js';
 import { videoCoursesRoutes } from './modules/video-courses/video-courses.routes.js';
 import { courseEnrollmentRoutes } from './modules/video-courses/enrollments/course-enrollments.routes.js';
@@ -51,7 +51,6 @@ import { paymentsRoutes } from './modules/payments/http/payments.routes.js';
 import { courseCheckoutRoutes } from './modules/video-courses/purchases/course-checkout.routes.js';
 import { CreateCourseCheckoutUseCase } from './modules/video-courses/purchases/course-checkout.use-case.js';
 import { PrismaCourseCheckoutRepository, PrismaCoursePurchaseStatusReader } from './modules/video-courses/purchases/course-checkout.repository.js';
-import { loadGrossPricingPolicy } from './modules/payments/gross-pricing-policy.js';
 import { getAsaasBaseUrl, selectAsaasApiKey } from './modules/payments/infrastructure/providers/asaas/asaas.config.js';
 import { resolveWorkerHealthResponse } from './health/worker-health.js';
 import { Redis } from 'ioredis';
@@ -135,7 +134,7 @@ const studentFlashcardsModule = createStudentFlashcardsModule({ access: studentA
 await app.register(async (flashcardsApp) => studentFlashcardsRoutes(flashcardsApp, studentFlashcardsModule.controller), { prefix: '/api/v1' });
 await app.register(async (simulationApp) => registerWeeklySimulationModule(simulationApp, studentAccessModule.repository), { prefix: '/api/v1/student' });
 await app.register(teacherRoutes, { prefix: '/api/v1/teachers' });
-await app.register(grossPricingRoutes, { prefix: '/api/v1/pricing' });
+await app.register(standardPricingRoutes, { prefix: '/api/v1/pricing' });
 await app.register(videoCoursesRoutes, { prefix: '/api/v1/teachers/me/courses' });
 await app.register(courseEnrollmentRoutes, { prefix: '/api/v1/teachers/me/courses' });
 await app.register(studentVideoCoursesRoutes, { prefix: '/api/v1/student/courses' });
@@ -182,7 +181,7 @@ if (env.PAYMENTS_PROVIDER === 'ASAAS') {
     },
   });
   await app.register(async (paymentsApp) => paymentsRoutes(paymentsApp, paymentsModule.controller, paymentsModule.subscriptionController, paymentsModule.teacherPayoutController, paymentsModule.sponsoredSeatController, paymentsModule.sponsoredSeatInvitationController, paymentsModule.monitorClassController), { prefix: '/api/v1' });
-  const courseCheckout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository(env.ASAAS_ENV), paymentsModule.checkoutProvider, loadGrossPricingPolicy(env), env.ASAAS_ENV);
+  const courseCheckout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository(env.ASAAS_ENV), paymentsModule.checkoutProvider, env.ASAAS_ENV);
   await app.register(async (courseApp) => courseCheckoutRoutes(courseApp, { useCase: courseCheckout, statusReader: new PrismaCoursePurchaseStatusReader(env.ASAAS_ENV), returnBaseUrl: env.PAYMENTS_RETURN_BASE_URL ?? env.PUBLIC_FRONT_URL ?? 'http://localhost:3000' }), { prefix: '/api/v1' });
 }
 

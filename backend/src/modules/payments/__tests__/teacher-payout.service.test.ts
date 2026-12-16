@@ -90,3 +90,16 @@ test('linha antiga sem tipo/período (compatibilidade): vira monitor mensal; per
   const { items } = await new TeacherPayoutService({ async listForTeacher() { return [row({}), row({ serviceMonths: 0 }), row({ billingInterval: 'ANNUAL', serviceMonths: null, expectedCents: 12000 })]; } }).list('t');
   assert.deepEqual(items.map((i) => [i.kind, i.billingInterval, i.serviceMonths, i.monthlyTeacherCents]), [['MONITOR', 'MONTHLY', 1, 4950], ['MONITOR', 'MONTHLY', 1, 4950], ['MONITOR', 'ANNUAL', 12, 1000]]);
 });
+
+test('painel (tabela padrão): combo anual 119880 → equivalente mensal 99,90; parte do professor 74319 → 61,93/mês', async () => {
+  const { standardPrice } = await import('../domain/standard-pricing.js');
+  const { monthlyEquivalentCents, coveredMonths } = await import('../application/services/teacher-payout.service.js');
+  const combo = standardPrice('COMBO', 'ANNUAL');
+  const months = coveredMonths('ANNUAL', combo.serviceMonths);
+  assert.equal(months, 12);
+  assert.equal(monthlyEquivalentCents(combo.grossCents, months), 9990);
+  assert.equal(monthlyEquivalentCents(combo.teacherCents, months), 6193);
+  // combo mensal: sem divisão
+  const monthly = standardPrice('COMBO', 'MONTHLY');
+  assert.equal(monthlyEquivalentCents(monthly.teacherCents, coveredMonths('MONTHLY', monthly.serviceMonths)), 9293);
+});

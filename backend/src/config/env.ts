@@ -1,7 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { databasePoolConfigSchema } from './db-pool-config.js';
-import { pricingPolicyEnvFields } from '../modules/payments/gross-pricing-policy.js';
 import { directUploadTicketSecretSchema } from './direct-upload-ticket-secret.js';
 
 // No desenvolvimento, o .env do projeto prevalece sobre variáveis antigas do
@@ -18,7 +17,6 @@ export function isValidAsaasCredentialEncryptionKey(value: string): boolean {
 }
 
 const envSchema = z.object({
-  ...pricingPolicyEnvFields,
   ...databasePoolConfigSchema.shape,
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),

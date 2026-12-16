@@ -7,18 +7,15 @@ import {
   type PublicCourseItem,
   type PublicCourseRow,
 } from '../modules/video-courses/public-course-catalog.js';
-import { z } from 'zod';
-import { loadGrossPricingPolicy, pricingPolicyEnvFields } from '../modules/payments/gross-pricing-policy.js';
-import type { PricingPolicy } from '../modules/payments/domain/gross-pricing.js';
-import { calculateAnnualPriceCents } from '../modules/payments/domain/annual-plan-price.js';
+import { standardPrice } from '../modules/payments/domain/standard-pricing.js';
 
 function toPublicCourseRow(row: any): PublicCourseRow {
   const monitor = row.monitor;
-  return { ...row, monitor: monitor ? { name: monitor.name, priceCents: monitor.priceCents, teacherPercentage: monitor.teacher?.teacherPercentage } : null };
+  return { ...row, monitor: monitor ? { name: monitor.name } : null };
 }
 
 export class TeacherService {
-  constructor(private readonly repository: TeacherRepository, private readonly publicProfileCache?: PublicTeacherProfileCache, private readonly pricingPolicy?: PricingPolicy) {}
+  constructor(private readonly repository: TeacherRepository, private readonly publicProfileCache?: PublicTeacherProfileCache) {}
 
   async findMyProfile(userId: string) {
     console.log('Buscando perfil do professor', {
@@ -80,10 +77,8 @@ export class TeacherService {
     try {
       const rows = await this.repository.findPublicCoursesByPageSlug(pageSlug);
       const now = new Date();
-      const policy = this.pricingPolicy ?? loadGrossPricingPolicy(z.object(pricingPolicyEnvFields).parse(process.env));
       return await Promise.all(rows
-        .filter((row) => row.priceCents > 0)
-        .map(async (row) => buildPublicCourseItem(toPublicCourseRow(row), await publicCourseCoverUrl(row.coverKey, process.env, now), policy)));
+        .map(async (row) => buildPublicCourseItem(toPublicCourseRow(row), await publicCourseCoverUrl(row.coverKey, process.env, now))));
     } catch (error) {
       console.warn('Falha ao buscar cursos públicos do professor', {
         event: 'teacher.public_courses_lookup_failed',
@@ -189,11 +184,11 @@ function attachAnnualPrices(profile: unknown) {
   const publicProfile = profile as { monitors?: Array<Record<string, unknown> & { priceCents?: number }> } & Record<string, unknown>;
   return {
     ...publicProfile,
+    // Preço sempre da tabela padrão; o valor gravado no monitor é só espelho.
     monitors: publicProfile.monitors?.map((monitor) => ({
       ...monitor,
-      annualPriceCents: Number.isInteger(monitor.priceCents) && (monitor.priceCents ?? 0) > 0
-        ? calculateAnnualPriceCents(monitor.priceCents!)
-        : null,
+      priceCents: standardPrice('MONITOR', 'MONTHLY').grossCents,
+      annualPriceCents: standardPrice('MONITOR', 'ANNUAL').grossCents,
     })),
   };
 }

@@ -1,4 +1,5 @@
-import { monitorCheckoutAmountCents } from '../../domain/gross-pricing.js';
+import { Prisma } from '@prisma/client';
+import { standardPrice, STANDARD_MONITOR_TEACHER_PERCENTAGE } from '../../domain/standard-pricing.js';
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
 import type { CheckoutIntent, CreateCheckoutRepository } from '../../infrastructure/persistence/payment-checkout.repository.js';
@@ -72,7 +73,7 @@ export class CreateCheckoutUseCase {
       : undefined;
     if (this.environment === 'production') {
       if (!productionMonitor) throw new CheckoutMonitorNotFoundError();
-      resolveCheckoutPayout(productionMonitor.teacher, this.environment);
+      resolveCheckoutPayout({ ...productionMonitor.teacher, teacherPercentage: new Prisma.Decimal(STANDARD_MONITOR_TEACHER_PERCENTAGE) }, this.environment);
     }
 
     const existing = await this.repository.findIdempotency(student.id, key);
@@ -114,8 +115,8 @@ export class CreateCheckoutUseCase {
     });
     if (!monitor) throw new CheckoutMonitorNotFoundError();
     if (await this.repository.hasActiveSubscription(student.id, monitor.id)) throw new CheckoutAlreadyActiveError();
-    if (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0) throw new CheckoutAnnualPlanUnavailableError();
-    const amountCents = monitorCheckoutAmountCents(monitor.priceCents, monitor.teacher.teacherPercentage.toString(), interval);
+    // Valor sempre da tabela padrão; o preço gravado no monitor é só espelho.
+    const amountCents = standardPrice('MONITOR', interval).grossCents;
     console.log('Criando intenção local de checkout', {
       event: 'payments.checkout_intent_creation_started',
       studentId: student.id,

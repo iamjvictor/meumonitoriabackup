@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fas
 import { z } from 'zod';
 import { AppError } from '../../../core/errors/app-error.js';
 import { authMiddleware } from '../../../middleware/auth.middleware.js';
-import { CatalogPricingError } from '../../payments/domain/gross-pricing.js';
 import {
   CheckoutTeacherPayoutUnavailableError, CourseCheckoutAlreadyEnrolledError, CourseCheckoutComboUnavailableError, CourseCheckoutCourseNotFoundError,
   CourseCheckoutIdempotencyKeyRequiredError, CourseCheckoutPendingError, CourseCheckoutProviderRejectedError, CourseCheckoutStudentNotFoundError,
@@ -39,7 +38,6 @@ export async function courseCheckoutRoutes(app: FastifyInstance, deps: { useCase
       const result = await deps.useCase.execute(request.user.id, { ...parsed.data, interval: parsed.data.interval ?? 'MONTHLY', billingType: parsed.data.billingType ?? 'CREDIT_CARD', idempotencyKey, returnBaseUrl: deps.returnBaseUrl });
       return reply.code(result.reused ? 200 : 201).send({ data: { orderId: result.purchaseId, purchaseId: result.purchaseId, status: result.status, kind: result.kind, checkoutUrl: result.checkoutUrl, amountCents: result.amountCents, currency: 'BRL', expiresAt: result.expiresAt } });
     } catch (error) {
-      if (error instanceof CatalogPricingError) throw new AppError({ code: error.code, statusCode: 409, publicMessage: error.message });
       if (error instanceof CourseCheckoutIdempotencyKeyRequiredError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REQUIRED', statusCode: 422, publicMessage: 'A chave de idempotência é obrigatória.' });
       if (error instanceof PurchaseIdempotencyKeyReusedError) throw new AppError({ code: 'IDEMPOTENCY_KEY_REUSED', statusCode: 409, publicMessage: 'A chave de idempotência já foi usada com outros dados.' });
       if (error instanceof CourseCheckoutPendingError) throw new AppError({ code: 'CHECKOUT_PENDING', statusCode: 409, publicMessage: 'Já existe um checkout em processamento para esta solicitação.' });

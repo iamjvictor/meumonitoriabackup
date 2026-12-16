@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { HostedCheckoutResult, PaymentProvider } from '../../domain/ports/payment-provider.port.js';
-import { MAX_STORABLE_AMOUNT_CENTS, quoteGrossPricing, requireGrossPrice, type PricingQuote } from '../../domain/gross-pricing.js';
+import { standardPrice } from '../../domain/standard-pricing.js';
+
+// Limite das colunas inteiras do PostgreSQL para totais de lote.
+const MAX_STORABLE_AMOUNT_CENTS = 2_147_483_647;
 
 export type SponsoredInterval = 'MONTHLY' | 'ANNUAL';
 export type SponsoredMonitor = {
@@ -230,20 +233,17 @@ export class CreateSponsoredSeatBatchUseCase {
     if (input.classId && !await this.repository.findActiveClass(teacherUserId, input.monitorId, input.classId)) throw new SponsoredBatchValidationError('CLASS_NOT_AVAILABLE');
     const monitor = teacherMonitor.monitor;
     const serviceMonths = input.interval === 'ANNUAL' ? 12 : 1;
-    if (!Number.isInteger(monitor.priceCents) || monitor.priceCents <= 0) throw new SponsoredBatchValidationError('PLAN_NOT_AVAILABLE');
-    const teacherPercentage = Number(teacherMonitor.teacherPercentage);
-    if (!Number.isFinite(teacherPercentage) || teacherPercentage < 0 || teacherPercentage > 100) throw new SponsoredBatchValidationError('INVALID_TEACHER_PERCENTAGE');
-    const pricing = quoteGrossPricing({ type: 'MONITOR', priceCents: monitor.priceCents, monitorTeacherPercentage: teacherPercentage });
-    const period = input.interval === 'ANNUAL' ? pricing.annual : pricing.monthly;
-    const grossPriceCents = period.saleCents!;
-    const platformAmountCents = period.platformCents!;
+    // Valor e parte da plataforma sempre da tabela padrão do monitor (50/50); o preço gravado no monitor é só espelho.
+    const period = standardPrice('MONITOR', input.interval);
+    const teacherPercentage = 50;
+    const grossPriceCents = period.grossCents;
+    const platformAmountCents = period.platformCents;
     const totalAmountCents = platformAmountCents * emails.length;
-    return { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents, pricing };
+    return { teacherMonitor, monitor, serviceMonths, emails, grossPriceCents, teacherPercentage, platformAmountCents, totalAmountCents };
   }
 }
 
-function validateSponsoredPricing(prepared: { pricing: PricingQuote; totalAmountCents: number }) {
-  requireGrossPrice(prepared.pricing);
+function validateSponsoredPricing(prepared: { totalAmountCents: number }) {
   if (prepared.totalAmountCents > MAX_STORABLE_AMOUNT_CENTS) throw new SponsoredBatchValidationError('BATCH_AMOUNT_TOO_HIGH');
 }
 

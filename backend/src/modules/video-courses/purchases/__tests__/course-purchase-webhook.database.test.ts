@@ -5,11 +5,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { loadGrossPricingPolicy } from '../../../payments/gross-pricing-policy.js';
 
 const url = process.env.VIDEO_TEST_DATABASE_URL;
 const skip = !url;
-const policy = loadGrossPricingPolicy({});
 
 async function setup(opts: { providerDelayMs?: number } = {}) {
   process.env.DATABASE_URL = url!; process.env.ASAAS_ENV = 'sandbox';
@@ -32,7 +30,7 @@ async function setup(opts: { providerDelayMs?: number } = {}) {
   await x(`INSERT INTO students (id, user_id, full_name, email, updated_at) VALUES ($1::uuid, $2::uuid, 'Aluno', $3, now())`, ids.student, ids.sUser, `a-${run}@exemplo.com`);
   const calls: unknown[] = [];
   const provider = { createHostedCheckout: async (cmd: any) => { calls.push(cmd); if (opts.providerDelayMs) await new Promise((r) => setTimeout(r, opts.providerDelayMs)); return { providerCheckoutId: `chk_${id().slice(0, 8)}`, checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show/x', expiresAt: null }; } };
-  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider, policy, 'sandbox');
+  const checkout = new CreateCourseCheckoutUseCase(new PrismaCourseCheckoutRepository('sandbox'), provider, 'sandbox');
   const buyWithKey = (kind: 'COURSE' | 'COMBO', key: string) => checkout.execute(ids.sUser, { courseId: ids.course, kind, interval: 'ANNUAL', billingType: 'PIX', idempotencyKey: key, returnBaseUrl: 'https://app' });
   const monitorCheckout = new CreateCheckoutUseCase(new PaymentCheckoutRepository('sandbox'), provider as never, 'sandbox');
   const inbox = new PrismaPaymentWebhookRepository('SANDBOX');
