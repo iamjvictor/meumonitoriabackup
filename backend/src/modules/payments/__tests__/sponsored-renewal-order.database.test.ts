@@ -95,6 +95,15 @@ test('renovação mista pela API: cotação por aluno, uma cobrança, webhook at
     assert.equal(anaMonitor.currentEndsAt, anaMonitorEnd.toISOString());
     assert.equal(anaMonitor.amountCents, 28752);
 
+    for (const missing of [undefined, '109286', null]) {
+      const payload: Record<string, unknown> = { interval: 'ANNUAL', billingType: 'PIX', groups };
+      if (missing !== undefined) payload.expectedTotalAmountCents = missing;
+      const withoutTotal = await app.inject({ method: 'POST', url: '/renewals', headers: { 'idempotency-key': `no-total-${key}` }, payload });
+      assert.equal(withoutTotal.statusCode, 400);
+      assert.equal(withoutTotal.json().error?.code ?? withoutTotal.json().code, 'EXPECTED_TOTAL_REQUIRED');
+    }
+    assert.equal(await prisma.sponsoredRenewalOrder.count({ where: { idempotencyKey: `no-total-${key}` } }), 0);
+
     const card = await app.inject({ method: 'POST', url: '/renewals', headers: { 'idempotency-key': `card-${key}` }, payload: { interval: 'MONTHLY', billingType: 'CREDIT_CARD', groups, expectedTotalAmountCents: 11384 } });
     assert.equal(card.statusCode, 422);
     assert.equal(card.json().error?.code ?? card.json().code, 'MIXED_RECURRING_CARD_NOT_ALLOWED');

@@ -20,7 +20,7 @@ export type RenewalGroupInput = { monitorId?: string | null; courseId?: string |
 export type RenewalOrderQuoteInput = { interval: SponsoredInterval; groups: RenewalGroupInput[] };
 export type CreateRenewalOrderInput = RenewalOrderQuoteInput & {
   billingType: 'PIX' | 'CREDIT_CARD';
-  expectedTotalAmountCents?: number;
+  expectedTotalAmountCents: number;
   idempotencyKey: string;
   returnBaseUrl: string;
 };
@@ -97,7 +97,7 @@ export class CreateSponsoredRenewalOrderUseCase {
       }
       return { orderId: previous.order.id, amountCents: previous.order.totalAmountCents, checkoutUrl: previous.order.checkoutUrl, expiresAt: previous.order.expiresAt };
     }
-    if (input.expectedTotalAmountCents !== undefined && input.expectedTotalAmountCents !== quote.totalAmountCents) {
+    if (input.expectedTotalAmountCents !== quote.totalAmountCents) {
       throw new SponsoredBatchValidationError('PRICE_CHANGED');
     }
 

@@ -64,6 +64,11 @@ export class SponsoredSeatController {
 
   async renewalCreate(request: FastifyRequest, reply: FastifyReply) {
     const user = this.requireTeacher(request);
+    const body = request.body as { expectedTotalAmountCents?: unknown } | null | undefined;
+    // A renovação mista só cobra o total que o professor revisou: sem ele, o pedido é rejeitado.
+    if (typeof body?.expectedTotalAmountCents !== 'number') {
+      throw new AppError({ code: 'EXPECTED_TOTAL_REQUIRED', statusCode: 400, publicMessage: 'Calcule os valores da renovação antes de ir para o pagamento.' });
+    }
     const parsed = renewalCreateBodySchema.safeParse(request.body);
     if (!parsed.success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 422, publicMessage: 'Selecione alunos de pelo menos duas turmas ou produtos e confira os e-mails.' });
     const idempotencyKey = headerValue(request.headers['idempotency-key']);
