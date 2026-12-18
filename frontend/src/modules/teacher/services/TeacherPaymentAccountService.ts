@@ -85,20 +85,22 @@ async function parse(response: Response) {
 
     let friendlyMessage = rawMessage || 'Não foi possível atualizar a conta de recebimento.';
 
-    if (rawCode === 'ASAAS_ACCOUNT_VALIDATION_ERROR' || rawMessage === 'ASAAS_ACCOUNT_VALIDATION_ERROR') {
-      friendlyMessage = 'O Asaas rejeitou os dados informados. Verifique se o CPF/CNPJ, CEP, data de nascimento e endereço correspondem aos seus dados cadastrais oficiais na Receita Federal.';
-    } else if (rawCode === 'VALIDATION_ERROR' || rawMessage === 'VALIDATION_ERROR') {
+    if (rawCode === 'VALIDATION_ERROR' || rawMessage === 'VALIDATION_ERROR') {
       friendlyMessage = 'Dados cadastrais incompletos ou em formato inválido. Revise os campos do formulário.';
     } else if (rawCode === 'PAYMENT_ACCOUNT_ALREADY_EXISTS' || rawMessage === 'PAYMENT_ACCOUNT_ALREADY_EXISTS') {
       friendlyMessage = 'O professor já possui uma conta de recebimento configurada.';
     } else if (rawCode === 'TEACHER_PROFILE_NOT_FOUND' || rawMessage === 'TEACHER_PROFILE_NOT_FOUND') {
       friendlyMessage = 'Conclua seu perfil de professor antes de configurar o recebimento.';
+    } else if (rawCode === 'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED') {
+      friendlyMessage = 'O Asaas não autorizou a criação da conta de recebimento. Entre em contato com a pessoa responsável pelo MeuMonitorIA.';
+    } else if (rawCode === 'ASAAS_ACCOUNT_REQUEST_REJECTED' || (rawCode === 'ASAAS_ACCOUNT_VALIDATION_ERROR' && !fieldErrors)) {
+      friendlyMessage = 'O Asaas recusou a solicitação de cadastro. Entre em contato com a pessoa responsável pelo MeuMonitorIA.';
     } else if (rawCode === 'ASAAS_ACCOUNT_PROVIDER_UNAVAILABLE') {
-      friendlyMessage = 'O Asaas está temporariamente indisponível. Aguarde alguns minutos e confira o status da sua conta antes de tentar novamente.';
+      friendlyMessage = 'O Asaas não conseguiu processar o cadastro agora. Entre em contato com a pessoa responsável pelo MeuMonitorIA.';
     } else if (rawCode === 'PAYMENT_ACCOUNT_CREATION_IN_PROGRESS') {
       friendlyMessage = 'Estamos confirmando a solicitação ao Asaas. Atualize o painel em instantes antes de tentar novamente.';
     } else if (rawCode === 'PAYMENT_ACCOUNT_RECONCILIATION_REQUIRED') {
-      friendlyMessage = 'A solicitação está em confirmação com o Asaas. Não envie outra solicitação; nossa equipe vai revisar o vínculo.';
+      friendlyMessage = 'Não foi possível confirmar o cadastro com o Asaas. Entre em contato com a pessoa responsável pelo MeuMonitorIA antes de enviar outra solicitação.';
     }
 
     throw new PaymentAccountApiError(friendlyMessage, rawCode, fieldErrors, response.status);
