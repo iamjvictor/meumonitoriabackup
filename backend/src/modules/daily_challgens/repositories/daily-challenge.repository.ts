@@ -74,7 +74,7 @@ export class DailyChallengeRepository {
       prisma.studentEnrollment.findMany({ where: { studentId, status: 'ACTIVE', ...legacyStudentEnrollmentEnvironmentFilter(), startsAt: { lte: new Date() }, OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] }, select: { monitorId: true } }),
       prisma.sponsoredSeat.findMany({ where: buildActiveSponsoredSeatWhere(studentId), select: { batch: { select: { monitorId: true } } } }),
     ]);
-    return [...new Set([...enrollments.map((enrollment) => enrollment.monitorId), ...seats.map((seat) => seat.batch.monitorId)])];
+    return [...new Set([...enrollments.map((enrollment) => enrollment.monitorId), ...seats.flatMap((seat) => seat.batch.monitorId ? [seat.batch.monitorId] : [])])];
   }
 
   findCurrentForStudentMonitors(monitorIds: string[], challengeDate: string, studentId: string) {

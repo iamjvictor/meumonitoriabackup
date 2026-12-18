@@ -59,6 +59,7 @@ test('GCS video E2E: teacher upload, verified completion, FFmpeg HLS, authentica
   let enrolledVideoKey: string | null = null;
   const studentDb = {
     student: { async findUnique() { return { id: studentId }; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: { async findFirst(args: any) {
       if (!enrolled) return null;
       enrolledVideoKey = args.where.courseId;

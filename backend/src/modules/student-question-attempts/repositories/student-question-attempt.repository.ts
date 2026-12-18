@@ -30,7 +30,7 @@ export class StudentQuestionAttemptRepository {
     return Array.from(new Set([
       ...subscriptions.map((item) => item.monitorId),
       ...enrollments.map((item) => item.monitorId),
-      ...sponsoredSeats.map((seat) => seat.batch.monitorId),
+      ...sponsoredSeats.flatMap((seat) => seat.batch.monitorId ? [seat.batch.monitorId] : []),
       ...teacherMonitorIds,
     ]));
   }

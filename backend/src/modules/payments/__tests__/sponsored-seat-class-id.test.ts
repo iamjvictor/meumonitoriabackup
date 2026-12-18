@@ -64,10 +64,11 @@ test('sponsored batches accept classId only for an active class of the teacher m
 
     // quote follows the same rule
     const quote = (user: string, classId: string) => app.inject({ method: 'POST', url: '/api/v1/payments/teacher-sponsored-batches/quote', headers: as(user), payload: { monitorId: monitor.id, classId, interval: 'MONTHLY', beneficiaryEmails: [email] } });
-    assert.equal((await quote(owner.userId, turma.id)).statusCode, 200); assert.equal((await quote(owner.userId, foreignClass.id)).statusCode, 404); assert.equal((await quote(other.userId, turma.id)).statusCode, 404);
+    const priced = await quote(owner.userId, turma.id);
+    assert.equal(priced.statusCode, 200); assert.equal((await quote(owner.userId, foreignClass.id)).statusCode, 404); assert.equal((await quote(other.userId, turma.id)).statusCode, 404);
 
     // editing a pending batch accepts classId (strict body used to reject it with 422); foreign class refused
-    const update = (user: string, classId: string) => app.inject({ method: 'PUT', url: `/api/v1/teachers/me/sponsored-batches/${batchId}`, headers: as(user), payload: { beneficiaryEmails: [email], expectedTotalAmountCents: 6000, classId } });
+    const update = (user: string, classId: string) => app.inject({ method: 'PUT', url: `/api/v1/teachers/me/sponsored-batches/${batchId}`, headers: as(user), payload: { beneficiaryEmails: [email], expectedTotalAmountCents: priced.json().data.totalAmountCents, classId } });
     const moved = await update(owner.userId, turma2.id); assert.equal(moved.statusCode, 200, moved.body);
     assert.equal((await prisma.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batchId } })).classId, turma2.id); assert.ok(cancels >= 1);
     assert.equal((await update(owner.userId, foreignClass.id)).statusCode, 404);

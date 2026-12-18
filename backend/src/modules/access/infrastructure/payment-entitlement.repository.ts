@@ -57,7 +57,7 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
       approvedFlashcardCount: countsByMonitor.get(item.monitorId)?.flashcards ?? 0,
     })));
     const sponsoredSeats = await prisma.sponsoredSeat.findMany({
-      where: buildActiveSponsoredEntitlementWhere(studentId, now),
+      where: { ...buildActiveSponsoredEntitlementWhere(studentId, now), batch: { environment: env.ASAAS_ENV.toUpperCase(), monitorId: { not: null } } },
       include: {
         batch: {
           include: {
@@ -79,13 +79,13 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
         },
       },
     });
-    const sponsoredMonitorIds = [...new Set(sponsoredSeats.map((seat) => seat.batch.monitorId))];
+    const sponsoredMonitorIds = [...new Set(sponsoredSeats.flatMap((seat) => seat.batch.monitorId ? [seat.batch.monitorId] : []))];
     const sponsoredCounts = sponsoredMonitorIds.length ? await prisma.monitor.findMany({
       where: { id: { in: sponsoredMonitorIds } },
       select: { id: true, _count: { select: { questions: { where: { status: 'APPROVED' } }, flashcards: { where: { status: 'APPROVED' } } } } },
     }) : [];
     const sponsoredCountsByMonitor = new Map(sponsoredCounts.map((count) => [count.id, count._count]));
-    const sponsoredRows = sponsoredSeats.map((seat) => ({
+    const sponsoredRows = sponsoredSeats.flatMap((seat) => seat.batch.monitor ? [{
       monitorId: seat.batch.monitor.id, monitorName: seat.batch.monitor.name, monitorAvatarUrl: seat.batch.monitor.avatarUrl, teacherId: seat.batch.monitor.teacher.id, teacherName: seat.batch.monitor.teacher.fullName, teacherArea: seat.batch.monitor.teacher.area, teacherCustomArea: seat.batch.monitor.teacher.customArea, teacherAvatarUrl: seat.batch.monitor.teacher.avatarUrl, teacherBannerUrl: seat.batch.monitor.teacher.bannerUrl,
       subscriptionId: `sponsored:${seat.batch.id}`, providerSubscriptionId: seat.batch.providerSubscriptionId,
       subscriptionStatus: 'ACTIVE', itemStatus: 'ACTIVE', purchasedAt: seat.batch.createdAt.toISOString(),
@@ -93,9 +93,9 @@ export class PaymentEntitlementRepository implements EntitlementRepository {
       currentPeriodEnd: seat.endsAt?.toISOString() ?? seat.batch.currentPeriodEnd?.toISOString() ?? null,
       cancelRequestedAt: null,
       subjects: seat.batch.monitor.subjects.map((subject) => ({ id: subject.id, name: subject.name, topics: subject.topics.map((topic) => ({ id: topic.id, name: topic.name, subtopics: topic.subtopics.map((subtopic) => ({ id: subtopic.id, name: subtopic.name })) })) })),
-      approvedQuestionCount: sponsoredCountsByMonitor.get(seat.batch.monitorId)?.questions ?? 0,
-      approvedFlashcardCount: sponsoredCountsByMonitor.get(seat.batch.monitorId)?.flashcards ?? 0,
-    } satisfies EntitlementRepositoryRow));
+      approvedQuestionCount: sponsoredCountsByMonitor.get(seat.batch.monitor.id)?.questions ?? 0,
+      approvedFlashcardCount: sponsoredCountsByMonitor.get(seat.batch.monitor.id)?.flashcards ?? 0,
+    } satisfies EntitlementRepositoryRow] : []);
     return [...paymentRows, ...sponsoredRows];
   }
 }

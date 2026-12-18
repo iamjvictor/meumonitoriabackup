@@ -8,6 +8,7 @@ import { SponsoredSeatController } from '../http/sponsored-seat.controller.js';
 function setup({ monitorName = 'Aula particular de Matemática', priceCents = 10000, teacherPercentage = 40 } = {}) {
   const record: any = { batches: [], checkoutCommands: [], claims: [] };
   const repository = {
+    hasRecurringBeneficiaries: async () => false,
     findTeacherMonitor: async () => ({ teacherId: 'teacher-persona', teacherPercentage, monitor: { id: 'monitor-persona', name: monitorName, status: 'PUBLISHED', priceCents } }),
     findBatchByIdempotency: async () => null,
     createPendingBatch: async (input: any) => { record.batches.push(input); return { id: `batch-${record.batches.length}`, externalReference: `batch-${record.batches.length}` }; },

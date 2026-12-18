@@ -5,6 +5,7 @@ export type SponsoredSeatInviteEmailInput = {
   recipient: string;
   teacherName: string;
   monitorName: string;
+  productKind?: 'COURSE';
   interval: string;
   startsAt: Date;
   endsAt: Date;
@@ -27,10 +28,11 @@ export type SponsoredTeacherNoticeInput = {
 
 export function buildSponsoredSeatInviteEmail(input: SponsoredSeatInviteEmailInput): EmailPayload {
   const period = input.interval === 'ANNUAL' ? 'anual' : 'mensal';
+  const product = input.productKind === 'COURSE' ? 'curso' : 'monitor';
   const intro = input.existingAccount
     ? 'Você já tem uma conta? Entre com ela para vincular a vaga patrocinada.'
-    : 'Crie sua conta para começar a estudar com o monitor patrocinado.';
-  const details = `${input.teacherName} preparou acesso ${period} ao monitor ${input.monitorName}.`;
+    : `Crie sua conta para começar a estudar com o ${product} patrocinado.`;
+  const details = `${input.teacherName} preparou acesso ${period} ao ${product} ${input.monitorName}.`;
   return {
     from: input.from,
     to: input.recipient,

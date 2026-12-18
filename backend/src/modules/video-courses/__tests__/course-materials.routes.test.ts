@@ -167,6 +167,7 @@ test('teacher role cannot use student material routes even if a student row exis
   let queries = 0;
   const db = {
     student: { async findUnique() { queries += 1; return { id: studentId }; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: { async findFirst() { return { course: { id: courseId, status: 'PUBLISHED' } }; } },
     videoCourseMaterial: { async findMany() { return []; } },
   };
@@ -220,6 +221,7 @@ test('student material listing and downloads require a published course and acti
   let enrollmentWhere: any;
   const db = {
     student: { async findUnique() { return { id: studentId }; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: {
       async findFirst(args: any) {
         enrollmentWhere = args.where;
@@ -264,6 +266,7 @@ test('student cannot list materials for a draft course or read storage without e
   let downloads = 0;
   const db = {
     student: { async findUnique() { return { id: studentId }; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: { async findFirst() { return null; } },
     videoCourseMaterial: {
       async findMany() { materialQueries += 1; return [material]; },

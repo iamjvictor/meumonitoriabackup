@@ -29,6 +29,7 @@ function setup(db: Record<string, any>, user: { id: string; role?: string } | nu
 function baseDb(overrides: Record<string, any> = {}) {
   return {
     student: { async findUnique() { return { id: studentId }; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: {
       async findFirst() {
         return {

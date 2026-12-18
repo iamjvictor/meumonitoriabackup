@@ -60,7 +60,7 @@ export class PrismaStudentAccessRepository implements StudentAccessRepository {
       prisma.studentEnrollment.findMany({ where: { studentId, status: 'ACTIVE', ...legacyStudentEnrollmentEnvironmentFilter(this.environment), startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] }, select: { monitorId: true } }),
       prisma.sponsoredSeat.findMany({ where: { studentId, status: 'ACTIVE', accessRevokedAt: null, batch: { environment: this.environment }, startsAt: { lte: now }, endsAt: { gt: now } }, select: { batch: { select: { monitorId: true } } } }),
     ]);
-    return [...new Set([...records.map((record) => record.monitorId), ...seats.map((seat) => seat.batch.monitorId)])];
+    return [...new Set([...records.map((record) => record.monitorId), ...seats.flatMap((seat) => seat.batch.monitorId ? [seat.batch.monitorId] : [])])];
   }
 
   async listOwnedMonitorIds(userId: string) {

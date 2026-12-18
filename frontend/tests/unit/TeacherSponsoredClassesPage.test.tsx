@@ -289,12 +289,13 @@ describe('TeacherSponsoredClassesPage', () => {
   });
 
   it('permite cancelar renovação mensal no cartão e informa que o acesso segue até o fim do período', async () => {
+    const endsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const activeBatch = {
       id: 'monthly-card', monitorId: 'mon-1', monitorName: 'Matemática', interval: 'MONTHLY', billingType: 'CREDIT_CARD', serviceMonths: 1,
       status: 'ACTIVE', seatCount: 1, grossPriceCents: 10000, platformAmountCents: 7000, totalAmountCents: 7000,
-      currentPeriodStart: '2026-10-27T00:00:00.000Z', currentPeriodEnd: '2026-11-27T00:00:00.000Z', cancelAtPeriodEnd: false, checkoutUrl: null,
+      currentPeriodStart: '2026-10-27T00:00:00.000Z', currentPeriodEnd: endsAt, cancelAtPeriodEnd: false, checkoutUrl: null,
       createdAt: '2026-10-27T00:00:00Z', seats: [
-        { id: 'card-student', email: 'card-student@test.com', status: 'ACTIVE', startsAt: '2026-10-27T00:00:00.000Z', endsAt: '2026-11-27T00:00:00.000Z', studentName: 'Aluno Cartão' },
+        { id: 'card-student', email: 'card-student@test.com', status: 'ACTIVE', startsAt: '2026-10-27T00:00:00.000Z', endsAt, studentName: 'Aluno Cartão' },
       ],
     };
     const cancelPendingBatch = {
@@ -314,7 +315,7 @@ describe('TeacherSponsoredClassesPage', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/os alunos mantêm acesso até o fim do período pago/i);
     const studentRow = screen.getByText('card-student@test.com').closest('tr')!;
     expect(within(studentRow).getByText(/acesso até o fim do período/i)).toBeInTheDocument();
-    expect(studentRow).toHaveTextContent(new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' }).format(new Date('2026-11-27T00:00:00.000Z')));
+    expect(studentRow).toHaveTextContent(new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' }).format(new Date(endsAt)));
   });
 
   it('não oferece cancelamento para plano anual no cartão', async () => {
