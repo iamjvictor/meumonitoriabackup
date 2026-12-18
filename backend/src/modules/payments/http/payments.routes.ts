@@ -13,6 +13,7 @@ export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsC
   if (sponsoredSeatController) {
     app.post('/payments/teacher-sponsored-batches/quote', { onRequest: authMiddleware }, sponsoredSeatController.quote.bind(sponsoredSeatController));
     app.post('/payments/teacher-sponsored-batches', { onRequest: authMiddleware }, sponsoredSeatController.create.bind(sponsoredSeatController));
+    app.get('/teachers/me/sponsored-courses', { onRequest: authMiddleware }, sponsoredSeatController.courses.bind(sponsoredSeatController));
     app.get('/teachers/me/sponsored-batches', { onRequest: authMiddleware }, sponsoredSeatController.list.bind(sponsoredSeatController));
     app.put('/teachers/me/sponsored-batches/:batchId', { onRequest: authMiddleware }, sponsoredSeatController.update.bind(sponsoredSeatController));
     app.post('/teachers/me/sponsored-batches/:batchId/cancel', { onRequest: authMiddleware }, sponsoredSeatController.cancel.bind(sponsoredSeatController));
@@ -31,6 +32,12 @@ export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsC
     app.delete('/teachers/me/monitors/:monitorId/classes/:classId', { onRequest: authMiddleware }, monitorClassController.archive.bind(monitorClassController));
     app.put('/teachers/me/monitors/:monitorId/classes/:classId/members', { onRequest: authMiddleware }, monitorClassController.assign.bind(monitorClassController));
     app.delete('/teachers/me/monitors/:monitorId/classes/:classId/members/:email', { onRequest: authMiddleware }, monitorClassController.remove.bind(monitorClassController));
+    app.get('/teachers/me/courses/:courseId/classes', { onRequest: authMiddleware }, monitorClassController.list.bind(monitorClassController));
+    app.post('/teachers/me/courses/:courseId/classes', { onRequest: authMiddleware }, monitorClassController.create.bind(monitorClassController));
+    app.patch('/teachers/me/courses/:courseId/classes/:classId', { onRequest: authMiddleware }, monitorClassController.update.bind(monitorClassController));
+    app.delete('/teachers/me/courses/:courseId/classes/:classId', { onRequest: authMiddleware }, monitorClassController.archive.bind(monitorClassController));
+    app.put('/teachers/me/courses/:courseId/classes/:classId/members', { onRequest: authMiddleware }, monitorClassController.assign.bind(monitorClassController));
+    app.delete('/teachers/me/courses/:courseId/classes/:classId/members/:email', { onRequest: authMiddleware }, monitorClassController.remove.bind(monitorClassController));
   }
   if (subscriptionController) {
     app.get('/student/subscriptions', { onRequest: authMiddleware }, subscriptionController.list.bind(subscriptionController));

@@ -2146,38 +2146,49 @@ model PaymentOrder {
 
 model MonitorClass {
   id         String    @id @default(uuid()) @db.Uuid
-  monitorId  String    @map("monitor_id") @db.Uuid
+  monitorId  String?   @map("monitor_id") @db.Uuid
+  courseId   String?   @map("course_id") @db.Uuid
   name       String
   archivedAt DateTime? @map("archived_at")
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @updatedAt @map("updated_at")
 
-  monitor Monitor              @relation(fields: [monitorId], references: [id], onDelete: Cascade)
-  members MonitorClassMember[]
-  batches SponsoredSeatBatch[]
+  monitor Monitor?             @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  course VideoCourse? @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  members MonitorClassMember[] @relation("MonitorClassMembers")
+  courseMembers MonitorClassMember[] @relation("CourseClassMembers")
+  batches SponsoredSeatBatch[] @relation("MonitorClassBatches")
+  courseBatches SponsoredSeatBatch[] @relation("CourseClassBatches")
 
   @@unique([monitorId, id])
   @@unique([monitorId, name])
   @@index([monitorId, archivedAt])
+  @@unique([courseId, id])
+  @@unique([courseId, name])
+  @@index([courseId, archivedAt])
   @@map("monitor_classes")
 }
 
 model MonitorClassMember {
   id              String   @id @default(uuid()) @db.Uuid
-  monitorId       String   @map("monitor_id") @db.Uuid
+  monitorId       String?  @map("monitor_id") @db.Uuid
+  courseId        String?  @map("course_id") @db.Uuid
   classId         String   @map("class_id") @db.Uuid
   emailNormalized String   @map("email_normalized")
   studentId       String?  @map("student_id") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  monitor Monitor      @relation(fields: [monitorId], references: [id], onDelete: Cascade)
-  class   MonitorClass @relation(fields: [monitorId, classId], references: [monitorId, id], onDelete: Cascade)
+  monitor Monitor?     @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  course VideoCourse? @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  courseClass MonitorClass? @relation("CourseClassMembers", fields: [courseId, classId], references: [courseId, id], onDelete: Cascade)
+  class   MonitorClass? @relation("MonitorClassMembers", fields: [monitorId, classId], references: [monitorId, id], onDelete: Cascade)
   student Student?     @relation(fields: [studentId], references: [id], onDelete: SetNull)
 
   @@unique([monitorId, emailNormalized])
   @@index([classId])
   @@index([studentId])
+  @@unique([courseId, emailNormalized])
   @@map("monitor_class_members")
 }
 
@@ -2235,6 +2246,10 @@ model VideoCourse {
 
   @@index([teacherId, status, updatedAt])
   @@index([monitorId])
+  sponsoredBatches SponsoredSeatBatch[]
+  sponsoredClasses MonitorClass[]
+  sponsoredClassMembers MonitorClassMember[]
+
   @@map("video_courses")
 }
 
@@ -2475,7 +2490,8 @@ model VideoCourseProcessingJob {
 model SponsoredSeatBatch {
   id                     String    @id @default(uuid()) @db.Uuid
   teacherId              String    @map("teacher_id") @db.Uuid
-  monitorId              String    @map("monitor_id") @db.Uuid
+  monitorId              String?   @map("monitor_id") @db.Uuid
+  courseId               String?   @map("course_id") @db.Uuid
   classId                String?   @map("class_id") @db.Uuid
   environment            String    @default("SANDBOX")
   billingInterval        String    @map("billing_interval")
@@ -2504,8 +2520,10 @@ model SponsoredSeatBatch {
   updatedAt              DateTime  @updatedAt @map("updated_at")
 
   teacher  Teacher                @relation(fields: [teacherId], references: [id], onDelete: Restrict)
-  monitor  Monitor                @relation(fields: [monitorId], references: [id], onDelete: Restrict)
-  class    MonitorClass?          @relation(fields: [monitorId, classId], references: [monitorId, id], onDelete: NoAction)
+  monitor  Monitor?               @relation(fields: [monitorId], references: [id], onDelete: Restrict)
+  course   VideoCourse? @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  courseClass MonitorClass? @relation("CourseClassBatches", fields: [courseId, classId], references: [courseId, id], onDelete: NoAction)
+  class    MonitorClass?          @relation("MonitorClassBatches", fields: [monitorId, classId], references: [monitorId, id], onDelete: NoAction)
   seats    SponsoredSeat[]
   payments SponsoredSeatPayment[]
 
@@ -2516,6 +2534,7 @@ model SponsoredSeatBatch {
   @@index([classId])
   @@index([teacherId, status, createdAt])
   @@index([monitorId, status])
+  @@index([courseId, status])
   @@map("sponsored_seat_batches")
 }
 

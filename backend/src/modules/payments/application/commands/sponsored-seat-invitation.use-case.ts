@@ -6,6 +6,7 @@ export type SponsoredSeatInvitationDetails = {
   email: string;
   teacherName: string;
   monitorName: string;
+  productKind?: 'COURSE';
   interval: string;
   startsAt: Date;
   endsAt: Date;
@@ -15,7 +16,7 @@ export type SponsoredSeatInvitationRepository = {
   issue(input: { teacherUserId: string; batchId: string; seatId: string; token?: string; tokenHash: string; expiresAt: Date; idempotencyKey?: string; now: Date }): Promise<{ duplicate: boolean; expiresAt: Date }>;
   resolve(tokenHash: string, now: Date): Promise<SponsoredSeatInvitationDetails | null>;
   isEmailRegistered(email: string): Promise<boolean>;
-  redeem(input: { tokenHash: string; studentUserId: string; email: string; now: Date }): Promise<{ claimedCount: number; monitorIds: string[] }>;
+  redeem(input: { tokenHash: string; studentUserId: string; email: string; now: Date }): Promise<{ claimedCount: number; monitorIds: string[]; courseIds?: string[] }>;
 };
 
 export type SponsoredInvitationAccountProvisioner = {
@@ -63,6 +64,7 @@ export class SponsoredSeatInvitationUseCase {
       email: details.email,
       teacherName: details.teacherName,
       monitorName: details.monitorName,
+      ...(details.productKind ? { productKind: details.productKind } : {}),
       interval: details.interval,
       startsAt: details.startsAt.toISOString(),
       endsAt: details.endsAt.toISOString(),
@@ -92,6 +94,7 @@ export class SponsoredSeatInvitationUseCase {
       expiresIn: account.session.expiresIn,
       claimedCount: claimed.claimedCount,
       monitorIds: claimed.monitorIds,
+      ...(claimed.courseIds ? { courseIds: claimed.courseIds } : {}),
     };
   }
 
@@ -102,7 +105,7 @@ export class SponsoredSeatInvitationUseCase {
     if (!token) throw new SponsoredSeatInvitationError('INVALID_INVITATION');
     const now = (this.options.now ?? (() => new Date()))();
     const claimed = await this.repository.redeem({ tokenHash: hashToken(token), studentUserId: input.studentUserId, email, now });
-    return { userId: input.studentUserId, email, role: 'student' as const, claimedCount: claimed.claimedCount, monitorIds: claimed.monitorIds };
+    return { userId: input.studentUserId, email, role: 'student' as const, claimedCount: claimed.claimedCount, monitorIds: claimed.monitorIds, ...(claimed.courseIds ? { courseIds: claimed.courseIds } : {}) };
   }
 }
 

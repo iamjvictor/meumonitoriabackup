@@ -39,6 +39,7 @@ import {
   type SponsoredSeatBillingType,
   type SponsoredSeatInterval,
   type TeacherSponsoredClass,
+  type TeacherSponsoredCourse,
 } from '../services/TeacherSponsoredSeatService';
 
 const money = (cents: number) =>
@@ -102,6 +103,19 @@ function canEditBatch(batch: SponsoredSeatBatch) {
   return ['PENDING', 'CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED'].includes(batch.status);
 }
 
+type SponsoredProduct = Pick<TeacherMonitor, 'id' | 'name' | 'status' | 'annualPriceCents'> & {
+  kind?: 'COURSE';
+  eligible?: boolean;
+};
+
+function batchProductKey(batch: SponsoredSeatBatch) {
+  return batch.courseId ? `course:${batch.courseId}` : batch.monitorId!;
+}
+
+function productInput(key: string) {
+  return key.startsWith('course:') ? { courseId: key.slice('course:'.length) } : { monitorId: key };
+}
+
 type EditModalTab = 'emails' | 'students';
 
 export function TeacherSponsoredClassesPage() {
@@ -116,7 +130,9 @@ export function TeacherSponsoredClassesPage() {
     error: string | null;
   } | null>(null);
   const [renewalSelection, setRenewalSelection] = useState<Record<string, string[]>>({});
-  const [monitors, setMonitors] = useState<TeacherMonitor[]>([]);
+  const [monitors, setMonitors] = useState<SponsoredProduct[]>([]);
+  const [courseError, setCourseError] = useState<string | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
   const [batches, setBatches] = useState<SponsoredSeatBatch[]>([]);
   const [monitorId, setMonitorId] = useState('');
   const [interval, setInterval] = useState<SponsoredSeatInterval>('MONTHLY');
@@ -159,17 +175,17 @@ export function TeacherSponsoredClassesPage() {
   const parsedEmails = useMemo(() => parseSponsoredEmails(emailsText), [emailsText]);
   const emails = useMemo(() => emailsText.split(/\s+/).filter(Boolean), [emailsText]);
   const publishedMonitors = useMemo(
-    () => monitors.filter((monitor) => monitor.status === 'PUBLISHED'),
+    () => monitors.filter((monitor) => monitor.status === 'PUBLISHED' && monitor.eligible !== false),
     [monitors],
   );
   const selectedMonitor = publishedMonitors.find((monitor) => monitor.id === monitorId);
-  const annualAvailable = Boolean(selectedMonitor?.annualPriceCents && selectedMonitor.annualPriceCents > 0);
+  const annualAvailable = selectedMonitor?.kind === 'COURSE' || Boolean(selectedMonitor?.annualPriceCents && selectedMonitor.annualPriceCents > 0);
   const showAnnualCardEstimate = Boolean(quote && interval === 'ANNUAL' && billingType === 'CREDIT_CARD');
 
   const batchesByMonitor = useMemo(
     () =>
       batches.reduce<Record<string, SponsoredSeatBatch[]>>((groups, batch) => {
-        (groups[batch.monitorId] ??= []).push(batch);
+        (groups[batchProductKey(batch)] ??= []).push(batch);
         return groups;
       }, {}),
     [batches],
@@ -189,7 +205,7 @@ export function TeacherSponsoredClassesPage() {
       for (const seat of batch.seats) {
         const emailKey = seat.email.trim().toLowerCase();
         uniqueEmails.add(emailKey);
-        const compositeKey = `${batch.monitorId}:${emailKey}`;
+        const compositeKey = `${batchProductKey(batch)}:${emailKey}`;
         const existing = latestByStudentMonitor.get(compositeKey);
         if (!existing || preferRosterSeat(seat, createdAt, existing.seat, existing.createdAt, now)) {
           latestByStudentMonitor.set(compositeKey, { createdAt, seat });
@@ -231,42 +247,39 @@ export function TeacherSponsoredClassesPage() {
     setLoading(true);
     setMonitorError(null);
     setHistoryError(null);
-    const [monitorResult, batchResult] = await Promise.allSettled([
+    const [monitorResult, batchResult, courseResult] = await Promise.allSettled([
       TeacherMonitorService.listMine(),
       TeacherSponsoredSeatService.listSponsoredBatches(),
+      typeof TeacherSponsoredSeatService.listSponsoredCourses === 'function'
+        ? TeacherSponsoredSeatService.listSponsoredCourses()
+        : Promise.resolve<TeacherSponsoredCourse[]>([]),
     ]);
-    if (monitorResult.status === 'fulfilled') {
-      setMonitors(monitorResult.value);
-      setMonitorId((current) =>
-        current && monitorResult.value.some((item) => item.id === current && item.status === 'PUBLISHED')
-          ? current
-          : '',
-      );
-      const classResults = await Promise.allSettled(
-        monitorResult.value.map((monitor) =>
-          typeof TeacherSponsoredSeatService.listClasses === 'function'
-            ? TeacherSponsoredSeatService.listClasses(monitor.id)
-            : Promise.resolve([]),
-        ),
-      );
-      const nextClasses: Record<string, TeacherSponsoredClass[]> = {};
-      const nextClassErrors: Record<string, string> = {};
-      classResults.forEach((result, index) => {
-        const id = monitorResult.value[index].id;
-        if (result.status === 'fulfilled') nextClasses[id] = result.value;
-        else
-          nextClassErrors[id] = userFacingError(
-            result.reason,
-            'Não foi possível carregar as turmas deste monitor.',
-          );
-      });
-      setClassesByMonitor(nextClasses);
-      setClassErrors(nextClassErrors);
-    } else {
-      setMonitorError(userFacingError(monitorResult.reason, 'Não foi possível carregar seus monitores.'));
-      setClassesByMonitor({});
-      setClassErrors({});
-    }
+    const products: SponsoredProduct[] = [
+      ...(monitorResult.status === 'fulfilled' ? monitorResult.value : []),
+      ...(courseResult.status === 'fulfilled'
+        ? courseResult.value.map((course) => ({ ...course, id: `course:${course.id}` }))
+        : []),
+    ];
+    setCourseError(courseResult.status === 'rejected' ? userFacingError(courseResult.reason, 'Não foi possível carregar seus cursos.') : null);
+    setMonitorError(monitorResult.status === 'rejected' ? userFacingError(monitorResult.reason, 'Não foi possível carregar seus monitores.') : null);
+    setMonitors(products);
+    setMonitorId((current) =>
+      current && products.some((item) => item.id === current && item.status === 'PUBLISHED' && item.eligible !== false) ? current : '',
+    );
+    const classResults = await Promise.allSettled(products.map((product) =>
+      typeof TeacherSponsoredSeatService.listClasses === 'function'
+        ? TeacherSponsoredSeatService.listClasses(product.id)
+        : Promise.resolve([]),
+    ));
+    const nextClasses: Record<string, TeacherSponsoredClass[]> = {};
+    const nextClassErrors: Record<string, string> = {};
+    classResults.forEach((result, index) => {
+      const id = products[index].id;
+      if (result.status === 'fulfilled') nextClasses[id] = result.value;
+      else nextClassErrors[id] = userFacingError(result.reason, 'Não foi possível carregar as turmas deste produto.');
+    });
+    setClassesByMonitor(nextClasses);
+    setClassErrors(nextClassErrors);
     if (batchResult.status === 'fulfilled') {
       setBatches(batchResult.value);
       setHistoryError(null);
@@ -375,7 +388,7 @@ export function TeacherSponsoredClassesPage() {
     setNotice(null);
     setQuote(null);
     if (!monitorId) {
-      showError('Selecione um monitor publicado.');
+      showError('Selecione um produto disponível.');
       return;
     }
     if (!billingType) {
@@ -397,9 +410,10 @@ export function TeacherSponsoredClassesPage() {
     setQuoting(true);
     try {
       const result = await TeacherSponsoredSeatService.quoteSponsoredBatch({
-        monitorId,
+        ...productInput(monitorId),
         interval,
         beneficiaryEmails: parsedEmails.emails,
+        ...(selectedPurchaseClassId ? { classId: selectedPurchaseClassId } : {}),
       });
       setQuote(result);
       setPurchaseStep(3);
@@ -443,7 +457,7 @@ export function TeacherSponsoredClassesPage() {
     showError(null);
     try {
       const quoteResult = await TeacherSponsoredSeatService.quoteSponsoredBatch({
-        monitorId: batch.monitorId,
+        ...productInput(batchProductKey(batch)),
         interval: batch.interval,
         beneficiaryEmails: parsed.emails,
       });
@@ -481,7 +495,7 @@ export function TeacherSponsoredClassesPage() {
     showError(null);
     try {
       const result = await TeacherSponsoredSeatService.createSponsoredBatch({
-        monitorId,
+        ...productInput(monitorId),
         interval,
         billingType,
         beneficiaryEmails: parsedEmails.emails,
@@ -515,7 +529,7 @@ export function TeacherSponsoredClassesPage() {
     );
     try {
       const quoteResult = await TeacherSponsoredSeatService.quoteSponsoredBatch({
-        monitorId: renewalTarget.batch.monitorId,
+        ...productInput(batchProductKey(renewalTarget.batch)),
         interval: renewalTarget.interval,
         beneficiaryEmails: renewalTarget.seats.map((seat) => seat.email),
         ...(renewalTarget.classId ? { classId: renewalTarget.classId } : {}),
@@ -535,7 +549,7 @@ export function TeacherSponsoredClassesPage() {
     setRenewalTarget((current) => (current ? { ...current, busy: true, error: null } : current));
     try {
       const result = await TeacherSponsoredSeatService.createSponsoredBatch({
-        monitorId: renewalTarget.batch.monitorId,
+        ...productInput(batchProductKey(renewalTarget.batch)),
         interval: renewalTarget.interval,
         billingType: renewalTarget.billingType,
         beneficiaryEmails: renewalTarget.seats.map((seat) => seat.email),
@@ -591,7 +605,7 @@ export function TeacherSponsoredClassesPage() {
               Turmas patrocinadas
             </h1>
             <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#5A4233]">
-              Escolha um monitor publicado, informe os alunos e compre as vagas para eles.
+              Escolha um monitor ou curso disponível, informe os alunos e compre as vagas para eles.
             </p>
           </div>
           <Button
@@ -641,7 +655,7 @@ export function TeacherSponsoredClassesPage() {
               Tentar novamente
             </button>
           </div>
-        ) : monitorError ? (
+        ) : monitorError && !publishedMonitors.length ? (
           <div
             role="alert"
             className="flex flex-col gap-3 rounded-2xl border border-[#FEE4E2]/40 bg-[#FEE4E2] p-4 text-sm text-[#7A271A] sm:flex-row sm:items-center sm:justify-between"
@@ -760,13 +774,13 @@ export function TeacherSponsoredClassesPage() {
                 <LoaderCircle className="h-4 w-4 animate-spin text-[#2E5B37]" />
                 Carregando seus monitores…
               </div>
-            ) : monitorError ? (
+            ) : monitorError && !publishedMonitors.length ? (
               <div className="rounded-2xl border border-[#B54708]/20 bg-[#FEF3C7] p-4 text-sm text-[#7A2E0E]">
                 Não foi possível carregar a lista de monitores. Tente novamente.
               </div>
             ) : publishedMonitors.length === 0 ? (
               <div className="rounded-2xl border border-[#B54708]/20 bg-[#FEF3C7] p-4 text-sm text-[#7A2E0E]">
-                Publique um monitor para poder adicionar alunos.
+                Publique um monitor ou disponibilize um curso para adicionar alunos.
               </div>
             ) : (
               <div className="space-y-5">
@@ -810,7 +824,7 @@ export function TeacherSponsoredClassesPage() {
                 {purchaseStep === 1 && (
                   <div className="space-y-5" aria-label="Etapa 1: escolha do plano">
                     <label className="block text-sm font-bold text-[#0F2942]">
-                      1. Escolha o monitor
+                      {monitors.some((item) => item.kind === 'COURSE') ? '1. Escolha o produto' : '1. Escolha o monitor'}
                       <FieldSelect
                         value={monitorId}
                         onChange={(event) => {
@@ -823,10 +837,10 @@ export function TeacherSponsoredClassesPage() {
                         }}
                         className="mt-1.5"
                       >
-                        <option value="">Selecione um monitor</option>
+                        <option value="">Selecione um produto</option>
                         {publishedMonitors.map((item) => (
                           <option key={item.id} value={item.id}>
-                            {item.name}
+                            {item.kind === 'COURSE' ? `Curso · ${item.name}` : item.name}
                           </option>
                         ))}
                       </FieldSelect>
@@ -1238,9 +1252,9 @@ export function TeacherSponsoredClassesPage() {
 
             <dl className="mt-4 divide-y divide-[#76D69B]/15 text-xs sm:text-sm">
               <div className="flex items-start justify-between gap-3 py-2.5">
-                <dt className="text-[#F2F7F4]/65">Monitor</dt>
+                <dt className="text-[#F2F7F4]/65">Produto</dt>
                 <dd className="min-w-0 break-words text-right font-semibold text-white">
-                  {selectedMonitor?.name ?? 'Selecione um monitor'}
+                  {selectedMonitor?.name ?? 'Selecione um produto'}
                 </dd>
               </div>
               <div className="flex items-start justify-between gap-3 py-2.5">
@@ -1335,6 +1349,13 @@ export function TeacherSponsoredClassesPage() {
             </Badge>
           </div>
 
+          {courseError && <p role="alert" className="text-sm text-[#5A4233]">{courseError}</p>}
+          {!loading && monitorsWithBatches.length > 0 && (
+            <label className="block text-sm font-semibold text-[#0F2942]">
+              Filtrar aluno por nome ou e-mail
+              <FieldInput value={studentSearch} onChange={(event) => setStudentSearch(event.target.value)} className="mt-1 max-w-md" />
+            </label>
+          )}
           {loading ? (
             <Card variant="surface" padding="md">
               <p className="flex items-center gap-2 text-sm text-[#0F2942]/65">
@@ -1344,7 +1365,7 @@ export function TeacherSponsoredClassesPage() {
             </Card>
           ) : monitorsWithBatches.length === 0 ? (
             <Card variant="surface" padding="lg" className="text-center text-sm text-[#0F2942]/70">
-              Você ainda não tem monitores cadastrados.
+              Você ainda não tem monitores ou cursos cadastrados.
             </Card>
           ) : (
             <div className="space-y-4">
@@ -1382,7 +1403,9 @@ export function TeacherSponsoredClassesPage() {
                     }
                   }
                 }
+                const studentQuery = studentSearch.trim().toLowerCase();
                 const visibleStudents = [...latestSeatByEmail.values()].filter(({ seat }) => {
+                  if (studentQuery && !`${seat.email} ${seat.studentName ?? ''}`.toLowerCase().includes(studentQuery)) return false;
                   if (selectedClassFilter === 'UNASSIGNED') return !seat.classId;
                   return selectedClassFilter === 'ALL' || seat.classId === selectedClassFilter;
                 });
@@ -1402,7 +1425,8 @@ export function TeacherSponsoredClassesPage() {
                   if (!studentGroups.has(classId)) studentGroups.set(classId, { label, students: [] });
                   studentGroups.get(classId)!.students.push(student);
                 }
-                const isOpen = expandedMonitors[monitor.id] ?? false;
+                if (studentQuery && !visibleStudents.length) return null;
+                const isOpen = Boolean(studentQuery) || (expandedMonitors[monitor.id] ?? false);
 
                 return (
                   <details
@@ -1421,7 +1445,10 @@ export function TeacherSponsoredClassesPage() {
                       aria-expanded={isOpen}
                       className="flex cursor-pointer list-none items-center justify-between gap-3 bg-[#F8F5EE] px-5 py-4 font-heading text-base font-bold text-[#0F2942] transition-colors hover:bg-[#EFEAE0]"
                     >
-                      {monitor.name}
+                      {monitor.kind === 'COURSE' ? `Curso · ${monitor.name}` : monitor.name}
+                      {monitor.kind === 'COURSE' && monitor.eligible === false && (
+                        <span className="text-xs font-normal text-[#5A4233]">Patrocínio indisponível</span>
+                      )}
                       <ChevronDown
                         className={`h-5 w-5 shrink-0 transition-transform ${
                           isOpen ? 'rotate-180 text-[#2E5B37]' : 'text-[#0F2942]/55'
@@ -1573,7 +1600,7 @@ export function TeacherSponsoredClassesPage() {
 
                           <p className="rounded-xl border border-[#2E5B37]/15 bg-[#E8F3EC]/70 px-3.5 py-2.5 text-xs text-[#132E20]">
                             As turmas servem somente para organizar os alunos. A classificação não
-                            cria, altera ou remove vagas nem concede acesso ao monitor.
+                            cria, altera ou remove vagas nem concede acesso ao produto.
                           </p>
                         </div>
 
@@ -1648,7 +1675,7 @@ export function TeacherSponsoredClassesPage() {
                         {studentGroups.size === 0 ? (
                           <p className="p-6 text-center text-sm text-[#0F2942]/60">
                             {historyError
-                              ? 'Não foi possível carregar os alunos deste monitor.'
+                              ? 'Não foi possível carregar os alunos deste produto.'
                               : selectedClassFilter !== 'ALL'
                                 ? 'Não há alunos para esta turma.'
                                 : 'Ainda não há alunos neste plano.'}
@@ -2017,7 +2044,7 @@ export function TeacherSponsoredClassesPage() {
                   O novo período começa no vencimento vigente. Para acessos já vencidos, começa após a confirmação do pagamento.
                 </p>
                 <div className="text-sm text-[#F5F1E8]">
-                  <p>Turma: {classesByMonitor[renewalTarget.batch.monitorId]?.find((item) => item.id === renewalTarget.classId)?.name ?? 'Sem turma'}</p>
+                  <p>Turma: {classesByMonitor[batchProductKey(renewalTarget.batch)]?.find((item) => item.id === renewalTarget.classId)?.name ?? 'Sem turma'}</p>
                   <ul className="mt-2 max-h-40 list-disc space-y-1 overflow-auto pl-5">
                     {renewalTarget.seats.map((seat) => (
                       <li key={seat.id} className="break-all">
@@ -2032,9 +2059,9 @@ export function TeacherSponsoredClassesPage() {
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     {(['MONTHLY', 'ANNUAL'] as const).map((value) => {
                       const available =
-                        value === 'MONTHLY' ||
+                        value === 'MONTHLY' || renewalTarget.batch.courseId ||
                         Boolean(
-                          monitors.find((item) => item.id === renewalTarget.batch.monitorId)
+                          monitors.find((item) => item.id === batchProductKey(renewalTarget.batch))
                             ?.annualPriceCents,
                         );
                       const isSelected = renewalTarget.interval === value;

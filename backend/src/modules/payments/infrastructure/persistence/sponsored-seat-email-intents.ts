@@ -14,7 +14,7 @@ export class SponsoredSeatEmailIntents {
     if (!options.from.trim() || !options.frontBaseUrl.trim() || !options.environment.trim()) throw new Error('Sponsored email sender, frontend URL and environment are required');
   }
 
-  async enqueuePaidSeatInvitations(tx: SponsoredSeatEmailTransaction, input: { batchId: string; periodStart: Date; periodEnd: Date; occurredAt: Date }) {
+  async enqueuePaidSeatInvitations(tx: SponsoredSeatEmailTransaction, input: { batchId: string; periodStart: Date; periodEnd: Date; occurredAt: Date; seatIds?: string[] }) {
     const periodId = input.periodStart.toISOString();
     // Serialize a batch/period so an idempotent outbox row and its token hash can never diverge.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-email:${this.options.environment}:${input.batchId}:${periodId}`}, 0)) IS NULL`;
@@ -24,9 +24,9 @@ export class SponsoredSeatEmailIntents {
         environment: true,
         billingInterval: true,
         seatCount: true,
-        monitor: { select: { name: true } },
+        monitor: { select: { name: true } }, course: { select: { title: true } },
         teacher: { select: { fullName: true, email: true } },
-        seats: { where: { studentId: null, status: 'PAID_UNCLAIMED', startsAt: input.periodStart, endsAt: input.periodEnd }, select: { id: true, emailNormalized: true } },
+        seats: { where: { studentId: null, status: 'PAID_UNCLAIMED', ...(input.seatIds ? { id: { in: input.seatIds } } : { startsAt: input.periodStart }), endsAt: input.periodEnd }, select: { id: true, emailNormalized: true } },
       },
     });
     if (!batch) throw new Error('Sponsored batch missing while building paid invitation emails');
@@ -48,7 +48,7 @@ export class SponsoredSeatEmailIntents {
       });
       const payload = buildSponsoredSeatInviteEmail({
         from: this.options.from, recipient: seat.emailNormalized, teacherName: batch.teacher.fullName,
-        monitorName: batch.monitor.name, interval: batch.billingInterval, startsAt: input.periodStart, endsAt: input.periodEnd,
+        monitorName: batch.course?.title ?? batch.monitor!.name, ...(batch.course ? { productKind: 'COURSE' as const } : {}), interval: batch.billingInterval, startsAt: input.periodStart, endsAt: input.periodEnd,
         invitationUrl, existingAccount: Boolean(existingStudent),
       });
       const queued = await this.outbox.enqueue(tx, { idempotencyKey, purpose: 'SPONSORED_SEAT_INVITATION', recipient: seat.emailNormalized, payload });
@@ -66,14 +66,14 @@ export class SponsoredSeatEmailIntents {
 
   async enqueueInvitationReissue(tx: SponsoredSeatEmailTransaction, input: {
     batchEnvironment: string; token: string; idempotencyKey: string;
-    email: string; teacherName: string; monitorName: string; interval: string; startsAt: Date; endsAt: Date;
+    email: string; teacherName: string; monitorName: string; productKind?: 'COURSE'; interval: string; startsAt: Date; endsAt: Date;
   }) {
     if (input.batchEnvironment !== this.options.environment) throw new Error('Sponsored batch environment does not match the configured email environment');
     const existingStudent = await tx.student.findFirst({ where: { email: { equals: input.email, mode: 'insensitive' } }, select: { id: true } });
     const invitationUrl = `${this.options.frontBaseUrl.replace(/\/+$/, '')}/convite/aluno#token=${encodeURIComponent(input.token)}`;
     const payload = buildSponsoredSeatInviteEmail({
       from: this.options.from, recipient: input.email, teacherName: input.teacherName,
-      monitorName: input.monitorName, interval: input.interval, startsAt: input.startsAt,
+      monitorName: input.monitorName, productKind: input.productKind, interval: input.interval, startsAt: input.startsAt,
       endsAt: input.endsAt, invitationUrl, existingAccount: Boolean(existingStudent),
     });
     const queued = await this.outbox.enqueue(tx, {
@@ -89,7 +89,7 @@ export class SponsoredSeatEmailIntents {
   async enqueueTeacherNotice(tx: SponsoredSeatEmailTransaction, input: { batchId: string; kind: SponsoredTeacherNoticeKind; eventKey: string; occurredAt: Date; seatCount?: number }) {
     const batch = await tx.sponsoredSeatBatch.findUnique({
       where: { id: input.batchId },
-      select: { environment: true, billingInterval: true, seatCount: true, monitor: { select: { name: true } }, teacher: { select: { fullName: true, email: true } } },
+      select: { environment: true, billingInterval: true, seatCount: true, monitor: { select: { name: true } }, course: { select: { title: true } }, teacher: { select: { fullName: true, email: true } } },
     });
     if (!batch) throw new Error('Sponsored batch missing while building teacher notification');
     if (batch.environment !== this.options.environment) throw new Error('Sponsored batch environment does not match the configured email environment');
@@ -98,7 +98,7 @@ export class SponsoredSeatEmailIntents {
     if (prior) return;
     const payload = buildSponsoredTeacherNotice({
       from: this.options.from, recipient: batch.teacher.email, teacherName: batch.teacher.fullName,
-      monitorName: batch.monitor.name, interval: batch.billingInterval, kind: input.kind,
+      monitorName: batch.course?.title ?? batch.monitor!.name, interval: batch.billingInterval, kind: input.kind,
       seatCount: input.seatCount ?? batch.seatCount, occurredAt: input.occurredAt,
     });
     const queued = await this.outbox.enqueue(tx, { idempotencyKey, purpose: `SPONSORED_TEACHER_${input.kind}`, recipient: batch.teacher.email, payload });

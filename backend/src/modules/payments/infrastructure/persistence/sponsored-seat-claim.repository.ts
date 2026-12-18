@@ -21,14 +21,15 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
     return this.database.$transaction(async (transaction) => {
       const seats = await transaction.sponsoredSeat.findMany({
         where: {
-          emailNormalized: input.emailNormalized, studentId: null, status: 'PAID_UNCLAIMED',
-          batch: { environment: this.environment, status: 'ACTIVE', currentPeriodEnd: { gt: now } },
+          emailNormalized: input.emailNormalized, studentId: null, status: 'PAID_UNCLAIMED', endsAt: { gt: now },
+          batch: { environment: this.environment, status: { in: ['ACTIVE', 'CANCEL_PENDING', 'PAST_DUE'] }, currentPeriodEnd: { gt: now } },
         },
         orderBy: [{ startsAt: 'asc' }, { createdAt: 'asc' }],
-        select: { id: true, startsAt: true, endsAt: true, batch: { select: { monitorId: true } } },
+        select: { id: true, startsAt: true, endsAt: true, batch: { select: { monitorId: true, courseId: true } } },
       });
       let claimedCount = 0;
       const monitorIds = new Set<string>();
+      const courseIds = new Set<string>();
       const claimedByMonitor = new Map<string, string>();
       for (const seat of seats) {
         const claimed = await transaction.sponsoredSeat.updateMany({
@@ -37,6 +38,13 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
         });
         if (!claimed.count) continue;
         const monitorId = seat.batch.monitorId;
+        if (!monitorId) {
+          const courseId = seat.batch.courseId!;
+          courseIds.add(courseId);
+          await transaction.monitorClassMember.updateMany({ where: { courseId, emailNormalized: input.emailNormalized }, data: { studentId: student.id } });
+          claimedCount += 1;
+          continue;
+        }
         claimedByMonitor.set(monitorId, input.emailNormalized);
         // SponsoredSeat has no subscription-item bridge required by StudentEnrollment.
         if (this.environment === 'PRODUCTION') {
@@ -55,7 +63,7 @@ export class PrismaSponsoredSeatClaimRepository implements SponsoredSeatClaimRep
       for (const [monitorId, emailNormalized] of claimedByMonitor) {
         await transaction.monitorClassMember.updateMany({ where: { monitorId, emailNormalized }, data: { studentId: student.id } });
       }
-      return { claimedCount, monitorIds: [...monitorIds] };
+      return { claimedCount, monitorIds: [...monitorIds], ...(courseIds.size ? { courseIds: [...courseIds] } : {}) };
     }, { isolationLevel: 'Serializable' });
   }
 }

@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
+import { sponsoredEnvironment } from '../payments/application/commands/create-sponsored-seat-batch.use-case.js';
 import { AppError } from '../../core/errors/app-error.js';
 import { prisma } from '../../lib/prisma.js';
 import { authMiddleware, getRequestAccessToken } from '../../middleware/auth.middleware.js';
@@ -117,32 +118,61 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     };
   }
 
+  function courseInclude(includeModules: boolean) {
+    return {
+      teacher: { select: { fullName: true } },
+      monitor: { select: { id: true, name: true } },
+      ...(includeModules ? {
+        modules: {
+          orderBy: { position: 'asc' },
+          include: { lessons: {
+            orderBy: { position: 'asc' },
+            include: { videos: { orderBy: { version: 'desc' }, take: 1 } },
+          } },
+        },
+      } : {}),
+    } satisfies Prisma.VideoCourseInclude;
+  }
+
+  async function sponsoredCourseAccess(studentId: string, includeModules: boolean, courseId?: string) {
+    const moment = now();
+    const seats = await db.sponsoredSeat.findMany({
+      where: {
+        studentId, status: 'ACTIVE', accessRevokedAt: null,
+        startsAt: { lte: moment }, endsAt: { gt: moment },
+        batch: { environment: sponsoredEnvironment(), course: { status: 'PUBLISHED', ...(courseId ? { id: courseId } : {}) } },
+      },
+      orderBy: { endsAt: 'desc' },
+      ...(courseId ? { take: 1 } : {}),
+      select: { startsAt: true, endsAt: true, batch: { select: { course: { include: courseInclude(includeModules) } } } },
+    });
+    return seats.flatMap(({ startsAt, endsAt, batch }) =>
+      startsAt && batch.course ? [{ startsAt, endsAt, course: batch.course }] : [],
+    );
+  }
+
+  function mergeCourseAccess<T extends { course: { id: string }; endsAt: Date | null }>(rows: T[]) {
+    const byCourse = new Map<string, T>();
+    for (const row of rows) {
+      const current = byCourse.get(row.course.id);
+      if (!current || (current.endsAt && (!row.endsAt || row.endsAt > current.endsAt))) {
+        byCourse.set(row.course.id, row);
+      }
+    }
+    return [...byCourse.values()];
+  }
+
   async function accessibleCourse(studentId: string, courseId: string, includeModules = false) {
     if (!uuid.safeParse(courseId).success) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado.');
     const enrollment = await db.videoCourseEnrollment.findFirst({
       where: { ...activeEnrollmentWhere(studentId), courseId, course: { status: 'PUBLISHED' } },
-      include: {
-        course: {
-          include: {
-            teacher: { select: { fullName: true } },
-            monitor: { select: { id: true, name: true } },
-            ...(includeModules ? {
-              modules: {
-                orderBy: { position: 'asc' },
-                include: {
-                  lessons: {
-                    orderBy: { position: 'asc' },
-                    include: { videos: { orderBy: { version: 'desc' }, take: 1 } },
-                  },
-                },
-              },
-            } : {}),
-          },
-        },
-      },
-    } as any) as any;
-    if (!enrollment) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado entre os cursos adquiridos.');
-    return enrollment;
+      include: { course: { include: courseInclude(includeModules) } },
+    });
+    if (enrollment && !enrollment.endsAt) return enrollment;
+    const sponsored = await sponsoredCourseAccess(studentId, includeModules, courseId);
+    const [access] = mergeCourseAccess(enrollment ? [enrollment, ...sponsored] : sponsored);
+    if (!access) fail('COURSE_NOT_FOUND', 404, 'Curso não encontrado entre os cursos adquiridos.');
+    return access;
   }
 
   function shapeLesson(lesson: any, rows?: Map<string, ProgressRow>) {
@@ -197,19 +227,16 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
 
   app.get('/', async (request) => {
     const studentId = await studentIdFor(request.user);
-    const rows = await db.videoCourseEnrollment.findMany({
-      where: { ...activeEnrollmentWhere(studentId), course: { status: 'PUBLISHED' } },
-      orderBy: { startsAt: 'desc' },
-      include: {
-        course: {
-          include: {
-            teacher: { select: { fullName: true } },
-            monitor: { select: { id: true, name: true } },
-            modules: { orderBy: { position: 'asc' }, include: { lessons: { orderBy: { position: 'asc' }, include: { videos: { orderBy: { version: 'desc' }, take: 1 } } } } },
-          },
-        },
-      },
-    });
+    const [enrollments, sponsored] = await Promise.all([
+      db.videoCourseEnrollment.findMany({
+        where: { ...activeEnrollmentWhere(studentId), course: { status: 'PUBLISHED' } },
+        orderBy: { startsAt: 'desc' },
+        include: { course: { include: courseInclude(true) } },
+      }),
+      sponsoredCourseAccess(studentId, true),
+    ]);
+    const rows = mergeCourseAccess([...enrollments, ...sponsored])
+      .sort((first, second) => second.startsAt.getTime() - first.startsAt.getTime());
     const progress = await progressRows(studentId, rows.map((row: any) => row.course.id));
     return { data: await Promise.all(rows.map((row: any) => shapeSummary(row.course, row.startsAt, row.endsAt, progress.get(row.course.id)))) };
   });
@@ -222,7 +249,7 @@ export async function studentVideoCoursesRoutes(app: FastifyInstance, dependenci
     return {
       data: {
         ...summary,
-        modules: enrollment.course.modules.map((module: any) => ({
+        modules: (enrollment.course.modules ?? []).map((module: any) => ({
           id: module.id,
           title: module.title,
           position: module.position,

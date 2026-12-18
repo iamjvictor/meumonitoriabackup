@@ -11,6 +11,7 @@ export interface SponsoredSeatInvitation {
   email: string;
   teacherName: string;
   monitorName: string;
+  productKind?: 'COURSE';
   interval: 'MONTHLY' | 'ANNUAL';
   startsAt: string;
   endsAt: string;

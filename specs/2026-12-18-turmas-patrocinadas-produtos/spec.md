@@ -20,7 +20,7 @@
 
 ## Decisões em aberto
 
-- **Curso patrocinado:** confirmar preço por período, Pix/cartão/recorrência, e elegibilidade de curso oculto, professor com conta de recebimento indisponível e curso fora da vitrine. A tabela pública resolve preço de venda, não o preço desta operação. O produto deve permanecer indisponível para patrocínio até existir regra confirmada e concessão de matrícula testada.
+- **Curso patrocinado (decisão de 18/12):** R$ 26,97/mês ou R$ 258,91/ano por aluno, sem repasse e com os mesmos métodos do monitor. A elegibilidade adotada exige curso próprio, publicado, visível e professor ativo. A lista administrativa também mostra rascunhos e cursos ocultos. A lista comercial pública e o recebimento não bloqueiam o patrocínio, pois esta compra não gera repasse.
 - **Renovação (decisão de 18/12):** o novo período soma ao fim da vaga paga vigente de cada aluno. Alunos com cobrança recorrente no cartão para o produto não podem ser selecionados, e a API deve validar a regra na cotação e no checkout. A primeira etapa limita cada seleção a uma turma de um monitor por confirmação. A mistura de turmas permanece em aberto.
 - **Escopo das turmas:** uma turma por produto preserva o modelo existente. Se a intenção é que uma mesma turma conceda simultaneamente curso e monitor, confirmar a semântica e a cobrança em separado antes de ativar esse fluxo.
 
@@ -40,9 +40,13 @@
 
 1. Abrir PR em rascunho com diagnóstico e critérios. QA revisa os casos e registra os resultados no PR.
 2. Corrigir a projeção exibida no monitor e ampliar testes dos estados com dados legados. Nenhuma alteração comercial nesta etapa.
-3. Após as decisões, implementar turmas e catálogo de cursos, contrato e schema aditivos, depois o ciclo completo de checkout, evento, convite, resgate, matrícula e revogação. Cobrir banco local, Fastify por injeção e provedor falso.
+3. Implementar turmas e catálogo de cursos, schema aditivo, checkout, evento, convite, resgate e revogação. A vaga patrocinada é uma origem própria de acesso, consultada nas rotas de curso do aluno junto à matrícula avulsa. O estorno afeta a vaga correspondente; a matrícula avulsa continua válida. Cobrir banco local, Fastify por injeção e provedor falso.
 4. Validar a seleção e a revisão por turma e produto, com Vitest e testes de integração. Sem compra real, deploy ou migração de banco compartilhado.
 
 ## Validação da renovação de monitor
 
 O professor pode selecionar alunos da mesma turma e revisar monitor, turma, destinatários, vencimentos, plano, método e valor. O serviço bloqueia alunos de lotes recorrentes para o mesmo monitor no ambiente atual. A confirmação do pagamento calcula vigência por vaga e serializa pagamentos do mesmo monitor e ambiente antes de consultar períodos anteriores. O teste em PostgreSQL local cobre dois vencimentos distintos, reenvio do evento, isolamento por ambiente e cancelamento da recorrência. A suíte focada de frontend passou 50 testes e a seleção de backend passou 40 testes, com um cenário condicional ignorado.
+
+## Entrega de curso
+
+A migração preserva linhas antigas e exige exatamente um produto para cada turma, membro e lote. O professor pode filtrar aluno por nome ou e-mail nos seus produtos. Cursos inelegíveis ficam visíveis na administração com o patrocínio indisponível. A cota anual mantém Pix e cartão à vista ou parcelado; cartão mensal é recorrente. A tela aceita renovar os alunos da mesma turma juntos. Misturar turmas ou produtos na mesma cobrança segue fora desta etapa. O fluxo não depende de liberar a vitrine pública do curso.

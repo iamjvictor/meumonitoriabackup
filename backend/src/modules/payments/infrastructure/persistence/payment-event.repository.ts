@@ -115,7 +115,7 @@ export class PaymentEventRepository {
   }
 
   private async applySponsoredCheckoutEvent(input: { environment: string; eventId: string; eventType: string; occurredAt: Date }, providerCheckoutId: string, nextStatus: string): Promise<CheckoutEventResult> {
-    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { environment: input.environment, providerCheckoutId }, select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, monitorId: true, paidAt: true, seats: { select: { id: true, emailNormalized: true } } } });
+    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { environment: input.environment, providerCheckoutId }, select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, monitorId: true, courseId: true, paidAt: true, classId: true, seats: { select: { id: true, emailNormalized: true } } } });
     if (!batch) return { updatedRows: 0 };
     if (['ACTIVE', 'CANCELLED', 'EXPIRED'].includes(batch.status) && nextStatus === 'ACTIVE') return { updatedRows: 1 };
     if (batch.status === 'ACTIVE' && nextStatus !== 'PAID') return { updatedRows: 1 };
@@ -130,15 +130,19 @@ export class PaymentEventRepository {
     if (input.eventType === 'CHECKOUT_PAID' && isSponsoredAnnualPeriodAlreadyGranted(batch.billingInterval, batch.paidAt)) return { updatedRows: 1 };
     if (input.eventType === 'CHECKOUT_PAID' && batch.billingInterval === 'ANNUAL') {
       await transactionWithEmails(prisma, async (transaction) => {
-        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.monitorId}`}, 0)) IS NULL`;
-        const current = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, currentPeriodEnd: true } });
-        if (current.status === 'ACTIVE') return;
+        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.courseId ?? batch.monitorId}`}, 0)) IS NULL`;
+        const current = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, paidAt: true, classId: true, monitorId: true, courseId: true } });
+        if (current.paidAt || isSponsoredBatchTerminalForPayment(current.status, batch.billingInterval, batch.billingType)) return;
         const { startsAt, endsAt, periods } = await applySponsoredSeatPeriods(transaction, {
-          batchId: batch.id, monitorId: batch.monitorId, environment: input.environment, paidAt: input.occurredAt, serviceMonths: batch.serviceMonths,
+          batchId: batch.id, monitorId: batch.monitorId, courseId: batch.courseId, environment: input.environment, paidAt: input.occurredAt, serviceMonths: batch.serviceMonths,
         });
+        const classIsActive = await lockSponsoredBatchClass(transaction, batch.id, current.classId);
         await transaction.sponsoredSeatBatch.update({ where: { id: batch.id }, data: { status: 'ACTIVE', paidAt: input.occurredAt, currentPeriodStart: startsAt, currentPeriodEnd: endsAt } });
+        if (classIsActive && current.classId) {
+          await addSponsoredClassMembers(transaction, batch.id, { classId: current.classId, monitorId: current.monitorId, courseId: current.courseId });
+        }
         for (const period of periods) {
-          await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
+          await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, seatIds: period.seatIds, occurredAt: input.occurredAt });
         }
       });
       return { updatedRows: 1 };
@@ -358,14 +362,15 @@ export class PaymentEventRepository {
       if (sponsored) return { updatedRows: sponsored.updatedRows };
     }
     const externalReference = readString(subscriptionPayload.externalReference) ?? paymentExternalReference;
-    if (!providerSubscriptionId && !externalReference) return { updatedRows: 0 };
+    if (!providerSubscriptionId && !externalReference && !paymentId) return { updatedRows: 0 };
 
     const sponsoredBatch = await prisma.sponsoredSeatBatch.findFirst({
       where: { environment: input.environment, OR: [
         ...(providerSubscriptionId ? [{ providerSubscriptionId }] : []),
         ...(externalReference ? [{ externalReference }] : []),
+        ...(paymentId ? [{ payments: { some: { environment: input.environment, providerPaymentId: paymentId } } }] : []),
       ] },
-      select: { id: true, status: true, currentPeriodEnd: true, seats: { select: { id: true } } },
+      select: { id: true, status: true, currentPeriodEnd: true, monitorId: true, courseId: true, seats: { select: { id: true } } },
     });
     if (sponsoredBatch) {
       const isAccessRevoked = input.eventType === 'PAYMENT_REFUNDED' || input.eventType === 'PAYMENT_CHARGEBACK_REQUESTED' || input.eventType === 'PAYMENT_CHARGEBACK_DISPUTE' || input.eventType === 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL';
@@ -375,6 +380,7 @@ export class PaymentEventRepository {
       if (!isAccessRevoked && !isCancelled && !isOverdue && !isPartialRefund) return { updatedRows: 0 };
       const providerPaymentId = readString(paymentPayload.id);
       await transactionWithEmails(prisma, async (transaction) => {
+        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${sponsoredBatch.courseId ?? sponsoredBatch.monitorId}`}, 0)) IS NULL`;
         const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: sponsoredBatch.id }, select: { status: true } });
         const alreadyRevoked = currentBatch.status === 'REVOKED';
         const terminal = ['REVOKED', 'REFUNDED', 'CANCELLED', 'EXPIRED'].includes(currentBatch.status);
@@ -405,6 +411,8 @@ export class PaymentEventRepository {
       });
       return { updatedRows: 1 };
     }
+
+    if (!providerSubscriptionId && !externalReference) return { updatedRows: 0 };
 
     const providerPeriodEnd = input.eventType === 'PAYMENT_DELETED' && paymentPayload.deleted === true
       ? readDate(paymentPayload.dueDate)
@@ -701,7 +709,7 @@ export class PaymentEventRepository {
         ...(input.providerCheckoutId ? [{ providerCheckoutId: input.providerCheckoutId }] : []),
         ...(providerSubscriptionId ? [{ providerSubscriptionId }] : []),
       ] },
-      select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, totalAmountCents: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true },
+      select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, totalAmountCents: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true, courseId: true },
     });
     if (!batch) return null;
 
@@ -712,19 +720,12 @@ export class PaymentEventRepository {
       ?? (input.eventType === 'PAYMENT_RECEIVED' ? 'RECEIVED' : 'CONFIRMED');
 
     const result = await transactionWithEmails(prisma, async (transaction) => {
-      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.monitorId}`}, 0)) IS NULL`;
-      const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true } });
+      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.courseId ?? batch.monitorId}`}, 0)) IS NULL`;
+      const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true, courseId: true } });
       if (isSponsoredBatchTerminalForPayment(currentBatch.status, currentBatch.billingInterval, currentBatch.billingType)) {
         return { state: 'PAYMENT_TERMINAL_NO_ACCESS', accessGranted: false };
       }
-      let batchClassIsActive = false;
-      if (!currentBatch.paidAt && currentBatch.classId) {
-        const classes = await transaction.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT archived_at FROM monitor_classes WHERE id = ${currentBatch.classId}::uuid FOR UPDATE`;
-        batchClassIsActive = Boolean(classes[0] && classes[0].archived_at === null);
-        if (!batchClassIsActive) {
-          await transaction.sponsoredSeatBatch.updateMany({ where: { id: batch.id, paidAt: null, classId: currentBatch.classId }, data: { classId: null } });
-        }
-      }
+      const batchClassIsActive = !currentBatch.paidAt && await lockSponsoredBatchClass(transaction, batch.id, currentBatch.classId);
       const existing = await transaction.sponsoredSeatPayment.findUnique({
         where: { environment_providerPaymentId: { environment: input.environment, providerPaymentId: input.providerPaymentId } },
         select: { id: true, status: true, lastProviderEventAt: true },
@@ -803,7 +804,7 @@ export class PaymentEventRepository {
         return { state: 'SPONSORED_ANNUAL_INSTALLMENT_RECORDED', accessGranted: false };
       }
       const { startsAt, endsAt, periods } = await applySponsoredSeatPeriods(transaction, {
-        batchId: batch.id, monitorId: currentBatch.monitorId, environment: input.environment, paidAt, serviceMonths: currentBatch.serviceMonths,
+        batchId: batch.id, monitorId: currentBatch.monitorId, courseId: currentBatch.courseId, environment: input.environment, paidAt, serviceMonths: currentBatch.serviceMonths,
       });
       const paymentData = {
         batchId: batch.id, environment: input.environment, providerPaymentId: input.providerPaymentId,
@@ -823,11 +824,10 @@ export class PaymentEventRepository {
         currentPeriodEnd: endsAt,
       } });
       if (batchClassIsActive && currentBatch.classId) {
-        const seats = await transaction.sponsoredSeat.findMany({ where: { batchId: batch.id, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true } });
-        await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ monitorId: currentBatch.monitorId, classId: currentBatch.classId!, emailNormalized: seat.emailNormalized, studentId: seat.studentId })), skipDuplicates: true });
+        await addSponsoredClassMembers(transaction, batch.id, { classId: currentBatch.classId, monitorId: currentBatch.monitorId, courseId: currentBatch.courseId });
       }
       for (const period of periods) {
-        await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
+        await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, seatIds: period.seatIds, occurredAt: input.occurredAt });
       }
       return { state: 'SPONSORED_SEAT_PAYMENT_APPLIED', accessGranted: true };
     });
@@ -1137,35 +1137,61 @@ function readDate(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+async function lockSponsoredBatchClass(transaction: Prisma.TransactionClient, batchId: string, classId: string | null) {
+  if (!classId) return false;
+  const [row] = await transaction.$queryRaw<Array<{ archived_at: Date | null }>>`SELECT archived_at FROM monitor_classes WHERE id = ${classId}::uuid FOR UPDATE`;
+  if (row && !row.archived_at) return true;
+  await transaction.sponsoredSeatBatch.updateMany({ where: { id: batchId, classId }, data: { classId: null } });
+  return false;
+}
+
+async function addSponsoredClassMembers(
+  transaction: Prisma.TransactionClient,
+  batchId: string,
+  productClass: { classId: string; monitorId: string | null; courseId: string | null },
+) {
+  const seats = await transaction.sponsoredSeat.findMany({
+    where: { batchId, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true },
+  });
+  await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ ...productClass, ...seat })), skipDuplicates: true });
+}
+
 async function applySponsoredSeatPeriods(
   transaction: Prisma.TransactionClient,
-  input: { batchId: string; monitorId: string; environment: string; paidAt: Date; serviceMonths: number },
+  input: { batchId: string; monitorId: string | null; courseId: string | null; environment: string; paidAt: Date; serviceMonths: number },
 ) {
   const seats = await transaction.sponsoredSeat.findMany({
     where: { batchId: input.batchId, status: { not: 'REVOKED' } },
-    select: { id: true, emailNormalized: true, studentId: true, endsAt: true },
+    select: { id: true, emailNormalized: true, studentId: true, startsAt: true, endsAt: true },
   });
+  const previous = await transaction.sponsoredSeat.findMany({
+    where: {
+      batch: { monitorId: input.monitorId, courseId: input.courseId, environment: input.environment },
+      batchId: { not: input.batchId },
+      emailNormalized: { in: seats.map((seat) => seat.emailNormalized) },
+      status: { in: ['ACTIVE', 'PAID_UNCLAIMED'] },
+      endsAt: { gt: input.paidAt },
+    },
+    distinct: ['emailNormalized'],
+    orderBy: [{ emailNormalized: 'asc' }, { endsAt: 'desc' }],
+    select: { emailNormalized: true, endsAt: true },
+  });
+  const previousEnds = new Map(previous.map((seat) => [seat.emailNormalized, seat.endsAt]));
   const fallback = calculateServicePeriod(input.paidAt, null, input.serviceMonths);
-  const periods = new Map<string, typeof fallback>();
+  const periods = new Map<string, typeof fallback & { seatIds: string[] }>();
   for (const seat of seats) {
-    const prior = await transaction.sponsoredSeat.findFirst({
-      where: {
-        batch: { monitorId: input.monitorId, environment: input.environment },
-        id: { not: seat.id },
-        emailNormalized: seat.emailNormalized,
-        status: { in: ['ACTIVE', 'PAID_UNCLAIMED'] },
-        endsAt: { gt: input.paidAt },
-      },
-      orderBy: { endsAt: 'desc' },
-      select: { endsAt: true },
-    });
-    const end = seat.endsAt && (!prior?.endsAt || seat.endsAt > prior.endsAt) ? seat.endsAt : prior?.endsAt;
+    const priorEnd = previousEnds.get(seat.emailNormalized);
+    const end = seat.endsAt && (!priorEnd || seat.endsAt >= priorEnd) ? seat.endsAt : priorEnd;
     const period = calculateServicePeriod(input.paidAt, end ?? null, input.serviceMonths);
+    const continuing = seat.startsAt && seat.endsAt && seat.endsAt.getTime() === period.startsAt.getTime() && seat.startsAt <= input.paidAt;
     await transaction.sponsoredSeat.update({
       where: { id: seat.id },
-      data: { ...period, status: seat.studentId ? 'ACTIVE' : 'PAID_UNCLAIMED' },
+      data: { startsAt: continuing ? seat.startsAt : period.startsAt, endsAt: period.endsAt, status: seat.studentId ? 'ACTIVE' : 'PAID_UNCLAIMED' },
     });
-    periods.set(period.startsAt.toISOString(), period);
+    const key = period.startsAt.toISOString();
+    const group = periods.get(key);
+    if (group) group.seatIds.push(seat.id);
+    else periods.set(key, { ...period, seatIds: [seat.id] });
   }
   const ordered = [...periods.values()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
   return { startsAt: ordered[0]?.startsAt ?? fallback.startsAt, endsAt: ordered.at(-1)?.endsAt ?? fallback.endsAt, periods: ordered };

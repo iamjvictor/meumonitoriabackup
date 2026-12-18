@@ -142,7 +142,7 @@ export default function SponsoredSeatInvitationPage() {
             <div className="mb-5 inline-flex rounded-full border border-white/15 bg-white/10 p-3"><Sparkles aria-hidden="true" className="h-5 w-5 text-cyan-200" /></div>
             <p className="mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-white">Um convite para você</p>
             <h1 className="max-w-md text-3xl font-bold leading-tight text-[#76D69B] sm:text-4xl">Seu próximo passo nos estudos começa aqui.</h1>
-            <p className="mt-4 max-w-md text-sm leading-6 text-white">Crie sua conta para acessar o monitor que foi preparado especialmente para você.</p>
+            <p className="mt-4 max-w-md text-sm leading-6 text-white">Crie sua conta para acessar {invitation?.productKind === 'COURSE' ? 'o curso' : 'o monitor'} patrocinado.</p>
           </div>
           <div className="relative flex items-center gap-2 text-xs text-slate-300"><ShieldCheck aria-hidden="true" className="h-4 w-4" /> Seus dados são protegidos.</div>
         </aside>
@@ -160,7 +160,7 @@ export default function SponsoredSeatInvitationPage() {
 
               <div className="mt-6 grid gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm sm:grid-cols-2">
                 <div><p className="text-xs font-medium text-slate-500">Professor(a)</p><p className="mt-1 font-semibold">{invitation.teacherName}</p></div>
-                <div><p className="text-xs font-medium text-slate-500">Monitor</p><p className="mt-1 font-semibold">{invitation.monitorName}</p></div>
+                <div><p className="text-xs font-medium text-slate-500">{invitation.productKind === 'COURSE' ? 'Curso' : 'Monitor'}</p><p className="mt-1 font-semibold">{invitation.monitorName}</p></div>
                 <div><p className="text-xs font-medium text-slate-500">Período</p><p className="mt-1 font-semibold">{invitation.interval === 'ANNUAL' ? 'Anual' : 'Mensal'}</p></div>
                 <div><p className="text-xs font-medium text-slate-500">Acesso</p><p className="mt-1 font-semibold">{formatDate(invitation.startsAt)} – {formatDate(invitation.endsAt)}</p></div>
               </div>

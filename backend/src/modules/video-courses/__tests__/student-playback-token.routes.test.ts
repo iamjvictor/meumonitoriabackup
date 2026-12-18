@@ -24,6 +24,7 @@ function db(allowed = () => true) {
   const lesson = { id: lessonId, videos: [{ id: 'video-1', processingStatus: 'READY', uploadStatus: 'UPLOADED', outputKey: 'video-courses/v1/hls/master.m3u8' }] };
   return {
     student: { async findUnique(args: any) { return args.where.userId === 'user-1' ? { id: studentId } : null; } },
+    sponsoredSeat: { async findMany() { return []; } },
     videoCourseEnrollment: { async findFirst() { return allowed() ? { startsAt: new Date('2026-01-01T00:00:00Z'), endsAt: null, course: { id: courseId, title: 'Curso', modules: [], teacher: null, monitor: null } } : null; }, async findMany() { return []; } },
     videoCourseLesson: { async findFirst(args: any) { return args.where.id === lessonId ? lesson : null; } },
   };

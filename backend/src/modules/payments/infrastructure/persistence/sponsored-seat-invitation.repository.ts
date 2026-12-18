@@ -23,7 +23,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
     // The application use case blocks issuance when email is disabled; this legacy branch keeps repository-level DB fixtures compatible.
     if (!this.emails) {
       const eligible = await this.database.sponsoredSeat.findFirst({
-        where: { id: input.seatId, batchId: input.batchId, studentId: null, status: 'PAID_UNCLAIMED', startsAt: { lte: input.now }, endsAt: { gt: input.now }, batch: { environment: this.environment, teacher: { userId: input.teacherUserId }, status: 'ACTIVE', currentPeriodEnd: { gt: input.now } } },
+        where: { id: input.seatId, batchId: input.batchId, studentId: null, status: 'PAID_UNCLAIMED', ...availableInvitationPeriod(input.now), endsAt: { gt: input.now }, batch: { environment: this.environment, teacher: { userId: input.teacherUserId }, status: { in: ['ACTIVE', 'CANCEL_PENDING', 'PAST_DUE'] }, currentPeriodEnd: { gt: input.now } } },
         select: { id: true },
       });
       if (!eligible) {
@@ -51,13 +51,13 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
           batchId: input.batchId,
           studentId: null,
           status: 'PAID_UNCLAIMED',
-          startsAt: { lte: input.now },
+          ...availableInvitationPeriod(input.now),
           endsAt: { gt: input.now },
-          batch: { environment: this.environment, teacher: { userId: input.teacherUserId }, status: 'ACTIVE', currentPeriodEnd: { gt: input.now } },
+          batch: { environment: this.environment, teacher: { userId: input.teacherUserId }, status: { in: ['ACTIVE', 'CANCEL_PENDING', 'PAST_DUE'] }, currentPeriodEnd: { gt: input.now } },
         },
         select: {
           id: true, emailNormalized: true, startsAt: true, endsAt: true,
-          batch: { select: { environment: true, billingInterval: true, monitor: { select: { name: true } }, teacher: { select: { fullName: true } } } },
+          batch: { select: { environment: true, billingInterval: true, monitor: { select: { name: true } }, course: { select: { title: true } }, teacher: { select: { fullName: true } } } },
         },
       });
       if (!eligible || !eligible.startsAt || !eligible.endsAt) {
@@ -77,7 +77,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
       await emails.enqueueInvitationReissue(tx, {
         batchEnvironment: eligible.batch.environment, token: rawToken, idempotencyKey: outboxIdempotencyKey,
         email: eligible.emailNormalized, teacherName: eligible.batch.teacher.fullName,
-        monitorName: eligible.batch.monitor.name, interval: eligible.batch.billingInterval,
+        monitorName: eligible.batch.course?.title ?? eligible.batch.monitor!.name, ...(eligible.batch.course ? { productKind: 'COURSE' as const } : {}), interval: eligible.batch.billingInterval,
         startsAt: eligible.startsAt, endsAt: eligible.endsAt,
       });
       await tx.sponsoredSeatInvitation.upsert({
@@ -98,9 +98,9 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
         seat: {
           studentId: null,
           status: 'PAID_UNCLAIMED',
-          startsAt: { lte: now },
+          ...availableInvitationPeriod(now),
           endsAt: { gt: now },
-          batch: { environment: this.environment, status: 'ACTIVE', currentPeriodEnd: { gt: now } },
+          batch: { environment: this.environment, status: { in: ['ACTIVE', 'CANCEL_PENDING', 'PAST_DUE'] }, currentPeriodEnd: { gt: now } },
         },
       },
       select: {
@@ -111,7 +111,7 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
             emailNormalized: true,
             startsAt: true,
             endsAt: true,
-            batch: { select: { billingInterval: true, monitor: { select: { name: true }, }, teacher: { select: { fullName: true } } } },
+            batch: { select: { billingInterval: true, monitor: { select: { name: true } }, course: { select: { title: true } }, teacher: { select: { fullName: true } } } },
           },
         },
       },
@@ -122,7 +122,8 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
       seatId: invitation.seat.id,
       email: invitation.seat.emailNormalized,
       teacherName: invitation.seat.batch.teacher.fullName,
-      monitorName: invitation.seat.batch.monitor.name,
+      ...(invitation.seat.batch.course ? { productKind: 'COURSE' as const } : {}),
+      monitorName: invitation.seat.batch.course?.title ?? invitation.seat.batch.monitor!.name,
       interval: invitation.seat.batch.billingInterval,
       startsAt: invitation.seat.startsAt,
       endsAt: invitation.seat.endsAt,
@@ -141,9 +142,9 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
           tokenHash: input.tokenHash,
           usedAt: null,
           expiresAt: { gt: input.now },
-          seat: { emailNormalized: input.email.trim().toLowerCase(), studentId: null, status: 'PAID_UNCLAIMED', startsAt: { lte: input.now }, endsAt: { gt: input.now }, batch: { environment: this.environment, status: 'ACTIVE', currentPeriodEnd: { gt: input.now } } },
+          seat: { emailNormalized: input.email.trim().toLowerCase(), studentId: null, status: 'PAID_UNCLAIMED', ...availableInvitationPeriod(input.now), endsAt: { gt: input.now }, batch: { environment: this.environment, status: { in: ['ACTIVE', 'CANCEL_PENDING', 'PAST_DUE'] }, currentPeriodEnd: { gt: input.now } } },
         },
-        select: { id: true, seatId: true, seat: { select: { startsAt: true, endsAt: true, batch: { select: { monitorId: true } } } } },
+        select: { id: true, seatId: true, seat: { select: { startsAt: true, endsAt: true, batch: { select: { monitorId: true, courseId: true } } } } },
       });
       if (!invitation?.seat.startsAt || !invitation.seat.endsAt) throw new SponsoredSeatInvitationError('INVALID_INVITATION');
       const consumed = await transaction.sponsoredSeatInvitation.updateMany({ where: { id: invitation.id, usedAt: null, expiresAt: { gt: input.now } }, data: { usedAt: input.now } });
@@ -155,7 +156,12 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
       });
       if (!claimed.count) throw new SponsoredSeatInvitationError('INVALID_INVITATION');
 
-      const monitorId = invitation.seat.batch.monitorId;
+      const { monitorId, courseId } = invitation.seat.batch;
+      if (courseId) {
+        await transaction.monitorClassMember.updateMany({ where: { courseId, emailNormalized: input.email.trim().toLowerCase() }, data: { studentId } });
+        return { claimedCount: 1, monitorIds: [], courseIds: [courseId] };
+      }
+      if (!monitorId) throw new SponsoredSeatInvitationError('INVALID_INVITATION');
       await transaction.monitorClassMember.updateMany({ where: { monitorId, emailNormalized: input.email.trim().toLowerCase() }, data: { studentId } });
       const startsAt = invitation.seat.startsAt;
       const endsAt = invitation.seat.endsAt;
@@ -174,6 +180,11 @@ export class PrismaSponsoredSeatInvitationRepository implements SponsoredSeatInv
       return { claimedCount: 1, monitorIds: [monitorId] };
     }, { isolationLevel: 'Serializable' });
   }
+}
+
+function availableInvitationPeriod(now: Date): Prisma.SponsoredSeatWhereInput {
+  // Cursos também podem ser vinculados antes do início; as rotas do aluno verificam a vigência a cada leitura.
+  return { OR: [{ startsAt: { lte: now } }, { startsAt: { not: null }, batch: { courseId: { not: null } } }] };
 }
 
 async function findStudentId(transaction: Prisma.TransactionClient, userId: string) {
