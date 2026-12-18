@@ -100,8 +100,8 @@ describe('TeacherPaymentAccountPanel Modal & Error Handling', () => {
   it('handles server rejection gracefully without displaying raw error codes', async () => {
     vi.mocked(TeacherPaymentAccountService.create).mockRejectedValueOnce(
       new PaymentAccountApiError(
-        'O Asaas rejeitou os dados informados. Verifique se o CPF/CNPJ, CEP, data de nascimento e endereço correspondem aos seus dados cadastrais oficiais na Receita Federal.',
-        'ASAAS_ACCOUNT_VALIDATION_ERROR',
+        'O Asaas não autorizou a criação. Entre em contato com a pessoa responsável pelo MeuMonitorIA.',
+        'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED',
       ),
     );
 
@@ -129,10 +129,9 @@ describe('TeacherPaymentAccountPanel Modal & Error Handling', () => {
     fireEvent.submit(form);
 
     await waitFor(() => {
-      expect(screen.getByText(/Atenção ao preencher os dados cadastrais/i)).toBeInTheDocument();
-      expect(screen.getByText(/O Asaas rejeitou os dados informados/i)).toBeInTheDocument();
-      expect(screen.queryByText(/^ASAAS_ACCOUNT_VALIDATION_ERROR$/)).not.toBeInTheDocument();
-      expect(screen.getByText(/Dicas para aprovação imediata no Asaas:/i)).toBeInTheDocument();
+      expect(screen.getByText(/responsável pelo MeuMonitorIA/i)).toBeInTheDocument();
+      expect(screen.queryByText(/^ASAAS_ACCOUNT_CREATION_NOT_ALLOWED$/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/confira os campos indicados/i)).not.toBeInTheDocument();
     });
   });
 

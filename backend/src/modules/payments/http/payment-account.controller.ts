@@ -113,7 +113,7 @@ export class PaymentAccountController {
         requestId: request.id,
         userId: request.user.id,
         invalidFields: Object.keys(details.fieldErrors),
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path, code: issue.code, message: issue.message })),
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path, code: issue.code })),
       });
       const invalidFields = Object.keys(details.fieldErrors);
       throw new AppError({
@@ -122,7 +122,7 @@ export class PaymentAccountController {
         publicMessage: invalidFields.length > 0
           ? `Revise os campos: ${invalidFields.join(', ')}.`
           : 'Dados da conta de recebimento inválidos.',
-        internalDetails: details,
+        publicFieldErrors: Object.fromEntries(invalidFields.map((field) => [field, ['Confira este campo.']])),
       });
     }
 
@@ -161,40 +161,38 @@ export class PaymentAccountController {
       });
       if (error instanceof PaymentAccountAlreadyExistsError) throw new AppError({ code: 'PAYMENT_ACCOUNT_ALREADY_EXISTS', statusCode: 409, publicMessage: 'O professor já possui uma conta de recebimento configurada.' });
       if (error instanceof PaymentAccountCreationInProgressError) throw new AppError({ code: 'PAYMENT_ACCOUNT_CREATION_IN_PROGRESS', statusCode: 409, publicMessage: 'Estamos confirmando a solicitação ao Asaas. Atualize o painel em instantes antes de tentar novamente.' });
-      if (error instanceof PaymentAccountReconciliationRequiredError) throw new AppError({ code: 'PAYMENT_ACCOUNT_RECONCILIATION_REQUIRED', statusCode: 503, publicMessage: 'A solicitação está em confirmação com o Asaas. Não envie outra solicitação; nossa equipe vai revisar o vínculo.' });
+      if (error instanceof PaymentAccountReconciliationRequiredError) throw new AppError({ code: 'PAYMENT_ACCOUNT_RECONCILIATION_REQUIRED', statusCode: 503, publicMessage: 'Não foi possível confirmar o cadastro com o Asaas. Entre em contato com a pessoa responsável pelo MeuMonitorIA antes de enviar outra solicitação.' });
       if (error instanceof Error && error.message === 'TEACHER_PROFILE_NOT_FOUND') throw new AppError({ code: 'TEACHER_PROFILE_NOT_FOUND', statusCode: 404, publicMessage: 'Conclua o perfil de professor antes de configurar o recebimento.' });
-      if (error instanceof AsaasApiError && error.status === 403) {
-        // 403 na criacao de subconta = limite do teste controlado/homologacao no Asaas; nao e indisponibilidade.
-        console.warn('Criacao de subconta nao permitida pelo Asaas', {
-          event: 'payments.account_creation_not_allowed',
-          requestId: request.id,
-          userId: request.user.id,
-          providerStatus: error.status,
-          providerCode: error.responseBody?.code,
-        });
-        throw new AppError({
-          code: 'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED',
-          statusCode: 409,
-          publicMessage: 'Não foi possível criar sua conta de recebimento agora. Nossa equipe foi avisada.',
-        });
-      }
-      if (error instanceof AsaasApiError && error.status === 400) {
-        const providerCode = error.responseBody?.code;
-        const publicMessage = providerCode === 'invalid_object'
-          ? 'O Asaas rejeitou os dados informados. Verifique o CEP, CPF/CNPJ, telefone, data de nascimento e endereço.'
-          : 'O Asaas não aceitou os dados da conta. Revise o formulário e tente novamente.';
-        throw new AppError({
-          code: 'ASAAS_ACCOUNT_VALIDATION_ERROR',
-          statusCode: 422,
-          publicMessage,
-          internalDetails: error.responseBody,
-        });
-      }
       if (error instanceof AsaasApiError) {
+        if (error.status === 401 || error.status === 403) {
+          throw new AppError({
+            code: 'ASAAS_ACCOUNT_CREATION_NOT_ALLOWED',
+            statusCode: 409,
+            publicMessage: 'O Asaas não autorizou a criação da conta de recebimento. Entre em contato com a pessoa responsável pelo MeuMonitorIA.',
+          });
+        }
+        if (error.status === 400 && error.responseBody?.descriptions?.some((description) =>
+          /\bCEP\b.*(?:rejeitado|inválido|não (?:foi )?(?:localizado|encontrado))/i.test(description),
+        )) {
+          const message = 'O Asaas não reconheceu o CEP informado. Confira o CEP do endereço de cadastro.';
+          throw new AppError({
+            code: 'ASAAS_ACCOUNT_VALIDATION_ERROR',
+            statusCode: 422,
+            publicMessage: message,
+            publicFieldErrors: { postalCode: ['Confira o CEP do endereço de cadastro.'] },
+          });
+        }
+        if (error.status === 400 || error.status === 422) {
+          throw new AppError({
+            code: 'ASAAS_ACCOUNT_REQUEST_REJECTED',
+            statusCode: 422,
+            publicMessage: 'O Asaas recusou a solicitação de cadastro. Entre em contato com a pessoa responsável pelo MeuMonitorIA.',
+          });
+        }
         throw new AppError({
           code: 'ASAAS_ACCOUNT_PROVIDER_UNAVAILABLE',
           statusCode: error.status === 429 || error.status >= 500 ? 503 : 502,
-          publicMessage: 'Não foi possível concluir a configuração agora. Aguarde um pouco e confira o painel antes de tentar novamente.',
+          publicMessage: 'O Asaas não conseguiu processar o cadastro agora. Entre em contato com a pessoa responsável pelo MeuMonitorIA.',
         });
       }
       throw error;

@@ -74,8 +74,9 @@ export function createErrorHandler(write: (entry: SafeErrorLogEntry) => void = (
     if (resolved.statusCode === 429 && resolved.retryAfterSeconds && reply.header && !reply.getHeader?.('retry-after')) {
       reply.header('retry-after', resolved.retryAfterSeconds);
     }
+    const details = error instanceof AppError && error.publicFieldErrors ? { fieldErrors: error.publicFieldErrors } : null;
     return reply.code(resolved.statusCode).send({
-      error: { code: resolved.code, message: resolved.message, details: null },
+      error: { code: resolved.code, message: resolved.message, details },
     });
   };
 }

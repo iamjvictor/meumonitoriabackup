@@ -4,7 +4,7 @@ import { TeacherPaymentAccountService } from '../../src/modules/teacher/services
 describe('TeacherPaymentAccountService provider errors', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('maps temporary Asaas outage to a safe retry message', async () => {
+  it('orients contact on Asaas outage without leaking the provider response', async () => {
     vi.stubGlobal('localStorage', { getItem: () => null });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: {
       code: 'ASAAS_ACCOUNT_PROVIDER_UNAVAILABLE',
@@ -17,7 +17,7 @@ describe('TeacherPaymentAccountService provider errors', () => {
     })).rejects.toMatchObject({
       code: 'ASAAS_ACCOUNT_PROVIDER_UNAVAILABLE',
       statusCode: 503,
-      message: expect.stringMatching(/temporariamente indisponível/i),
+      message: expect.stringMatching(/responsável pelo MeuMonitorIA/i),
     });
   });
 });

@@ -37,6 +37,7 @@ export class AsaasHttpClient {
     if (request.environment && this.config.environment && request.environment !== this.config.environment) {
       throw new Error('Asaas environment mismatch');
     }
+    const isSubaccountCreation = request.method === 'POST' && path === '/accounts';
     const startedAt = Date.now();
     console.log('Requisição HTTP para Asaas iniciada', {
       event: 'payments.asaas_http_started',
@@ -76,7 +77,7 @@ export class AsaasHttpClient {
           status: response.status,
           providerCode: providerError?.code,
           providerErrorCount: providerError?.descriptions.length ?? 0,
-          providerErrorDescriptions: providerError?.descriptions,
+          ...(!isSubaccountCreation ? { providerErrorDescriptions: providerError?.descriptions } : {}),
           durationMs: Date.now() - startedAt,
         });
         throw new AsaasApiError(response.status, `Asaas request failed (${response.status})`, providerError);
@@ -94,7 +95,7 @@ export class AsaasHttpClient {
         console.warn('Requisição HTTP para Asaas expirou', { event: 'payments.asaas_http_timeout', method: request.method, path, durationMs: Date.now() - startedAt });
         throw new Error('Asaas request timed out');
       }
-      console.warn('Requisição HTTP para Asaas falhou', { event: 'payments.asaas_http_exception', method: request.method, path, durationMs: Date.now() - startedAt, errorType: error instanceof Error ? error.name : 'UnknownError', errorMessage: error instanceof Error ? error.message : String(error) });
+      console.warn('Requisição HTTP para Asaas falhou', { event: 'payments.asaas_http_exception', method: request.method, path, durationMs: Date.now() - startedAt, errorType: error instanceof Error ? error.name : 'UnknownError', ...(!isSubaccountCreation ? { errorMessage: error instanceof Error ? error.message : String(error) } : {}) });
       throw error;
     } finally {
       clearTimeout(timeout);

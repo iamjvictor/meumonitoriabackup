@@ -384,15 +384,6 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
             if (Array.isArray(v) && v[0]) mappedErrors[k] = v[0];
           }
           setFieldErrors(mappedErrors);
-        } else {
-          const highlighted: Record<string, string> = {};
-          const msg = reason.message.toLowerCase();
-          if (msg.includes('cep')) highlighted.postalCode = 'Verifique o CEP';
-          if (msg.includes('cpf') || msg.includes('cnpj')) highlighted.cpfCnpj = 'Verifique os dados cadastrais';
-          if (msg.includes('nascimento')) highlighted.birthDate = 'Verifique a data de nascimento';
-          if (msg.includes('celular') || msg.includes('telefone')) highlighted.mobilePhone = 'Verifique o celular';
-          if (msg.includes('endereço')) highlighted.address = 'Verifique o endereço';
-          if (Object.keys(highlighted).length > 0) setFieldErrors(highlighted);
         }
       } else {
         const errorMsg = reason instanceof Error ? reason.message : 'Não foi possível iniciar o cadastro.';
@@ -656,16 +647,10 @@ export function TeacherPaymentAccountPanel({ teacher, onSessionExpired, onAccoun
               <AlertCircle className="h-5 w-5" />
             </div>
             <div className="flex-1">
-              <h3 className="text-sm font-bold text-rose-100">Atenção ao preencher os dados cadastrais</h3>
+              <h3 className="text-sm font-bold text-rose-100">
+                {Object.keys(fieldErrors).length ? 'Confira os campos indicados' : 'Não foi possível concluir o cadastro'}
+              </h3>
               <p className="mt-1 text-xs leading-relaxed text-rose-200/90 sm:text-sm">{error}</p>
-              <div className="mt-3 rounded-xl border border-rose-400/25 bg-[#1C1510]/80 p-3 text-xs text-[#E6D9C6]">
-                <p className="mb-1.5 font-semibold text-rose-200">Dicas para aprovação imediata no Asaas:</p>
-                <ul className="list-inside list-disc space-y-1 text-[#D2C2AE]">
-                  <li><strong className="text-[#F5F1E8]">CPF e Data de Nascimento:</strong> Devem ser idênticos aos cadastrados na Receita Federal.</li>
-                  <li><strong className="text-[#F5F1E8]">CEP e Endereço:</strong> Certifique-se de que o CEP existe e o logradouro está preenchido corretamente.</li>
-                  <li><strong className="text-[#F5F1E8]">Telefone celular:</strong> Deve ser um número ativo com DDD brasileiro válido.</li>
-                </ul>
-              </div>
             </div>
           </div>
         </div>
