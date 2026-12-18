@@ -34,6 +34,7 @@ import {
   TeacherSponsoredSeatApiError,
   TeacherSponsoredSeatService,
   type SponsoredBatchQuote,
+  type SponsoredSeat,
   type SponsoredSeatBatch,
   type SponsoredSeatBillingType,
   type SponsoredSeatInterval,
@@ -73,6 +74,32 @@ function userFacingError(cause: unknown, fallback: string) {
     return 'Não foi possível conectar ao serviço. Verifique sua conexão e tente novamente.';
   }
   return cause instanceof Error ? cause.message : fallback;
+}
+
+function hasCurrentPaidPeriod(seat: SponsoredSeat, now: number) {
+  return ['ACTIVE', 'CANCEL_PENDING', 'PAID_UNCLAIMED'].includes(seat.status) &&
+    (!seat.startsAt || Date.parse(seat.startsAt) <= now) &&
+    (!seat.endsAt || Date.parse(seat.endsAt) > now);
+}
+
+function preferRosterSeat(
+  candidate: SponsoredSeat,
+  candidateCreatedAt: number,
+  current: SponsoredSeat,
+  currentCreatedAt: number,
+  now: number,
+) {
+  const candidateCurrent = hasCurrentPaidPeriod(candidate, now);
+  const currentCurrent = hasCurrentPaidPeriod(current, now);
+  if (candidateCurrent !== currentCurrent) return candidateCurrent;
+  if (candidateCurrent && candidate.endsAt && current.endsAt && candidate.endsAt !== current.endsAt) {
+    return Date.parse(candidate.endsAt) > Date.parse(current.endsAt);
+  }
+  return candidateCreatedAt > currentCreatedAt;
+}
+
+function canEditBatch(batch: SponsoredSeatBatch) {
+  return ['PENDING', 'CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED'].includes(batch.status);
 }
 
 type EditModalTab = 'emails' | 'students';
@@ -154,6 +181,7 @@ export function TeacherSponsoredClassesPage() {
   const kpiStats = useMemo(() => {
     const latestByStudentMonitor = new Map<string, { createdAt: number; seat: SponsoredSeatBatch['seats'][number] }>();
     const uniqueEmails = new Set<string>();
+    const now = Date.now();
     for (const batch of batches) {
       const createdAt = new Date(batch.createdAt).getTime();
       for (const seat of batch.seats) {
@@ -161,7 +189,7 @@ export function TeacherSponsoredClassesPage() {
         uniqueEmails.add(emailKey);
         const compositeKey = `${batch.monitorId}:${emailKey}`;
         const existing = latestByStudentMonitor.get(compositeKey);
-        if (!existing || createdAt > existing.createdAt) {
+        if (!existing || preferRosterSeat(seat, createdAt, existing.seat, existing.createdAt, now)) {
           latestByStudentMonitor.set(compositeKey, { createdAt, seat });
         }
       }
@@ -169,12 +197,11 @@ export function TeacherSponsoredClassesPage() {
     let active = 0;
     let unclaimed = 0;
     let expired = 0;
-    const now = Date.now();
     for (const { seat } of latestByStudentMonitor.values()) {
       const isExpired = Boolean(seat.endsAt && new Date(seat.endsAt).getTime() <= now);
       if (isExpired || seat.status === 'EXPIRED') expired += 1;
-      else if (seat.status === 'ACTIVE' || seat.status === 'CANCEL_PENDING') active += 1;
-      else if (seat.status === 'PAID_UNCLAIMED') unclaimed += 1;
+      else if (hasCurrentPaidPeriod(seat, now) && seat.status !== 'PAID_UNCLAIMED') active += 1;
+      else if (hasCurrentPaidPeriod(seat, now)) unclaimed += 1;
     }
     const activeClassesCount = Object.values(classesByMonitor)
       .flat()
@@ -1325,14 +1352,19 @@ export function TeacherSponsoredClassesPage() {
                   string,
                   { batch: SponsoredSeatBatch; seat: SponsoredSeatBatch['seats'][number] }
                 >();
+                const now = Date.now();
+                const editableBatchByEmail = new Map<string, SponsoredSeatBatch>();
                 for (const batch of visibleBatches) {
                   for (const seat of batch.seats) {
                     const key = seat.email.trim().toLowerCase();
                     const current = latestSeatByEmail.get(key);
-                    if (
-                      !current ||
-                      new Date(batch.createdAt).getTime() > new Date(current.batch.createdAt).getTime()
-                    ) {
+                    const editableBatch = editableBatchByEmail.get(key);
+                    if (canEditBatch(batch) && (!editableBatch || Date.parse(batch.createdAt) > Date.parse(editableBatch.createdAt))) {
+                      editableBatchByEmail.set(key, batch);
+                    }
+                    if (!current || preferRosterSeat(
+                      seat, Date.parse(batch.createdAt), current.seat, Date.parse(current.batch.createdAt), now,
+                    )) {
                       latestSeatByEmail.set(key, { batch, seat });
                     }
                   }
@@ -1651,25 +1683,25 @@ export function TeacherSponsoredClassesPage() {
                                         const isExpired = Boolean(
                                           seat.endsAt && new Date(seat.endsAt).getTime() <= Date.now(),
                                         );
-                                        const statusLabel = isExpired
-                                          ? 'Expirado'
-                                          : seat.status === 'PAID_UNCLAIMED'
-                                            ? 'Pago · aguardando vínculo'
-                                            : seat.status === 'ACTIVE'
-                                              ? 'Vinculado · acesso ativo'
-                                              : seatStatus[seat.status] ?? seat.status;
-                                        const badgeVariant = isExpired
-                                          ? 'danger'
-                                          : seat.status === 'PAID_UNCLAIMED'
-                                            ? 'warning'
-                                            : seat.status === 'ACTIVE'
-                                              ? 'success'
-                                              : 'neutral';
-                                        const canEditPending = [
-                                          'PENDING',
-                                          'CHECKOUT_PENDING',
-                                          'CHECKOUT_CREATION_FAILED',
-                                        ].includes(batch.status);
+                                        const futurePeriod = seat.startsAt && Date.parse(seat.startsAt) > now;
+                                        let statusLabel = seatStatus[seat.status] ?? seat.status;
+                                        let badgeVariant: 'danger' | 'warning' | 'success' | 'neutral' = 'neutral';
+                                        if (seat.status === 'REVOKED') {
+                                          statusLabel = 'Revogado';
+                                          badgeVariant = 'danger';
+                                        } else if (futurePeriod) {
+                                          statusLabel = 'Acesso futuro';
+                                        } else if (isExpired) {
+                                          statusLabel = 'Expirado';
+                                          badgeVariant = 'danger';
+                                        } else if (seat.status === 'PAID_UNCLAIMED') {
+                                          statusLabel = 'Pago · aguardando vínculo';
+                                          badgeVariant = 'warning';
+                                        } else if (seat.status === 'ACTIVE') {
+                                          statusLabel = 'Vinculado · acesso ativo';
+                                          badgeVariant = 'success';
+                                        }
+                                        const editableBatch = editableBatchByEmail.get(seat.email.trim().toLowerCase());
                                         const canCancelRenewal =
                                           batch.interval === 'MONTHLY' &&
                                           batch.billingType === 'CREDIT_CARD' &&
@@ -1714,7 +1746,7 @@ export function TeacherSponsoredClassesPage() {
                                                       ? 'Aguardando pagamento'
                                                       : 'Data indisponível'}
                                                 </span>
-                                                {isExpired && (
+                                                {isExpired && seat.status !== 'REVOKED' && !editableBatch && (
                                                   <Button
                                                     variant="accent"
                                                     size="sm"
@@ -1761,15 +1793,15 @@ export function TeacherSponsoredClassesPage() {
                                             </td>
                                             <td className="px-4 py-3 text-right">
                                               <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                                {canEditPending && (
+                                                {editableBatch && (
                                                   <Button
                                                     variant="secondary"
                                                     size="sm"
                                                     onClick={() => {
-                                                      setEditingBatchId(batch.id);
+                                                      setEditingBatchId(editableBatch.id);
                                                       setEditModalTab('emails');
                                                       setEditingEmailsText(
-                                                        batch.seats.map((item) => item.email).join('\n'),
+                                                        editableBatch.seats.map((item) => item.email).join('\n'),
                                                       );
                                                     }}
                                                   >
@@ -1792,7 +1824,7 @@ export function TeacherSponsoredClassesPage() {
                                                     Cancelar renovação
                                                   </Button>
                                                 )}
-                                                {!canEditPending && !canCancelRenewal && (
+                                                {!editableBatch && !canCancelRenewal && (
                                                   <span className="text-xs text-[#0F2942]/35">—</span>
                                                 )}
                                               </div>

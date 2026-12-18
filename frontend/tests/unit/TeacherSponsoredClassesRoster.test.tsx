@@ -39,9 +39,9 @@ describe('roster de turmas patrocinadas', () => {
     expect(screen.getAllByText(/ana@exemplo.com/i)).toHaveLength(1);
     expect(screen.getAllByRole('table').flatMap((table) => within(table).getAllByRole('row').slice(1))).toHaveLength(3);
     expect(screen.getByText('Pago · aguardando vínculo')).toBeInTheDocument();
-    expect(screen.getByText('Expirado')).toBeInTheDocument();
+    expect(screen.queryByText('Expirado')).not.toBeInTheDocument();
     expect(screen.getByText('Data indisponível')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'Comprar novamente' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Comprar novamente' })).not.toBeInTheDocument();
 
     fireEvent.click(within(group).getByRole('button', { name: 'Mensal' }));
     expect(screen.getAllByText('3 alunos')).toHaveLength(2);
@@ -54,6 +54,24 @@ describe('roster de turmas patrocinadas', () => {
     expect(screen.queryByRole('button', { name: /cancelar renovação individual/i })).not.toBeInTheDocument();
   });
 
+  it('mostra o vencimento vigente sem perder a edição de um lote pendente posterior', async () => {
+    vi.mocked(TeacherSponsoredSeatService.listSponsoredBatches).mockResolvedValue([
+      {
+        ...batch('pending', 'MONTHLY', [seat('s2', 'ana@exemplo.com', 'PENDING_PAYMENT', null)]),
+        status: 'CHECKOUT_PENDING',
+        createdAt: '2026-02-01T00:00:00Z',
+      },
+      batch('paid', 'MONTHLY', [seat('s1', 'ana@exemplo.com', 'ACTIVE', '2099-12-31T00:00:00Z', 'Ana')]),
+    ]);
+    render(<TeacherSponsoredClassesPage />);
+    fireEvent.click(await screen.findByText('Biologia', { selector: 'summary' }));
+    const row = await screen.findByRole('row', { name: /ana@exemplo.com/i });
+    expect(row).toHaveTextContent('Vinculado · acesso ativo');
+    expect(row).toHaveTextContent('2099');
+    fireEvent.click(within(row).getByRole('button', { name: 'Editar alunos' }));
+    expect(await screen.findByRole('dialog', { name: 'Editar alunos' })).toBeInTheDocument();
+  });
+
   it('calcula e inicia checkout para renovar individualmente o acesso expirado', async () => {
     vi.mocked(TeacherSponsoredSeatService.quoteSponsoredBatch).mockResolvedValue({ monitorId: 'm1', monitorName: 'Biologia', interval: 'ANNUAL', serviceMonths: 12, seatCount: 1, beneficiaryEmails: ['ana@exemplo.com'], grossPriceCents: 90000, platformAmountCents: 63000, totalAmountCents: 63000 } as any);
     vi.mocked(TeacherSponsoredSeatService.createSponsoredBatch).mockResolvedValue({ batchId: 'renewal-batch', amountCents: 63000, checkoutUrl: 'https://checkout.test/renewal', expiresAt: null });
@@ -61,6 +79,8 @@ describe('roster de turmas patrocinadas', () => {
     Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign } });
     render(<TeacherSponsoredClassesPage />);
     fireEvent.click(await screen.findByText('Biologia', { selector: 'summary' }));
+    const group = await screen.findByRole('group', { name: /filtrar alunos de biologia por plano/i });
+    fireEvent.click(within(group).getByRole('button', { name: 'Anual' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Comprar novamente' }));
     const dialog = await screen.findByRole('dialog', { name: 'Renovar acesso' });
     expect(within(dialog).getByText(/ana@exemplo.com/)).toBeInTheDocument();
