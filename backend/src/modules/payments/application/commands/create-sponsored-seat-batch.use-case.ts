@@ -27,6 +27,7 @@ export type SponsoredBatchRecord = {
 
 export interface SponsoredSeatBatchRepository {
   findTeacherMonitor(teacherUserId: string, monitorId: string): Promise<SponsoredTeacherMonitor | null>;
+  hasRecurringBeneficiaries(monitorId: string, emails: string[], environment: string): Promise<boolean>;
   findActiveClass(teacherUserId: string, monitorId: string, classId: string): Promise<boolean>;
   findBatchByIdempotency(teacherId: string, idempotencyKey: string): Promise<{ fingerprint: string; batch: SponsoredBatchRecord } | null>;
   createPendingBatch(input: {
@@ -74,6 +75,7 @@ export class CreateSponsoredSeatBatchUseCase {
 
   async quote(teacherUserId: string, input: SponsoredSeatBatchQuoteInput) {
     const prepared = await this.prepare(teacherUserId, input);
+    await this.assertNoRecurringBeneficiaries(prepared.monitor.id, prepared.emails);
     validateSponsoredPricing(prepared);
     return {
       monitorId: prepared.monitor.id,
@@ -110,6 +112,7 @@ export class CreateSponsoredSeatBatchUseCase {
       return formatResult(previous.batch, totalAmountCents);
     }
 
+    await this.assertNoRecurringBeneficiaries(prepared.monitor.id, prepared.emails);
     validateSponsoredPricing(prepared);
     if (input.expectedTotalAmountCents !== undefined && input.expectedTotalAmountCents !== totalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
     const batch = await this.repository.createPendingBatch({
@@ -123,7 +126,7 @@ export class CreateSponsoredSeatBatchUseCase {
       teacherPercentage: teacherPercentage.toFixed(4),
       platformAmountCents,
       totalAmountCents,
-      environment: (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase(),
+      environment: sponsoredEnvironment(),
       idempotencyKey,
       requestFingerprint: fingerprint,
       classId: input.classId,
@@ -160,6 +163,7 @@ export class CreateSponsoredSeatBatchUseCase {
     if (!batch || !['PENDING', 'CHECKOUT_PENDING', 'CHECKOUT_CREATION_FAILED', 'CANCELED', 'CANCELLED', 'EXPIRED'].includes(batch.status) || batch.paidAt) throw new SponsoredBatchValidationError('BATCH_NOT_EDITABLE');
     const classId = input.classId ?? batch.classId ?? undefined;
     const prepared = await this.prepare(teacherUserId, { monitorId: batch.monitorId, interval: batch.interval, beneficiaryEmails: input.beneficiaryEmails, classId }, batch.id);
+    await this.assertNoRecurringBeneficiaries(prepared.monitor.id, prepared.emails);
     validateSponsoredPricing(prepared);
     if (prepared.totalAmountCents !== input.expectedTotalAmountCents) throw new SponsoredBatchValidationError('PRICE_CHANGED');
     if (batch.providerCheckoutId) {
@@ -220,6 +224,12 @@ export class CreateSponsoredSeatBatchUseCase {
     }
   }
 
+  private async assertNoRecurringBeneficiaries(monitorId: string, emails: string[]) {
+    if (await this.repository.hasRecurringBeneficiaries(monitorId, emails, sponsoredEnvironment())) {
+      throw new SponsoredBatchValidationError('SPONSORED_RECURRING_BENEFICIARY');
+    }
+  }
+
   private async prepare(teacherUserId: string, input: SponsoredSeatBatchQuoteInput, excludeBatchId?: string) {
     if (input.interval !== 'MONTHLY' && input.interval !== 'ANNUAL') throw new SponsoredBatchValidationError('INVALID_BILLING_INTERVAL');
     if (!Array.isArray(input.beneficiaryEmails) || input.beneficiaryEmails.length === 0) throw new SponsoredBatchValidationError('BENEFICIARY_EMAIL_REQUIRED');
@@ -245,6 +255,10 @@ export class CreateSponsoredSeatBatchUseCase {
 
 function validateSponsoredPricing(prepared: { totalAmountCents: number }) {
   if (prepared.totalAmountCents > MAX_STORABLE_AMOUNT_CENTS) throw new SponsoredBatchValidationError('BATCH_AMOUNT_TOO_HIGH');
+}
+
+export function sponsoredEnvironment() {
+  return (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase();
 }
 
 function normalizeEmail(email: string) { return email.trim().toLowerCase(); }

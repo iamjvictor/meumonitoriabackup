@@ -6,6 +6,7 @@ import { CreateSponsoredSeatBatchUseCase } from '../application/commands/create-
 function setup(overrides: Record<string, unknown> = {}) {
   const calls: any = { created: [], provider: [], saved: [] };
   const repository = {
+    hasRecurringBeneficiaries: async () => false,
     findTeacherMonitor: async () => ({
       teacherId: 'teacher-1', teacherPercentage: 40,
       monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents: 10000 },
@@ -201,6 +202,7 @@ test('preço gravado no monitor (legado baixo, alto ou acima do teto) e % do pro
   const input = { monitorId: 'monitor-1', interval: 'ANNUAL' as const, beneficiaryEmails: ['a@example.com', 'b@example.com'] };
   for (const [priceCents, teacherPercentage] of [[5979, 50], [100_000_000, 10], [100_000_001, 90], [0, 50]] as const) {
     const { calls, useCase } = setup({
+      hasRecurringBeneficiaries: async () => false,
       findTeacherMonitor: async () => ({ teacherId: 'teacher-1', teacherPercentage, monitor: { id: 'monitor-1', name: 'Física', status: 'PUBLISHED', priceCents } }),
     });
     const quote = await useCase.quote('teacher-user', input);
@@ -210,4 +212,22 @@ test('preço gravado no monitor (legado baixo, alto ou acima do teto) e % do pro
     await useCase.execute('teacher-user', { ...input, billingType: 'PIX', idempotencyKey: `legacy-${priceCents}`, returnBaseUrl: 'https://app.example' });
     assert.equal(calls.provider[0].amountCents, 57504);
   }
+});
+
+test('bloqueia cotação e checkout de aluno já coberto por cartão recorrente', async () => {
+  const checks: unknown[] = [];
+  const { calls, useCase } = setup({
+    hasRecurringBeneficiaries: async (...args: unknown[]) => { checks.push(args); return true; },
+  });
+  const input = { monitorId: 'monitor-1', interval: 'MONTHLY' as const, beneficiaryEmails: [' Aluno@Exemplo.com '] };
+  const rejectsRecurring = (error: unknown) =>
+    error instanceof Error && 'code' in error && error.code === 'SPONSORED_RECURRING_BENEFICIARY';
+
+  await assert.rejects(useCase.quote('teacher-user', input), rejectsRecurring);
+  await assert.rejects(useCase.execute('teacher-user', {
+    ...input, billingType: 'PIX', idempotencyKey: 'renewal-test', returnBaseUrl: 'https://app.example',
+  }), rejectsRecurring);
+  assert.deepEqual(checks, Array(2).fill(['monitor-1', ['aluno@exemplo.com'], (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase()]));
+  assert.deepEqual(calls.created, []);
+  assert.deepEqual(calls.provider, []);
 });

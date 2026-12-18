@@ -22,6 +22,7 @@ export type SponsoredSeatBatch = {
   currentPeriodStart: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  hasRecurringBilling?: boolean;
   checkoutUrl: string | null;
   seats: SponsoredSeat[];
   createdAt: string;

@@ -10,6 +10,7 @@ function emailList(count: number) {
 function createHarness() {
   const state: { saved: unknown[]; requests: Array<{ path: string; body: any }>; batches: unknown[] } = { saved: [], requests: [], batches: [] };
   const repository = {
+    hasRecurringBeneficiaries: async () => false,
     findTeacherMonitor: async () => ({ teacherId: 'teacher-qa', teacherPercentage: 40, monitor: { id: 'monitor-qa', name: 'Exatas ENEM', status: 'PUBLISHED', priceCents: 10000 } }),
     findBatchByIdempotency: async () => null,
     createPendingBatch: async (input: unknown) => { state.batches.push(input); return { id: `batch-${state.batches.length}`, externalReference: `batch-${state.batches.length}` }; },
@@ -74,6 +75,7 @@ test('QA idempotência: repetição idêntica reutiliza checkout; alteração de
   const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: 'monitor-qa', interval: 'MONTHLY', billingType: 'PIX', emails: ['aluno1@preenem.test'] })).digest('hex');
   const existing = { fingerprint, batch: { id: 'batch-prior', amountCents: 6000, status: 'PENDING', checkoutUrl: 'https://checkout.example/prior', expiresAt: null } };
   const repository = {
+    hasRecurringBeneficiaries: async () => false,
     findTeacherMonitor: async () => ({ teacherId: 'teacher-qa', teacherPercentage: 40, monitor: { id: 'monitor-qa', name: 'Exatas ENEM', status: 'PUBLISHED', priceCents: 10000 } }),
     findBatchByIdempotency: async () => existing,
   };

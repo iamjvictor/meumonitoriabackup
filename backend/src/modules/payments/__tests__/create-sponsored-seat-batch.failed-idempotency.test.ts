@@ -7,6 +7,7 @@ function setup(status: string, checkoutUrl: string | null = null) {
   const calls = { provider: 0 };
   const fingerprint = createHash('sha256').update(JSON.stringify({ monitorId: 'monitor-1', interval: 'ANNUAL', billingType: 'PIX', emails: ['student@example.test'] })).digest('hex');
   const repository = {
+    hasRecurringBeneficiaries: async () => false,
     findTeacherMonitor: async () => ({ teacherId: 'teacher-1', teacherPercentage: 40, monitor: { id: 'monitor-1', name: 'Matemática enem', status: 'PUBLISHED', priceCents: 30000 } }),
     findBatchByIdempotency: async () => ({ fingerprint, batch: { id: 'batch-1', amountCents: 28752, status, checkoutUrl, expiresAt: null } }),
   };

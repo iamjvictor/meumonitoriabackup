@@ -1,9 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../../lib/prisma.js';
-import { SponsoredBatchValidationError, type SponsoredSeatBatchRepository } from '../../application/commands/create-sponsored-seat-batch.use-case.js';
+import { sponsoredEnvironment, SponsoredBatchValidationError, type SponsoredSeatBatchRepository } from '../../application/commands/create-sponsored-seat-batch.use-case.js';
 import type { HostedCheckoutResult } from '../../domain/ports/payment-provider.port.js';
 
+const recurringBatch = {
+  billingInterval: 'MONTHLY',
+  billingType: 'CREDIT_CARD',
+  providerSubscriptionId: { not: null },
+  cancelAtPeriodEnd: false,
+  status: { in: ['ACTIVE', 'PAST_DUE'] },
+};
+
 export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRepository {
+  async hasRecurringBeneficiaries(monitorId: string, emails: string[], environment: string) {
+    return Boolean(await prisma.sponsoredSeat.findFirst({
+      where: {
+        emailNormalized: { in: emails },
+        status: { not: 'REVOKED' },
+        batch: { ...recurringBatch, monitorId, environment },
+      },
+      select: { id: true },
+    }));
+  }
+
   async findActiveClass(teacherUserId: string, monitorId: string, classId: string) {
     const row = await prisma.monitorClass.findFirst({ where: { id: classId, monitorId, archivedAt: null, monitor: { teacher: { userId: teacherUserId } } }, select: { id: true } });
     return Boolean(row);
@@ -107,6 +126,7 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
         id: true, monitorId: true, billingInterval: true, billingType: true, serviceMonths: true, status: true, seatCount: true, paidAt: true,
         grossPriceCents: true, platformAmountCents: true, totalAmountCents: true,
         currentPeriodStart: true, currentPeriodEnd: true, cancelAtPeriodEnd: true, checkoutUrl: true,
+        environment: true, providerSubscriptionId: true,
         createdAt: true, monitor: { select: { name: true } },
         seats: { orderBy: { createdAt: 'asc' }, select: { id: true, emailNormalized: true, status: true, startsAt: true, endsAt: true, student: { select: { fullName: true } }, batch: { select: { classId: true, class: { select: { name: true } } } } } },
         // Query memberships separately: a seat can occur in multiple batches,
@@ -118,6 +138,7 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       select: { monitorId: true, emailNormalized: true, classId: true, class: { select: { name: true } } },
     });
     const membershipByKey = new Map(memberships.map((membership) => [`${membership.monitorId}:${membership.emailNormalized}`, membership]));
+    const environment = sponsoredEnvironment();
     return batches.map((batch) => ({
       id: batch.id,
       monitorId: batch.monitorId,
@@ -133,6 +154,12 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       currentPeriodStart: batch.currentPeriodStart,
       currentPeriodEnd: batch.currentPeriodEnd,
       cancelAtPeriodEnd: batch.cancelAtPeriodEnd,
+      hasRecurringBilling: batch.environment === environment &&
+        batch.billingInterval === recurringBatch.billingInterval &&
+        batch.billingType === recurringBatch.billingType &&
+        Boolean(batch.providerSubscriptionId) &&
+        !batch.cancelAtPeriodEnd &&
+        recurringBatch.status.in.includes(batch.status),
       checkoutUrl: batch.checkoutUrl,
       createdAt: batch.createdAt,
       seats: batch.seats.map((seat) => {

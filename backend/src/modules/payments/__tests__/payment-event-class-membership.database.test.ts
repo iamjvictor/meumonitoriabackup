@@ -80,3 +80,41 @@ test('lote sem turma segue igual e assento mostra className quando há turma', {
     assert.ok(seats.length >= 2 && seats.every((seat: { className: string | null }) => seat.className === withClass.cls!.name), JSON.stringify(listing).slice(0, 400));
   } finally { await none.cleanup(); await withClass.cleanup(); }
 });
+
+test('renovação mensal começa no fim da vaga paga de cada aluno, no mesmo ambiente', { skip: !canRun }, async () => {
+  const f = await fixture({ withClass: false });
+  const ids: string[] = [];
+  try {
+    for (const [index, environment] of ['SANDBOX', 'PRODUCTION'].entries()) {
+      const reference = randomUUID();
+      const priorEnd = new Date(index === 0 ? '2026-12-20T00:00:00Z' : '2027-03-01T00:00:00Z');
+      const prior = await prisma.sponsoredSeatBatch.create({ data: {
+        teacherId: f.teacher.id, monitorId: f.monitor.id, environment, billingInterval: 'MONTHLY',
+        billingType: index === 0 ? 'CREDIT_CARD' : 'PIX', serviceMonths: 1, status: 'ACTIVE',
+        providerSubscriptionId: index === 0 ? reference : null,
+        paidAt: new Date('2026-11-20T00:00:00Z'), currentPeriodEnd: priorEnd,
+        seatCount: 1, grossPriceCents: 5990, platformAmountCents: 2995, teacherPercentage: 50, totalAmountCents: 2995,
+        externalReference: reference, idempotencyKey: reference, requestFingerprint: reference,
+        seats: { create: { emailNormalized: f.emails[0]!, status: 'PAID_UNCLAIMED', startsAt: new Date('2026-11-20T00:00:00Z'), endsAt: priorEnd } },
+      } });
+      ids.push(prior.id);
+    }
+    const repository = new PrismaSponsoredSeatBatchRepository();
+    assert.equal(await repository.hasRecurringBeneficiaries(f.monitor.id, [f.emails[0]!], 'SANDBOX'), true);
+    assert.equal(await repository.hasRecurringBeneficiaries(f.monitor.id, [f.emails[0]!], 'PRODUCTION'), false);
+    await repository.markCancelAtPeriodEnd(ids[0]!);
+    assert.equal(await repository.hasRecurringBeneficiaries(f.monitor.id, [f.emails[0]!], 'SANDBOX'), false);
+
+    await f.pay();
+    await f.pay();
+    const seats = await prisma.sponsoredSeat.findMany({ where: { batchId: f.batch.id }, orderBy: { emailNormalized: 'asc' } });
+    assert.equal(seats[0]?.startsAt?.toISOString(), '2026-12-20T00:00:00.000Z');
+    assert.equal(seats[0]?.endsAt?.toISOString(), '2027-01-20T00:00:00.000Z');
+    assert.equal(seats[1]?.startsAt?.toISOString(), '2026-12-01T00:00:00.000Z');
+    assert.equal(seats[1]?.endsAt?.toISOString(), '2027-01-01T00:00:00.000Z');
+  } finally {
+    await prisma.sponsoredSeat.deleteMany({ where: { batchId: { in: ids } } });
+    await prisma.sponsoredSeatBatch.deleteMany({ where: { id: { in: ids } } });
+    await f.cleanup();
+  }
+});

@@ -72,6 +72,29 @@ describe('roster de turmas patrocinadas', () => {
     expect(await screen.findByRole('dialog', { name: 'Editar alunos' })).toBeInTheDocument();
   });
 
+  it('seleciona alunos de um monitor e explica por que a cobrança recorrente impede a renovação', async () => {
+    const end = '2099-12-31T00:00:00Z';
+    vi.mocked(TeacherSponsoredSeatService.listSponsoredBatches).mockResolvedValue([
+      batch('pix', 'MONTHLY', [seat('a', 'a@exemplo.com', 'ACTIVE', end), seat('b', 'b@exemplo.com', 'ACTIVE', end)]),
+      { ...batch('card', 'MONTHLY', [seat('c', 'c@exemplo.com', 'ACTIVE', end)]), billingType: 'CREDIT_CARD', hasRecurringBilling: true },
+    ]);
+    render(<TeacherSponsoredClassesPage />);
+    fireEvent.click(await screen.findByText('Biologia', { selector: 'summary' }));
+    const recurring = await screen.findByRole('row', { name: /c@exemplo.com/i });
+    expect(recurring).toHaveTextContent('Cobrança recorrente no cartão');
+    expect(within(recurring).queryByRole('checkbox')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar a@exemplo.com para renovar' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar b@exemplo.com para renovar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Renovar selecionados (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Renovar acesso' });
+    expect(within(dialog).getByText(/a@exemplo.com.*vencimento/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/b@exemplo.com.*vencimento/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Calcular valor' }));
+    await waitFor(() => expect(TeacherSponsoredSeatService.quoteSponsoredBatch).toHaveBeenCalledWith({
+      monitorId: 'm1', interval: 'MONTHLY', beneficiaryEmails: ['a@exemplo.com', 'b@exemplo.com'],
+    }));
+  });
+
   it('calcula e inicia checkout para renovar individualmente o acesso expirado', async () => {
     vi.mocked(TeacherSponsoredSeatService.quoteSponsoredBatch).mockResolvedValue({ monitorId: 'm1', monitorName: 'Biologia', interval: 'ANNUAL', serviceMonths: 12, seatCount: 1, beneficiaryEmails: ['ana@exemplo.com'], grossPriceCents: 90000, platformAmountCents: 63000, totalAmountCents: 63000 } as any);
     vi.mocked(TeacherSponsoredSeatService.createSponsoredBatch).mockResolvedValue({ batchId: 'renewal-batch', amountCents: 63000, checkoutUrl: 'https://checkout.test/renewal', expiresAt: null });

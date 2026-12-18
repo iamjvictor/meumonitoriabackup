@@ -130,20 +130,16 @@ export class PaymentEventRepository {
     if (input.eventType === 'CHECKOUT_PAID' && isSponsoredAnnualPeriodAlreadyGranted(batch.billingInterval, batch.paidAt)) return { updatedRows: 1 };
     if (input.eventType === 'CHECKOUT_PAID' && batch.billingInterval === 'ANNUAL') {
       await transactionWithEmails(prisma, async (transaction) => {
+        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.monitorId}`}, 0)) IS NULL`;
         const current = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, currentPeriodEnd: true } });
         if (current.status === 'ACTIVE') return;
-        const seatPeriods = await Promise.all(batch.seats.map(async (seat) => {
-          const prior = await transaction.sponsoredSeat.findFirst({
-            where: { batch: { monitorId: batch.monitorId }, emailNormalized: seat.emailNormalized, id: { not: seat.id }, status: { in: ['PAID_UNCLAIMED', 'ACTIVE'] }, endsAt: { gt: input.occurredAt } },
-            orderBy: { endsAt: 'desc' }, select: { endsAt: true },
-          });
-          return { seatId: seat.id, ...calculateServicePeriod(input.occurredAt, prior?.endsAt ?? null, batch.serviceMonths) };
-        }));
-        for (const period of seatPeriods) await transaction.sponsoredSeat.update({ where: { id: period.seatId }, data: { status: 'PAID_UNCLAIMED', startsAt: period.startsAt, endsAt: period.endsAt } });
-        const startsAt = seatPeriods.map((period) => period.startsAt).sort((a, b) => a.getTime() - b.getTime())[0] ?? input.occurredAt;
-        const endsAt = seatPeriods.map((period) => period.endsAt).sort((a, b) => b.getTime() - a.getTime())[0] ?? calculateServicePeriod(input.occurredAt, null, batch.serviceMonths).endsAt;
+        const { startsAt, endsAt, periods } = await applySponsoredSeatPeriods(transaction, {
+          batchId: batch.id, monitorId: batch.monitorId, environment: input.environment, paidAt: input.occurredAt, serviceMonths: batch.serviceMonths,
+        });
         await transaction.sponsoredSeatBatch.update({ where: { id: batch.id }, data: { status: 'ACTIVE', paidAt: input.occurredAt, currentPeriodStart: startsAt, currentPeriodEnd: endsAt } });
-        await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: startsAt, periodEnd: endsAt, occurredAt: input.occurredAt });
+        for (const period of periods) {
+          await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
+        }
       });
       return { updatedRows: 1 };
     }
@@ -716,6 +712,7 @@ export class PaymentEventRepository {
       ?? (input.eventType === 'PAYMENT_RECEIVED' ? 'RECEIVED' : 'CONFIRMED');
 
     const result = await transactionWithEmails(prisma, async (transaction) => {
+      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sponsored-period:${input.environment}:${batch.monitorId}`}, 0)) IS NULL`;
       const currentBatch = await transaction.sponsoredSeatBatch.findUniqueOrThrow({ where: { id: batch.id }, select: { status: true, billingInterval: true, billingType: true, serviceMonths: true, paidAt: true, currentPeriodStart: true, currentPeriodEnd: true, classId: true, monitorId: true } });
       if (isSponsoredBatchTerminalForPayment(currentBatch.status, currentBatch.billingInterval, currentBatch.billingType)) {
         return { state: 'PAYMENT_TERMINAL_NO_ACCESS', accessGranted: false };
@@ -794,28 +791,6 @@ export class PaymentEventRepository {
         });
         return { state: 'SPONSORED_PAYMENT_DUPLICATE', accessGranted: true };
       }
-      if (existing && currentBatch.billingInterval === 'MONTHLY' && existing.status === 'PENDING') {
-        const period = calculateServicePeriod(paidAt, currentBatch.currentPeriodEnd, currentBatch.serviceMonths);
-        await transaction.sponsoredSeatPayment.update({ where: { id: existing.id }, data: {
-          status: requestedStatus, confirmedAt: requestedStatus === 'CONFIRMED' ? input.occurredAt : null,
-          receivedAt: requestedStatus === 'RECEIVED' ? input.occurredAt : null,
-          servicePeriodStart: period.startsAt, servicePeriodEnd: period.endsAt,
-          lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId,
-        } });
-        await transaction.sponsoredSeatBatch.update({ where: { id: batch.id }, data: {
-          status: 'ACTIVE', ...(providerSubscriptionId ? { providerSubscriptionId } : {}),
-          currentPeriodStart: period.startsAt, currentPeriodEnd: period.endsAt,
-        } });
-        await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: null, status: { not: 'REVOKED' } }, data: { status: 'PAID_UNCLAIMED', startsAt: period.startsAt, endsAt: period.endsAt } });
-        await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: { not: null }, status: { not: 'REVOKED' } }, data: { status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt } });
-        if (batchClassIsActive && currentBatch.classId) {
-          const seats = await transaction.sponsoredSeat.findMany({ where: { batchId: batch.id, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true } });
-          await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ monitorId: currentBatch.monitorId, classId: currentBatch.classId!, emailNormalized: seat.emailNormalized, studentId: seat.studentId })), skipDuplicates: true });
-        }
-        await transaction.sponsoredSeatBatch.update({ where: { id: batch.id }, data: { paidAt: input.occurredAt } });
-        await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
-        return { state: 'SPONSORED_SEAT_PAYMENT_APPLIED', accessGranted: true };
-      }
       if (isSponsoredAnnualPeriodAlreadyGranted(currentBatch.billingInterval, currentBatch.paidAt)) {
         await transaction.sponsoredSeatPayment.create({ data: {
           batchId: batch.id, environment: input.environment, providerPaymentId: input.providerPaymentId,
@@ -827,15 +802,15 @@ export class PaymentEventRepository {
         } });
         return { state: 'SPONSORED_ANNUAL_INSTALLMENT_RECORDED', accessGranted: false };
       }
-      const period = currentBatch.billingInterval === 'ANNUAL' && currentBatch.status === 'ACTIVE' && currentBatch.currentPeriodStart && currentBatch.currentPeriodEnd
-        ? { startsAt: currentBatch.currentPeriodStart, endsAt: currentBatch.currentPeriodEnd }
-        : calculateServicePeriod(paidAt, currentBatch.currentPeriodEnd, currentBatch.serviceMonths);
+      const { startsAt, endsAt, periods } = await applySponsoredSeatPeriods(transaction, {
+        batchId: batch.id, monitorId: currentBatch.monitorId, environment: input.environment, paidAt, serviceMonths: currentBatch.serviceMonths,
+      });
       const paymentData = {
         batchId: batch.id, environment: input.environment, providerPaymentId: input.providerPaymentId,
         providerCheckoutId: input.providerCheckoutId, status: requestedStatus, grossCents: valueCents,
         confirmedAt: requestedStatus === 'CONFIRMED' ? input.occurredAt : null,
         receivedAt: requestedStatus === 'RECEIVED' ? input.occurredAt : null,
-        servicePeriodStart: period.startsAt, servicePeriodEnd: period.endsAt,
+        servicePeriodStart: startsAt, servicePeriodEnd: endsAt,
         lastProviderEventAt: input.occurredAt, lastProviderEventId: input.eventId,
       };
       if (existing) await transaction.sponsoredSeatPayment.update({ where: { id: existing.id }, data: paymentData });
@@ -844,16 +819,16 @@ export class PaymentEventRepository {
         status: 'ACTIVE',
         paidAt: currentBatch.paidAt ?? input.occurredAt,
         ...(providerSubscriptionId ? { providerSubscriptionId } : {}),
-        currentPeriodStart: period.startsAt,
-        currentPeriodEnd: period.endsAt,
+        currentPeriodStart: startsAt,
+        currentPeriodEnd: endsAt,
       } });
-      await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: null, status: { not: 'REVOKED' } }, data: { status: 'PAID_UNCLAIMED', startsAt: period.startsAt, endsAt: period.endsAt } });
-      await transaction.sponsoredSeat.updateMany({ where: { batchId: batch.id, studentId: { not: null }, status: { not: 'REVOKED' } }, data: { status: 'ACTIVE', startsAt: period.startsAt, endsAt: period.endsAt } });
       if (batchClassIsActive && currentBatch.classId) {
         const seats = await transaction.sponsoredSeat.findMany({ where: { batchId: batch.id, status: { not: 'REVOKED' } }, select: { emailNormalized: true, studentId: true } });
         await transaction.monitorClassMember.createMany({ data: seats.map((seat) => ({ monitorId: currentBatch.monitorId, classId: currentBatch.classId!, emailNormalized: seat.emailNormalized, studentId: seat.studentId })), skipDuplicates: true });
       }
-      await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
+      for (const period of periods) {
+        await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: batch.id, periodStart: period.startsAt, periodEnd: period.endsAt, occurredAt: input.occurredAt });
+      }
       return { state: 'SPONSORED_SEAT_PAYMENT_APPLIED', accessGranted: true };
     });
     return { updatedRows: 1, accessGranted: result.accessGranted, state: result.state };
@@ -1160,6 +1135,40 @@ function readDate(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+async function applySponsoredSeatPeriods(
+  transaction: Prisma.TransactionClient,
+  input: { batchId: string; monitorId: string; environment: string; paidAt: Date; serviceMonths: number },
+) {
+  const seats = await transaction.sponsoredSeat.findMany({
+    where: { batchId: input.batchId, status: { not: 'REVOKED' } },
+    select: { id: true, emailNormalized: true, studentId: true, endsAt: true },
+  });
+  const fallback = calculateServicePeriod(input.paidAt, null, input.serviceMonths);
+  const periods = new Map<string, typeof fallback>();
+  for (const seat of seats) {
+    const prior = await transaction.sponsoredSeat.findFirst({
+      where: {
+        batch: { monitorId: input.monitorId, environment: input.environment },
+        id: { not: seat.id },
+        emailNormalized: seat.emailNormalized,
+        status: { in: ['ACTIVE', 'PAID_UNCLAIMED'] },
+        endsAt: { gt: input.paidAt },
+      },
+      orderBy: { endsAt: 'desc' },
+      select: { endsAt: true },
+    });
+    const end = seat.endsAt && (!prior?.endsAt || seat.endsAt > prior.endsAt) ? seat.endsAt : prior?.endsAt;
+    const period = calculateServicePeriod(input.paidAt, end ?? null, input.serviceMonths);
+    await transaction.sponsoredSeat.update({
+      where: { id: seat.id },
+      data: { ...period, status: seat.studentId ? 'ACTIVE' : 'PAID_UNCLAIMED' },
+    });
+    periods.set(period.startsAt.toISOString(), period);
+  }
+  const ordered = [...periods.values()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+  return { startsAt: ordered[0]?.startsAt ?? fallback.startsAt, endsAt: ordered.at(-1)?.endsAt ?? fallback.endsAt, periods: ordered };
 }
 
 function addOneMonth(date: Date) {

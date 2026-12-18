@@ -107,13 +107,15 @@ type EditModalTab = 'emails' | 'students';
 export function TeacherSponsoredClassesPage() {
   const [renewalTarget, setRenewalTarget] = useState<{
     batch: SponsoredSeatBatch;
-    email: string;
+    seats: SponsoredSeat[];
+    classId?: string;
     interval: SponsoredSeatInterval;
     billingType: SponsoredSeatBillingType;
     quote: SponsoredBatchQuote | null;
     busy: boolean;
     error: string | null;
   } | null>(null);
+  const [renewalSelection, setRenewalSelection] = useState<Record<string, string[]>>({});
   const [monitors, setMonitors] = useState<TeacherMonitor[]>([]);
   const [batches, setBatches] = useState<SponsoredSeatBatch[]>([]);
   const [monitorId, setMonitorId] = useState('');
@@ -502,6 +504,10 @@ export function TeacherSponsoredClassesPage() {
     }
   };
 
+  const openRenewal = (batch: SponsoredSeatBatch, seats: SponsoredSeat[], classId?: string) => {
+    setRenewalTarget({ batch, seats, classId, interval: batch.interval, billingType: batch.billingType, quote: null, busy: false, error: null });
+  };
+
   const quoteRenewal = async () => {
     if (!renewalTarget) return;
     setRenewalTarget((current) =>
@@ -511,7 +517,8 @@ export function TeacherSponsoredClassesPage() {
       const quoteResult = await TeacherSponsoredSeatService.quoteSponsoredBatch({
         monitorId: renewalTarget.batch.monitorId,
         interval: renewalTarget.interval,
-        beneficiaryEmails: [renewalTarget.email],
+        beneficiaryEmails: renewalTarget.seats.map((seat) => seat.email),
+        ...(renewalTarget.classId ? { classId: renewalTarget.classId } : {}),
       });
       setRenewalTarget((current) => (current ? { ...current, quote: quoteResult, busy: false } : current));
     } catch (cause) {
@@ -531,7 +538,8 @@ export function TeacherSponsoredClassesPage() {
         monitorId: renewalTarget.batch.monitorId,
         interval: renewalTarget.interval,
         billingType: renewalTarget.billingType,
-        beneficiaryEmails: [renewalTarget.email],
+        beneficiaryEmails: renewalTarget.seats.map((seat) => seat.email),
+        ...(renewalTarget.classId ? { classId: renewalTarget.classId } : {}),
         expectedTotalAmountCents: renewalTarget.quote.totalAmountCents,
       });
       window.location.assign(result.checkoutUrl);
@@ -1353,6 +1361,11 @@ export function TeacherSponsoredClassesPage() {
                   { batch: SponsoredSeatBatch; seat: SponsoredSeatBatch['seats'][number] }
                 >();
                 const now = Date.now();
+                const recurringEmails = new Set(
+                  monitorBatches.filter((batch) => batch.hasRecurringBilling).flatMap((batch) =>
+                    batch.seats.filter((seat) => seat.status !== 'REVOKED').map((seat) => seat.email.trim().toLowerCase()),
+                  ),
+                );
                 const editableBatchByEmail = new Map<string, SponsoredSeatBatch>();
                 for (const batch of visibleBatches) {
                   for (const seat of batch.seats) {
@@ -1642,16 +1655,34 @@ export function TeacherSponsoredClassesPage() {
                           </p>
                         ) : (
                           <div className="space-y-4 p-4 sm:p-5">
-                            {[...studentGroups.entries()].map(([groupId, group]) => (
+                            {[...studentGroups.entries()].map(([groupId, group]) => {
+                              const selectionKey = `${monitor.id}:${groupId}:${selectedFilter}`;
+                              const selectedIds = renewalSelection[selectionKey] ?? [];
+                              const canSelect = (seat: SponsoredSeat) =>
+                                Boolean(seat.endsAt) &&
+                                ['ACTIVE', 'CANCEL_PENDING', 'PAID_UNCLAIMED', 'EXPIRED'].includes(seat.status) &&
+                                !recurringEmails.has(seat.email.trim().toLowerCase()) &&
+                                !editableBatchByEmail.has(seat.email.trim().toLowerCase());
+                              const selected = group.students.filter(({ seat }) => selectedIds.includes(seat.id) && canSelect(seat));
+                              const classId = activeClasses.some((item) => item.id === groupId) ? groupId : undefined;
+                              return (
                               <section
                                 key={groupId}
                                 className="overflow-hidden rounded-2xl border border-[#0F2942]/12 bg-white"
                               >
-                                <div className="flex items-center justify-between gap-2 border-b border-[#0F2942]/10 bg-[#F8F5EE] px-4 py-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#0F2942]/10 bg-[#F8F5EE] px-4 py-2.5">
                                   <h3 className="text-sm font-bold text-[#0F2942]">{group.label}</h3>
                                   <span className="text-xs font-bold tabular-nums text-[#0F2942]/60">
                                     ({group.students.length})
                                   </span>
+                                  {selected.length > 0 && (
+                                    <Button variant="accent" size="sm" onClick={() => {
+                                      const first = selected[0];
+                                      if (first) openRenewal(first.batch, selected.map(({ seat }) => seat), classId);
+                                    }}>
+                                      Renovar selecionados ({selected.length})
+                                    </Button>
+                                  )}
                                 </div>
 
                                 <div className="overflow-x-auto">
@@ -1719,6 +1750,27 @@ export function TeacherSponsoredClassesPage() {
                                               <span className="block break-all font-semibold text-[#0F2942]">
                                                 {seat.email}
                                               </span>
+                                              {recurringEmails.has(seat.email.trim().toLowerCase()) ? (
+                                                <span className="mt-1 block text-xs text-[#0F2942]/70">
+                                                  Cobrança recorrente no cartão. Renovação manual indisponível.
+                                                </span>
+                                              ) : canSelect(seat) && (
+                                                <label className="mt-1 flex items-center gap-2 text-xs text-[#0F2942]/80">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={selectedIds.includes(seat.id)}
+                                                    aria-label={`Selecionar ${seat.email} para renovar`}
+                                                    onChange={(event) => {
+                                                      const checked = event.target.checked;
+                                                      setRenewalSelection((current) => {
+                                                        const ids = current[selectionKey] ?? [];
+                                                        return { ...current, [selectionKey]: checked ? [...ids, seat.id] : ids.filter((id) => id !== seat.id) };
+                                                      });
+                                                    }}
+                                                  />
+                                                  Selecionar para renovar
+                                                </label>
+                                              )}
                                               {seat.studentName && (
                                                 <span className="mt-0.5 block text-xs text-[#0F2942]/60">
                                                   {seat.studentName}
@@ -1746,21 +1798,11 @@ export function TeacherSponsoredClassesPage() {
                                                       ? 'Aguardando pagamento'
                                                       : 'Data indisponível'}
                                                 </span>
-                                                {isExpired && seat.status !== 'REVOKED' && !editableBatch && (
+                                                {isExpired && canSelect(seat) && (
                                                   <Button
                                                     variant="accent"
                                                     size="sm"
-                                                    onClick={() =>
-                                                      setRenewalTarget({
-                                                        batch,
-                                                        email: seat.email,
-                                                        interval: batch.interval,
-                                                        billingType: batch.billingType,
-                                                        quote: null,
-                                                        busy: false,
-                                                        error: null,
-                                                      })
-                                                    }
+                                                    onClick={() => openRenewal(batch, [seat], classId)}
                                                   >
                                                     Comprar novamente
                                                   </Button>
@@ -1836,7 +1878,8 @@ export function TeacherSponsoredClassesPage() {
                                   </table>
                                 </div>
                               </section>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -1963,16 +2006,26 @@ export function TeacherSponsoredClassesPage() {
             <>
               <ModalHeader
                 titleId="sponsored-renewal-title"
-                eyebrow={<Badge variant="espresso">Compra individual</Badge>}
+                eyebrow={<Badge variant="espresso">Vagas patrocinadas</Badge>}
                 title="Renovar acesso"
-                subtitle={`${renewalTarget.email} · ${renewalTarget.batch.monitorName}`}
+                subtitle={renewalTarget.batch.monitorName}
                 onClose={() => setRenewalTarget(null)}
                 closeDisabled={renewalTarget.busy}
               />
               <ModalBody>
                 <p className="text-xs leading-relaxed text-[#D2C2AE]">
-                  Será criada uma nova compra individual para este aluno.
+                  O novo período começa no vencimento vigente. Para acessos já vencidos, começa após a confirmação do pagamento.
                 </p>
+                <div className="text-sm text-[#F5F1E8]">
+                  <p>Turma: {classesByMonitor[renewalTarget.batch.monitorId]?.find((item) => item.id === renewalTarget.classId)?.name ?? 'Sem turma'}</p>
+                  <ul className="mt-2 max-h-40 list-disc space-y-1 overflow-auto pl-5">
+                    {renewalTarget.seats.map((seat) => (
+                      <li key={seat.id} className="break-all">
+                        {seat.email}{seat.endsAt ? ` · vencimento: ${formatDate(seat.endsAt)}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
 
                 <fieldset>
                   <legend className="mb-2 text-sm font-bold text-[#F5F1E8]">Período</legend>

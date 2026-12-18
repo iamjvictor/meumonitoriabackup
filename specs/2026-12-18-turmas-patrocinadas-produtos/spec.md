@@ -6,7 +6,7 @@
 - `MonitorClassController` e `MonitorClassRepository` verificam papel de professor e propriedade. A associação corrente é única por monitor e e-mail normalizado. Arquivar remove a associação corrente e desvincula lotes ainda não pagos sem revogar acesso. Uma vaga paga pode aguardar vínculo do aluno.
 - `CreateSponsoredSeatBatchUseCase` aceita monitor próprio publicado, valida turma do mesmo monitor, calcula preço no servidor, exige o total esperado no checkout e usa chave idempotente e impressão da seleção. Monitor custa ao patrocinador 2.995 centavos por vaga/mês ou 28.752 por vaga/ano (parte da plataforma). Pix avulso; cartão mensal recorrente para o lote; cartão anual com pagamento à vista ou opção de parcelamento. O comprador é o professor e o fluxo não transfere split.
 - `SponsoredSeatBatch`, membros, convite, resgate e projeção de acesso têm referências a monitor. O pagamento pode estender o período de uma vaga paga para o mesmo e-mail/monitor. A renovação automática está vinculada ao lote no provedor, e o cancelamento é do lote. A confirmação do checkout não equivale a pagamento em todos os modos.
-- Cursos possuem checkout individual e `VideoCourseEnrollment`; a área do aluno exige curso publicado e matrícula ativa, não revogada e dentro da vigência. O preço de vitrine é 8.990/86.304 centavos e a parte da plataforma é 2.697/25.891. Isso não determina quanto o professor paga por patrocínio nem suas modalidades. Usar o monitor vinculado como identidade de curso concederia ou exibiria o produto errado.
+- Cursos possuem checkout individual e `VideoCourseEnrollment`; a área do aluno exige curso publicado e matrícula ativa, não revogada e dentro da vigência. O preço de vitrine é 8.990/86.304 centavos e a parte da plataforma é 2.697/25.891. A tabela aprovada de 16/12 e o checkout individual comprovam Pix avulso, cartão mensal recorrente e cartão anual à vista ou até 12 parcelas para venda direta. O histórico e as specs consultados não definem preço nem métodos para o patrocínio de curso. Usar o monitor vinculado como identidade de curso concederia ou exibiria o produto errado.
 - O checkout direto de curso filtra publicação, visibilidade e professor ativo. A compra patrocinada de monitor usa outra regra. O histórico de lotes atual filtra pelo professor e não filtra pelo ambiente, embora as notificações do gateway carreguem ambiente. O novo fluxo deve isolar dados operacionais por ambiente, com auditoria da transição dos lotes legados.
 
 ## Requisitos e fluxos
@@ -21,7 +21,7 @@
 ## Decisões em aberto
 
 - **Curso patrocinado:** confirmar preço por período, Pix/cartão/recorrência, e elegibilidade de curso oculto, professor com conta de recebimento indisponível e curso fora da vitrine. A tabela pública resolve preço de venda, não o preço desta operação. O produto deve permanecer indisponível para patrocínio até existir regra confirmada e concessão de matrícula testada.
-- **Renovação:** confirmar se seleção pode misturar turmas e se será permitido renovar antecipadamente fora de um lote recorrente. Confirmar o tratamento de um aluno já coberto por recorrência coletiva, pois substituir essa recorrência para um membro sem atingir os demais é uma operação nova. Recomenda-se cotação de um produto por confirmação, sem criar recorrência adicional sobre membro já coberto.
+- **Renovação (decisão de 18/12):** o novo período soma ao fim da vaga paga vigente de cada aluno. Alunos com cobrança recorrente no cartão para o produto não podem ser selecionados, e a API deve validar a regra na cotação e no checkout. A primeira etapa limita cada seleção a uma turma de um monitor por confirmação. A mistura de turmas permanece em aberto.
 - **Escopo das turmas:** uma turma por produto preserva o modelo existente. Se a intenção é que uma mesma turma conceda simultaneamente curso e monitor, confirmar a semântica e a cobrança em separado antes de ativar esse fluxo.
 
 ## Critérios de aceite
@@ -42,3 +42,7 @@
 2. Corrigir a projeção exibida no monitor e ampliar testes dos estados com dados legados. Nenhuma alteração comercial nesta etapa.
 3. Após as decisões, implementar turmas e catálogo de cursos, contrato e schema aditivos, depois o ciclo completo de checkout, evento, convite, resgate, matrícula e revogação. Cobrir banco local, Fastify por injeção e provedor falso.
 4. Validar a seleção e a revisão por turma e produto, com Vitest e testes de integração. Sem compra real, deploy ou migração de banco compartilhado.
+
+## Validação da renovação de monitor
+
+O professor pode selecionar alunos da mesma turma e revisar monitor, turma, destinatários, vencimentos, plano, método e valor. O serviço bloqueia alunos de lotes recorrentes para o mesmo monitor no ambiente atual. A confirmação do pagamento calcula vigência por vaga e serializa pagamentos do mesmo monitor e ambiente antes de consultar períodos anteriores. O teste em PostgreSQL local cobre dois vencimentos distintos, reenvio do evento, isolamento por ambiente e cancelamento da recorrência. A suíte focada de frontend passou 50 testes e a seleção de backend passou 40 testes, com um cenário condicional ignorado.
