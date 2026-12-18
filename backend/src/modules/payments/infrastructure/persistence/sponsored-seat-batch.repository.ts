@@ -115,7 +115,7 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
   }
 
   async findBatchForEditing(teacherUserId: string, batchId: string) {
-    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { id: batchId, environment: sponsoredEnvironment(), teacher: { userId: teacherUserId } }, select: { id: true, monitorId: true, courseId: true, classId: true, billingInterval: true, billingType: true, status: true, providerCheckoutId: true, paidAt: true } });
+    const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { id: batchId, environment: sponsoredEnvironment(), teacher: { userId: teacherUserId }, renewalOrderId: null }, select: { id: true, monitorId: true, courseId: true, classId: true, billingInterval: true, billingType: true, status: true, providerCheckoutId: true, paidAt: true } });
     return batch ? { id: batch.id, monitorId: batch.monitorId, courseId: batch.courseId, classId: batch.classId, interval: batch.billingInterval as 'MONTHLY' | 'ANNUAL', billingType: batch.billingType as 'PIX' | 'CREDIT_CARD', status: batch.status, providerCheckoutId: batch.providerCheckoutId, paidAt: batch.paidAt } : null;
   }
 
@@ -147,7 +147,7 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       where: { teacherId: teacher.id, environment: sponsoredEnvironment() },
       orderBy: { createdAt: 'desc' },
       select: {
-        id: true, monitorId: true, courseId: true, billingInterval: true, billingType: true, serviceMonths: true, status: true, seatCount: true, paidAt: true,
+        id: true, monitorId: true, courseId: true, renewalOrderId: true, billingInterval: true, billingType: true, serviceMonths: true, status: true, seatCount: true, paidAt: true,
         grossPriceCents: true, platformAmountCents: true, totalAmountCents: true,
         currentPeriodStart: true, currentPeriodEnd: true, cancelAtPeriodEnd: true, checkoutUrl: true,
         environment: true, providerSubscriptionId: true,
@@ -173,6 +173,7 @@ export class PrismaSponsoredSeatBatchRepository implements SponsoredSeatBatchRep
       id: batch.id,
       monitorId: batch.monitorId,
       ...(batch.courseId ? { courseId: batch.courseId } : {}),
+      ...(batch.renewalOrderId ? { renewalOrderId: batch.renewalOrderId } : {}),
       monitorName: batch.course?.title ?? batch.monitor?.name,
       interval: batch.billingInterval,
       billingType: batch.billingType,

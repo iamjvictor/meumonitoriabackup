@@ -1,4 +1,5 @@
 import { observedPaymentSplitWhere } from './observed-payment-split.js';
+import { addMonths, calculateServicePeriod } from '../../domain/sponsored-service-period.js';
 import { findRemainingPaidAccess, findRemainingSponsoredAccess, lockAccessProjection } from './payment-access-projection.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma.js';
@@ -116,7 +117,7 @@ export class PaymentEventRepository {
 
   private async applySponsoredCheckoutEvent(input: { environment: string; eventId: string; eventType: string; occurredAt: Date }, providerCheckoutId: string, nextStatus: string): Promise<CheckoutEventResult> {
     const batch = await prisma.sponsoredSeatBatch.findFirst({ where: { environment: input.environment, providerCheckoutId }, select: { id: true, status: true, billingInterval: true, billingType: true, serviceMonths: true, monitorId: true, courseId: true, paidAt: true, classId: true, seats: { select: { id: true, emailNormalized: true } } } });
-    if (!batch) return { updatedRows: 0 };
+    if (!batch) return this.applyRenewalOrderCheckoutEvent(input, providerCheckoutId);
     if (['ACTIVE', 'CANCELLED', 'EXPIRED'].includes(batch.status) && nextStatus === 'ACTIVE') return { updatedRows: 1 };
     if (batch.status === 'ACTIVE' && nextStatus !== 'PAID') return { updatedRows: 1 };
     if (input.eventType === 'CHECKOUT_CREATED') {
@@ -363,6 +364,11 @@ export class PaymentEventRepository {
     }
     const externalReference = readString(subscriptionPayload.externalReference) ?? paymentExternalReference;
     if (!providerSubscriptionId && !externalReference && !paymentId) return { updatedRows: 0 };
+
+    const renewalOrder = !providerSubscriptionId
+      ? await this.findRenewalOrder(input.environment, { externalReference, providerPaymentId: paymentId })
+      : null;
+    if (renewalOrder) return this.revokeRenewalOrder(renewalOrder.id, input, paymentId);
 
     const sponsoredBatch = await prisma.sponsoredSeatBatch.findFirst({
       where: { environment: input.environment, OR: [
@@ -698,6 +704,91 @@ export class PaymentEventRepository {
     await purchaseEmails.enqueuePendingPaidEmails(transaction, common);
   }
 
+  private async findRenewalOrder(environment: string, refs: { externalReference?: string; providerCheckoutId?: string; providerPaymentId?: string }) {
+    const or = [
+      ...(refs.externalReference ? [{ externalReference: refs.externalReference }] : []),
+      ...(refs.providerCheckoutId ? [{ providerCheckoutId: refs.providerCheckoutId }] : []),
+      ...(refs.providerPaymentId ? [{ providerPaymentId: refs.providerPaymentId }] : []),
+    ];
+    if (!or.length) return null;
+    return prisma.sponsoredRenewalOrder.findFirst({ where: { environment, OR: or }, select: { id: true } });
+  }
+
+  private async applyRenewalOrderCheckoutEvent(input: { environment: string; eventId: string; eventType: string; occurredAt: Date }, providerCheckoutId: string): Promise<CheckoutEventResult> {
+    const order = await prisma.sponsoredRenewalOrder.findFirst({ where: { environment: input.environment, providerCheckoutId }, select: { id: true } });
+    if (!order) return { updatedRows: 0 };
+    if (input.eventType === 'CHECKOUT_PAID') {
+      await this.grantRenewalOrder(order.id, input);
+      return { updatedRows: 1 };
+    }
+    const nextStatus = input.eventType === 'CHECKOUT_CREATED' ? 'CHECKOUT_PENDING'
+      : input.eventType === 'CHECKOUT_CANCELED' ? 'CANCELLED'
+        : input.eventType === 'CHECKOUT_EXPIRED' ? 'EXPIRED' : null;
+    if (!nextStatus) return { updatedRows: 0 };
+    await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.sponsoredRenewalOrder.updateMany({ where: { id: order.id, paidAt: null, status: { notIn: ['ACTIVE', 'CANCELLED', 'EXPIRED', 'REVOKED'] } }, data: { status: nextStatus } });
+      if (updated.count) await transaction.sponsoredSeatBatch.updateMany({ where: { renewalOrderId: order.id, paidAt: null, status: { notIn: ['ACTIVE', 'CANCELLED', 'EXPIRED', 'REVOKED'] } }, data: { status: nextStatus } });
+    });
+    return { updatedRows: 1 };
+  }
+
+  /**
+   * Ativa todos os lotes filhos do pedido numa única transação: ou todos os alunos
+   * ganham o novo período, ou nenhum. O pedido pago (paidAt) torna o webhook
+   * repetido inofensivo, e cada aluno estende a partir do próprio vencimento.
+   */
+  private async grantRenewalOrder(orderId: string, input: { environment: string; eventId: string; occurredAt: Date; providerPaymentId?: string }): Promise<'GRANTED' | 'ALREADY_GRANTED' | 'NOT_GRANTABLE'> {
+    return transactionWithEmails(prisma, async (transaction) => {
+      await transaction.$queryRaw`SELECT id FROM sponsored_renewal_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+      const order = await transaction.sponsoredRenewalOrder.findUniqueOrThrow({ where: { id: orderId }, select: { status: true, paidAt: true, providerPaymentId: true } });
+      if (order.paidAt) return 'ALREADY_GRANTED' as const;
+      if (order.status === 'REVOKED') return 'NOT_GRANTABLE' as const;
+      const children = await transaction.sponsoredSeatBatch.findMany({
+        where: { renewalOrderId: orderId },
+        orderBy: { id: 'asc' },
+        select: { id: true, paidAt: true, classId: true, monitorId: true, courseId: true, serviceMonths: true },
+      });
+      const productLocks = [...new Set(children.map((child) => `sponsored-period:${input.environment}:${child.courseId ?? child.monitorId}`))].sort();
+      for (const lock of productLocks) await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0)) IS NULL`;
+      for (const child of children) {
+        if (child.paidAt) continue;
+        const { startsAt, endsAt, periods } = await applySponsoredSeatPeriods(transaction, {
+          batchId: child.id, monitorId: child.monitorId, courseId: child.courseId, environment: input.environment, paidAt: input.occurredAt, serviceMonths: child.serviceMonths,
+        });
+        const classIsActive = await lockSponsoredBatchClass(transaction, child.id, child.classId);
+        await transaction.sponsoredSeatBatch.update({ where: { id: child.id }, data: { status: 'ACTIVE', paidAt: input.occurredAt, currentPeriodStart: startsAt, currentPeriodEnd: endsAt } });
+        if (classIsActive && child.classId) await addSponsoredClassMembers(transaction, child.id, { classId: child.classId, monitorId: child.monitorId, courseId: child.courseId });
+        for (const period of periods) {
+          await this.sponsoredEmails?.enqueuePaidSeatInvitations(transaction, { batchId: child.id, periodStart: period.startsAt, periodEnd: period.endsAt, seatIds: period.seatIds, occurredAt: input.occurredAt });
+        }
+      }
+      await transaction.sponsoredRenewalOrder.update({ where: { id: orderId }, data: {
+        status: 'ACTIVE', paidAt: input.occurredAt,
+        ...(input.providerPaymentId && !order.providerPaymentId ? { providerPaymentId: input.providerPaymentId } : {}),
+      } });
+      return 'GRANTED' as const;
+    });
+  }
+
+  private async revokeRenewalOrder(orderId: string, input: { environment: string; eventId: string; eventType: string; occurredAt: Date }, providerPaymentId: string | undefined): Promise<SubscriptionEventResult> {
+    const isAccessRevoked = ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL'].includes(input.eventType);
+    if (!isAccessRevoked) return { updatedRows: 0 };
+    await transactionWithEmails(prisma, async (transaction) => {
+      await transaction.$queryRaw`SELECT id FROM sponsored_renewal_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+      const order = await transaction.sponsoredRenewalOrder.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+      if (order.status === 'REVOKED') return;
+      const children = await transaction.sponsoredSeatBatch.findMany({ where: { renewalOrderId: orderId }, select: { id: true } });
+      await transaction.sponsoredRenewalOrder.update({ where: { id: orderId }, data: { status: 'REVOKED', revokedAt: input.occurredAt, ...(providerPaymentId ? { providerPaymentId } : {}) } });
+      await transaction.sponsoredSeatBatch.updateMany({ where: { renewalOrderId: orderId }, data: { status: 'REVOKED', cancelledAt: input.occurredAt } });
+      await transaction.sponsoredSeat.updateMany({ where: { batchId: { in: children.map((child) => child.id) }, status: { in: ['ACTIVE', 'PAID_UNCLAIMED'] } }, data: { status: 'REVOKED', accessRevokedAt: input.occurredAt, endsAt: input.occurredAt } });
+      const kind: SponsoredTeacherNoticeKind = input.eventType === 'PAYMENT_REFUNDED' ? 'REFUNDED' : 'CHARGEBACK';
+      for (const child of children) {
+        await this.sponsoredEmails?.enqueueTeacherNotice(transaction, { batchId: child.id, kind, eventKey: `${kind.toLowerCase()}:${providerPaymentId ?? input.eventId}`, occurredAt: input.occurredAt });
+      }
+    });
+    return { updatedRows: 1 };
+  }
+
   private async applySponsoredPaymentEvent(input: {
     environment: string; eventId: string; eventType: string; occurredAt: Date;
     providerPaymentId: string; externalReference?: string; providerCheckoutId?: string; payment: Record<string, unknown>;
@@ -851,6 +942,11 @@ export class PaymentEventRepository {
     const providerCheckoutId = readString(payment.checkoutSession) ?? readString(payment.checkoutId);
     const paymentSubscriptionId = readString(payment.subscription);
     console.log('Correlação de pagamento Asaas iniciada', { event: 'payments.payment_correlation_started', eventId: input.eventId, eventType: input.eventType, providerPaymentId, externalReference, providerCheckoutId });
+    const renewalOrder = await this.findRenewalOrder(input.environment, { externalReference, providerCheckoutId, providerPaymentId });
+    if (renewalOrder) {
+      const granted = await this.grantRenewalOrder(renewalOrder.id, { ...input, providerPaymentId });
+      return { updatedRows: 1, accessGranted: granted === 'GRANTED', state: granted === 'GRANTED' ? 'SPONSORED_RENEWAL_GRANTED' : 'SPONSORED_PAYMENT_DUPLICATE' };
+    }
     const sponsoredResult = await this.applySponsoredPaymentEvent({ ...input, providerPaymentId, externalReference, providerCheckoutId, payment });
     if (sponsoredResult) return sponsoredResult;
     const order = await prisma.paymentOrder.findFirst({
@@ -1201,22 +1297,9 @@ function addOneMonth(date: Date) {
   return addMonths(date, 1);
 }
 
-export function calculateServicePeriod(start: Date, existingPeriodEnd: Date | null, serviceMonths: number) {
-  if (!Number.isInteger(serviceMonths) || serviceMonths <= 0) throw new Error('SERVICE_MONTHS_MUST_BE_POSITIVE');
-  const startsAt = existingPeriodEnd && existingPeriodEnd > start ? new Date(existingPeriodEnd) : new Date(start);
-  return { startsAt, endsAt: addMonths(startsAt, serviceMonths) };
-}
-
-function addMonths(date: Date, months: number) {
-  const result = new Date(date);
-  const day = result.getUTCDate();
-  result.setUTCDate(1);
-  result.setUTCMonth(result.getUTCMonth() + months);
-  const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
-  result.setUTCDate(Math.min(day, lastDay));
-  return result;
-}
 
 export function shouldPreserveDetachedCancellation(status: string, providerSubscriptionId: string | null): boolean {
   return status === 'CANCEL_PENDING' && !providerSubscriptionId;
 }
+
+export { calculateServicePeriod };

@@ -13,6 +13,8 @@ export async function paymentsRoutes(app: FastifyInstance, controller: PaymentsC
   if (sponsoredSeatController) {
     app.post('/payments/teacher-sponsored-batches/quote', { onRequest: authMiddleware }, sponsoredSeatController.quote.bind(sponsoredSeatController));
     app.post('/payments/teacher-sponsored-batches', { onRequest: authMiddleware }, sponsoredSeatController.create.bind(sponsoredSeatController));
+    app.post('/payments/teacher-sponsored-renewals/quote', { onRequest: authMiddleware }, sponsoredSeatController.renewalQuote.bind(sponsoredSeatController));
+    app.post('/payments/teacher-sponsored-renewals', { onRequest: authMiddleware }, sponsoredSeatController.renewalCreate.bind(sponsoredSeatController));
     app.get('/teachers/me/sponsored-courses', { onRequest: authMiddleware }, sponsoredSeatController.courses.bind(sponsoredSeatController));
     app.get('/teachers/me/sponsored-batches', { onRequest: authMiddleware }, sponsoredSeatController.list.bind(sponsoredSeatController));
     app.put('/teachers/me/sponsored-batches/:batchId', { onRequest: authMiddleware }, sponsoredSeatController.update.bind(sponsoredSeatController));
