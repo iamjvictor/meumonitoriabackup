@@ -53,6 +53,7 @@ class TextLayerAnalysis:
     native_text_chars: int
     ocr_enabled: bool
     force_backend_text: bool
+    largest_page_area_points: float = 0
 
     def with_explicit_ocr_option(self, enable_ocr: bool) -> "TextLayerAnalysis":
         if not enable_ocr:
@@ -133,17 +134,20 @@ def analyze_pdf_text_layer(
     try:
         document = pdf_document_factory(str(input_path))
         page_texts: list[str] = []
+        largest_page_area = 0.0
         for page_index in range(len(document)):
             page = document[page_index]
             text_page = None
             try:
+                width, height = page.get_size()
+                largest_page_area = max(largest_page_area, width * height)
                 text_page = page.get_textpage()
                 page_texts.append(text_page.get_text_range() or "")
             finally:
                 if text_page is not None:
                     _close_pdf_resource(text_page)
                 _close_pdf_resource(page)
-        return classify_native_text_pages(page_texts)
+        return replace(classify_native_text_pages(page_texts), largest_page_area_points=largest_page_area)
     except Exception:
         return classify_native_text_pages([])
     finally:
@@ -269,7 +273,7 @@ class RealDoclingParser:
                 from ocr_intervals import FileCheckpoints, OCRIntervals, interval_size
                 intervals = OCRIntervals(
                     checkpoints=FileCheckpoints(Path(temp_dir)), scope="http-request",
-                    batch_pages=interval_size(), stage=self._log,
+                    batch_pages=interval_size(text_analysis.largest_page_area_points), stage=self._log,
                 ).convert(
                     input_path, page_count=text_analysis.page_count,
                     force_backend_text=text_analysis.force_backend_text, review_threshold=self._review_threshold,

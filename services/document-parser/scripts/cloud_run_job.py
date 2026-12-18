@@ -172,7 +172,8 @@ def convert_real(
 
     def convert_intervals(input_path: Path, analysis: Any, *, review_threshold: float | None = None) -> Any:
         converter = OCRIntervals(
-            checkpoints=checkpoints, scope=_fingerprint(config), batch_pages=interval_size(),
+            checkpoints=checkpoints, scope=_fingerprint(config),
+            batch_pages=interval_size(analysis.largest_page_area_points),
             stage=stage, deadline=started + DEFAULT_TIMEOUT_SECONDS,
         )
         return converter.convert(

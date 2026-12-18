@@ -18,6 +18,8 @@ from typing import Any, Callable
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
 CHECKPOINT_VERSION = "docling-ocr-interval-v1"
 DEFAULT_BATCH_PAGES = 4
+# At 144 DPI this area corresponds to 16 million pixels before model allocations.
+OCR_INTERVAL_AREA_BUDGET_POINTS = 4_000_000
 DEFAULT_TIMEOUT_SECONDS = 1740
 
 
@@ -333,13 +335,16 @@ class OCRIntervals:
         return IntervalResult(combined, confidence)
 
 
-def interval_size() -> int:
+def interval_size(largest_page_area_points: float = 0) -> int:
     try:
         pages = int(os.getenv("DOCUMENT_PARSER_OCR_BATCH_PAGES", str(DEFAULT_BATCH_PAGES)))
     except ValueError as error:
         raise IntervalError("OCR_INTERVAL_INVALID_CONFIGURATION") from error
     if not 1 <= pages <= 8:
         raise IntervalError("OCR_INTERVAL_INVALID_CONFIGURATION")
+    if largest_page_area_points > 0:
+        area_bound = max(1, int(OCR_INTERVAL_AREA_BUDGET_POINTS // largest_page_area_points))
+        return min(pages, area_bound)
     return pages
 
 

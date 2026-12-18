@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -12,12 +13,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from PIL import Image
 from docling_core.types.doc import DocItemLabel, DoclingDocument
 
-from ocr_intervals import FileCheckpoints, IntervalError, IntervalResult, OCRIntervals, ObjectCheckpoints
+from ocr_intervals import FileCheckpoints, IntervalError, IntervalResult, OCRIntervals, ObjectCheckpoints, interval_size
 from run_mineru import normalize_content_list
 from visual_asset_export import export_visual_assets
 
 
 class OCRIntervalTests(unittest.TestCase):
+    def test_large_slide_uses_one_page_without_changing_regular_pdf_batch_size(self):
+        from docling_http_service import analyze_pdf_text_layer
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"DOCUMENT_PARSER_OCR_BATCH_PAGES": "4"}):
+            source = Path(directory) / "slide.pdf"
+            Image.new("RGB", (2560, 1440), "white").save(source, resolution=72)
+            analysis = analyze_pdf_text_layer(source)
+            self.assertEqual(analysis.largest_page_area_points, 2560 * 1440)
+            self.assertEqual(interval_size(analysis.largest_page_area_points), 1)
+            self.assertEqual(interval_size(612 * 792), 4)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -40,6 +52,7 @@ class OCRIntervalTests(unittest.TestCase):
             prov = ProvenanceItem(page_no=page, bbox=BoundingBox(l=10, t=10, r=20, b=20), charspan=(0, 5))
             document.add_text(label=DocItemLabel.TEXT, text=f"Página {page}", prov=prov)
             if page == 3:
+                document.add_text(label=DocItemLabel.FORMULA, text=r"P V = n R T", prov=prov)
                 picture = document.add_picture(image=ImageRef.from_pil(Image.new("RGB", (10, 10), "red"), dpi=72), prov=prov)
                 caption = document.add_text(label=DocItemLabel.CAPTION, text="Figura", parent=picture, prov=prov)
                 picture.captions.append(caption.get_ref())
@@ -73,6 +86,8 @@ class OCRIntervalTests(unittest.TestCase):
         layout = normalize_content_list(document)
         indexed_items = [item["externalIndex"] for page in layout["pages"] for item in page["elements"]]
         self.assertEqual(indexed_items, sorted(set(indexed_items)))
+        formula = next(item for item in document.texts if item.label == DocItemLabel.FORMULA)
+        self.assertEqual((formula.text, formula.prov[0].page_no), ("P V = n R T", 3))
         self.assertEqual(document.tables[0].prov[0].page_no, 3)
         self.assertEqual(document.tables[0].data.table_cells[0].text, "conteúdo")
         self.assertEqual(document.pictures[0].captions[0].resolve(document).text, "Figura")
