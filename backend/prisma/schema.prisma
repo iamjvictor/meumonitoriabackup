@@ -63,6 +63,7 @@ model Teacher {
   questionAiGenerations            QuestionAiGeneration[]
   retrievalEvalCases               RetrievalEvalCase[]
   sponsoredSeatBatches             SponsoredSeatBatch[]
+  sponsoredRenewalOrders           SponsoredRenewalOrder[]
   videoCourses                     VideoCourse[]
 
   @@index([userId])
@@ -2493,6 +2494,7 @@ model SponsoredSeatBatch {
   monitorId              String?   @map("monitor_id") @db.Uuid
   courseId               String?   @map("course_id") @db.Uuid
   classId                String?   @map("class_id") @db.Uuid
+  renewalOrderId         String?   @map("renewal_order_id") @db.Uuid
   environment            String    @default("SANDBOX")
   billingInterval        String    @map("billing_interval")
   billingType            String    @default("CREDIT_CARD") @map("billing_type")
@@ -2523,6 +2525,7 @@ model SponsoredSeatBatch {
   monitor  Monitor?               @relation(fields: [monitorId], references: [id], onDelete: Restrict)
   course   VideoCourse? @relation(fields: [courseId], references: [id], onDelete: Restrict)
   courseClass MonitorClass? @relation("CourseClassBatches", fields: [courseId, classId], references: [courseId, id], onDelete: NoAction)
+  renewalOrder SponsoredRenewalOrder? @relation(fields: [renewalOrderId], references: [id], onDelete: Restrict)
   class    MonitorClass?          @relation("MonitorClassBatches", fields: [monitorId, classId], references: [monitorId, id], onDelete: NoAction)
   seats    SponsoredSeat[]
   payments SponsoredSeatPayment[]
@@ -2532,10 +2535,47 @@ model SponsoredSeatBatch {
   @@unique([environment, providerSubscriptionId])
   @@unique([teacherId, idempotencyKey])
   @@index([classId])
+  @@index([renewalOrderId])
   @@index([teacherId, status, createdAt])
   @@index([monitorId, status])
   @@index([courseId, status])
   @@map("sponsored_seat_batches")
+}
+
+/// Renovação com alunos de turmas e produtos diferentes: um checkout com o total
+/// e um lote filho por (turma, produto). O webhook do pedido ativa todos os filhos
+/// na mesma transação.
+model SponsoredRenewalOrder {
+  id                 String    @id @default(uuid()) @db.Uuid
+  teacherId          String    @map("teacher_id") @db.Uuid
+  environment        String    @default("SANDBOX")
+  billingInterval    String    @map("billing_interval")
+  billingType        String    @map("billing_type")
+  serviceMonths      Int       @map("service_months")
+  status             String    @default("PENDING")
+  currency           String    @default("BRL")
+  totalAmountCents   Int       @map("total_amount_cents")
+  externalReference  String    @map("external_reference")
+  idempotencyKey     String    @map("idempotency_key")
+  requestFingerprint String    @map("request_fingerprint")
+  providerCheckoutId String?   @map("provider_checkout_id")
+  checkoutUrl        String?   @map("checkout_url") @db.Text
+  checkoutExpiresAt  DateTime? @map("checkout_expires_at")
+  providerPaymentId  String?   @map("provider_payment_id")
+  paidAt             DateTime? @map("paid_at")
+  revokedAt          DateTime? @map("revoked_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  teacher Teacher              @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  batches SponsoredSeatBatch[]
+
+  @@unique([environment, externalReference])
+  @@unique([environment, providerCheckoutId])
+  @@unique([environment, providerPaymentId])
+  @@unique([teacherId, idempotencyKey])
+  @@index([teacherId, status, createdAt])
+  @@map("sponsored_renewal_orders")
 }
 
 model SponsoredSeat {

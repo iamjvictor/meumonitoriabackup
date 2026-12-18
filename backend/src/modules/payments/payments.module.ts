@@ -13,6 +13,8 @@ import { TeacherPayoutController } from './http/teacher-payout.controller.js';
 import { SponsoredSeatController } from './http/sponsored-seat.controller.js';
 import { PrismaSponsoredSeatBatchRepository } from './infrastructure/persistence/sponsored-seat-batch.repository.js';
 import { CreateSponsoredSeatBatchUseCase } from './application/commands/create-sponsored-seat-batch.use-case.js';
+import { CreateSponsoredRenewalOrderUseCase } from './application/commands/create-sponsored-renewal-order.use-case.js';
+import { PrismaSponsoredRenewalOrderRepository } from './infrastructure/persistence/sponsored-renewal-order.repository.js';
 import { ClaimSponsoredSeatsUseCase } from './application/commands/claim-sponsored-seats.use-case.js';
 import { PrismaSponsoredSeatClaimRepository } from './infrastructure/persistence/sponsored-seat-claim.repository.js';
 import { PaymentAccountRepository } from './infrastructure/persistence/payment-account.repository.js';
@@ -60,7 +62,8 @@ export function createPaymentsModule(config: PaymentsModuleConfig) {
   const subscriptionProvider = new AsaasSubscriptionProvider(httpClient);
   const subscriptionService = new PaymentSubscriptionService(subscriptionRepository, subscriptionProvider, config.invalidateAccess);
   const subscriptionController = new PaymentSubscriptionController(subscriptionRepository, subscriptionService);
-  const sponsoredSeatController = new SponsoredSeatController(createSponsoredSeatBatch, sponsoredSeatBatchRepository, subscriptionProvider, config.returnBaseUrl, claimSponsoredSeats);
+  const createSponsoredRenewalOrder = new CreateSponsoredRenewalOrderUseCase(createSponsoredSeatBatch, new PrismaSponsoredRenewalOrderRepository(), checkoutProvider);
+  const sponsoredSeatController = new SponsoredSeatController(createSponsoredSeatBatch, sponsoredSeatBatchRepository, subscriptionProvider, config.returnBaseUrl, claimSponsoredSeats, createSponsoredRenewalOrder);
   const monitorClassRepository = new MonitorClassRepository();
   const monitorClassController = new MonitorClassController(monitorClassRepository);
   const sponsoredSeatEmailIntents = config.emailEnabled

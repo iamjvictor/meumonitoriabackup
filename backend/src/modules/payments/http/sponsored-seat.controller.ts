@@ -5,6 +5,7 @@ import { CreateSponsoredSeatBatchUseCase, SponsoredBatchValidationError } from '
 import type { AsaasSubscriptionProvider } from '../infrastructure/providers/asaas/asaas-subscription.provider.js';
 import type { ClaimSponsoredSeatsUseCase } from '../application/commands/claim-sponsored-seats.use-case.js';
 import { SponsoredSeatClaimError } from '../application/commands/claim-sponsored-seats.use-case.js';
+import type { CreateSponsoredRenewalOrderUseCase } from '../application/commands/create-sponsored-renewal-order.use-case.js';
 
 const createBodySchema = z.object({
   monitorId: z.string().uuid().optional(),
@@ -20,6 +21,18 @@ const quoteBodySchema = createBodySchema.omit({ expectedTotalAmountCents: true, 
 const batchParamsSchema = z.object({ batchId: z.string().uuid() });
 const updateBatchBodySchema = z.object({ beneficiaryEmails: z.array(z.string().trim().email()).min(1).max(100), expectedTotalAmountCents: z.number().int().nonnegative(), classId: z.string().uuid().optional() }).strict();
 
+const renewalGroupSchema = z.object({
+  monitorId: z.string().uuid().optional(),
+  courseId: z.string().uuid().optional(),
+  classId: z.string().uuid().optional(),
+  beneficiaryEmails: z.array(z.string().trim().email()).min(1).max(100),
+}).strict();
+const renewalQuoteBodySchema = z.object({ interval: z.enum(['MONTHLY', 'ANNUAL']), groups: z.array(renewalGroupSchema).min(2).max(20) }).strict();
+const renewalCreateBodySchema = renewalQuoteBodySchema.extend({
+  billingType: z.enum(['PIX', 'CREDIT_CARD']),
+  expectedTotalAmountCents: z.number().int().nonnegative(),
+}).strict();
+
 type SponsoredSeatControllerRepository = {
   listCoursesForTeacher?(teacherUserId: string): Promise<unknown[]>;
   listForTeacher(teacherUserId: string): Promise<unknown[]>;
@@ -34,7 +47,41 @@ export class SponsoredSeatController {
     private readonly subscriptionProvider: Pick<AsaasSubscriptionProvider, 'cancelSubscription'>,
     private readonly returnBaseUrl: string,
     private readonly claimSeats?: ClaimSponsoredSeatsUseCase,
+    private readonly renewalOrders?: CreateSponsoredRenewalOrderUseCase,
   ) {}
+
+  async renewalQuote(request: FastifyRequest, reply: FastifyReply) {
+    const user = this.requireTeacher(request);
+    const parsed = renewalQuoteBodySchema.safeParse(request.body);
+    if (!parsed.success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 422, publicMessage: 'Selecione alunos de pelo menos duas turmas ou produtos e confira os e-mails.' });
+    if (!this.renewalOrders) throw new AppError({ code: 'INTERNAL_SERVER_ERROR', statusCode: 500, publicMessage: 'Renovação indisponível.' });
+    try { return reply.send({ data: await this.renewalOrders.quote(user.id, parsed.data) }); }
+    catch (error) {
+      if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
+      throw error;
+    }
+  }
+
+  async renewalCreate(request: FastifyRequest, reply: FastifyReply) {
+    const user = this.requireTeacher(request);
+    const body = request.body as { expectedTotalAmountCents?: unknown } | null | undefined;
+    // A renovação mista só cobra o total que o professor revisou: sem ele, o pedido é rejeitado.
+    if (typeof body?.expectedTotalAmountCents !== 'number') {
+      throw new AppError({ code: 'EXPECTED_TOTAL_REQUIRED', statusCode: 400, publicMessage: 'Calcule os valores da renovação antes de ir para o pagamento.' });
+    }
+    const parsed = renewalCreateBodySchema.safeParse(request.body);
+    if (!parsed.success) throw new AppError({ code: 'VALIDATION_ERROR', statusCode: 422, publicMessage: 'Selecione alunos de pelo menos duas turmas ou produtos e confira os e-mails.' });
+    const idempotencyKey = headerValue(request.headers['idempotency-key']);
+    if (!idempotencyKey || idempotencyKey.trim().length < 8) throw new AppError({ code: 'IDEMPOTENCY_KEY_REQUIRED', statusCode: 422, publicMessage: 'A chave de idempotência é obrigatória.' });
+    if (!this.renewalOrders) throw new AppError({ code: 'INTERNAL_SERVER_ERROR', statusCode: 500, publicMessage: 'Renovação indisponível.' });
+    try {
+      const data = await this.renewalOrders.execute(user.id, { ...parsed.data, idempotencyKey: idempotencyKey.trim(), returnBaseUrl: this.returnBaseUrl });
+      return reply.code(201).send({ data });
+    } catch (error) {
+      if (error instanceof SponsoredBatchValidationError) throw mapValidationError(error.code);
+      throw error;
+    }
+  }
 
   async create(request: FastifyRequest, reply: FastifyReply) {
     const user = this.requireTeacher(request);
@@ -149,6 +196,12 @@ function mapValidationError(code: string) {
     CHECKOUT_CANNOT_BE_CANCELLED: 'Não foi possível cancelar o checkout anterior. Atualize a lista e tente novamente.',
     INVALID_BENEFICIARY_EMAIL: 'Um ou mais e-mails são inválidos.',
     DUPLICATE_BENEFICIARY_EMAIL: 'Remova os e-mails repetidos antes de continuar.',
+    MIXED_SELECTION_REQUIRED: 'Para renovar alunos de uma só turma e produto, use a renovação da turma.',
+    MIXED_RECURRING_CARD_NOT_ALLOWED: 'Na renovação de turmas ou produtos diferentes, o plano mensal é pago por Pix. Cartão mensal recorrente só vale para uma turma e um produto.',
+    TOO_MANY_RENEWAL_GROUPS: 'Selecione no máximo 20 turmas por renovação.',
+    TOO_MANY_BENEFICIARIES: 'Selecione no máximo 100 alunos por renovação.',
+    DUPLICATE_RENEWAL_GROUP: 'A mesma turma aparece duas vezes na seleção.',
+    INVALID_BILLING_TYPE: 'Escolha Pix ou cartão de crédito.',
   };
   return new AppError({ code, statusCode, publicMessage: messages[code] ?? 'Não foi possível criar o lote de vagas.' });
 }

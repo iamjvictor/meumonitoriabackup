@@ -95,6 +95,27 @@ export class CreateSponsoredSeatBatchUseCase {
     };
   }
 
+  /**
+   * Cotação de um grupo da renovação mista: mesmas validações da compra (dono, turma,
+   * produto publicado, cartão recorrente) e o preço padrão do produto.
+   */
+  async quoteForRenewal(teacherUserId: string, input: SponsoredSeatBatchQuoteInput) {
+    const prepared = await this.prepare(teacherUserId, input);
+    await this.assertNoRecurringBeneficiaries(prepared.monitor.id, prepared.emails, prepared.kind);
+    validateSponsoredPricing(prepared);
+    return {
+      teacherId: prepared.teacherMonitor.teacherId,
+      kind: prepared.kind,
+      productId: prepared.monitor.id,
+      productName: prepared.monitor.name,
+      emails: prepared.emails,
+      serviceMonths: prepared.serviceMonths,
+      grossPriceCents: prepared.grossPriceCents,
+      platformAmountCents: prepared.platformAmountCents,
+      teacherPercentage: prepared.teacherPercentage,
+    };
+  }
+
   async execute(teacherUserId: string, input: CreateSponsoredSeatBatchInput) {
     const idempotencyKey = input.idempotencyKey.trim();
     if (!idempotencyKey) throw new SponsoredBatchValidationError('IDEMPOTENCY_KEY_REQUIRED');
@@ -278,7 +299,7 @@ export function sponsoredEnvironment() {
   return (process.env.ASAAS_ENV ?? 'SANDBOX').toUpperCase();
 }
 
-function normalizeEmail(email: string) { return email.trim().toLowerCase(); }
+export function normalizeEmail(email: string) { return email.trim().toLowerCase(); }
 function isValidEmail(email: string) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
 function createSponsoredBatchFingerprint(input: { monitorId?: string | null; courseId?: string | null; classId?: string | null; interval: SponsoredInterval; billingType: 'PIX' | 'CREDIT_CARD'; emails: string[] }, includeClassId = true) {
   const product = input.courseId ? { courseId: input.courseId } : { monitorId: input.monitorId };
@@ -291,12 +312,12 @@ function formatResult(batch: SponsoredBatchRecord, fallbackAmount: number) {
   return { batchId: batch.id, amountCents: batch.amountCents ?? fallbackAmount, checkoutUrl: batch.checkoutUrl, expiresAt: batch.expiresAt };
 }
 
-function annualCreditCardInstallments(interval: SponsoredInterval, billingType: 'PIX' | 'CREDIT_CARD') {
+export function annualCreditCardInstallments(interval: SponsoredInterval, billingType: 'PIX' | 'CREDIT_CARD') {
   return interval === 'ANNUAL' && billingType === 'CREDIT_CARD'
     ? { chargeTypes: ['DETACHED', 'INSTALLMENT'] as const, maxInstallmentCount: 12 }
     : {};
 }
 
-function sponsoredChargeType(interval: SponsoredInterval, billingType: 'PIX' | 'CREDIT_CARD') {
+export function sponsoredChargeType(interval: SponsoredInterval, billingType: 'PIX' | 'CREDIT_CARD') {
   return interval === 'MONTHLY' && billingType === 'CREDIT_CARD' ? 'RECURRENT' as const : 'DETACHED' as const;
 }
