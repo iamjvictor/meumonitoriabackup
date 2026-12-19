@@ -46,12 +46,15 @@ class CatalogoTest(unittest.TestCase):
     def test_mapeia_para_hierarquia_do_banco(self):
         rows = mod.catalog_rows(mod.parse_programa(PROGRAMA))
         mu = next(r for r in rows if r['subtopico'] == 'Movimento uniforme (MU)')
+        # Decisão do usuário: Física é tópico de Ciências Naturais; o item mais fino fica fora do banco.
         self.assertEqual((mu['banco_subject'], mu['banco_topic'], mu['banco_subtopic'], mu['banco_subsubtopic']),
-                         ('Física', 'Mecânica', 'Cinemática', 'Movimento uniforme (MU)'))
+                         ('Ciências Naturais', 'Física', 'Mecânica', 'Cinemática'))
+        self.assertEqual(mu['item_fino_fora_do_banco'], 'Movimento uniforme (MU)')
         self.assertEqual(mu['confianca'], 'alta')
         self.assertTrue(mu['fonte'].startswith('programa enviado pelo usuário 19/12/2026'))
         sol = next(r for r in rows if r['topico'] == 'Sistema Solar')
-        self.assertEqual((sol['banco_topic'], sol['banco_subtopic'], sol['banco_subsubtopic']), ('Astronomia', 'Sistema Solar', ''))
+        self.assertEqual((sol['banco_topic'], sol['banco_subtopic'], sol['banco_subsubtopic'], sol['item_fino_fora_do_banco']),
+                         ('Física', 'Astronomia', 'Sistema Solar', ''))
 
 
 class RevisaoTest(unittest.TestCase):
@@ -110,6 +113,26 @@ class RevisaoTest(unittest.TestCase):
         self.assertIn('SUBSEQUENTE', rows['ok']['motivo'])
         self.assertTrue(result['counts']['reconcilia'])
         self.assertEqual(result['counts']['total_com_status'], 2)
+
+    def test_decisao_do_usuario_aceita_programa_unico_e_gera_plano_so_das_aceitas(self):
+        items = [item('ok', 'calcule a velocidade média'), item('img', 'calcule a velocidade média', images=['https://x/y.png']),
+                 item('bio', 'célula')]
+        items[0]['content_hash'] = 'h-ok'
+        hyps = [hyp('ok', sub='Velocidade e aceleração'), hyp('img'), hyp('bio', disciplina='OUTRA')]
+        export = {'total': 3, 'items': items}
+        review = mod.build_review(self.cat, export, {h['question_id']: h for h in hyps})  # padrão: programa único aprovado
+        rows = {r['id']: r for r in review['rows']}
+        self.assertEqual(rows['ok']['status'], 'aceita')
+        self.assertEqual(rows['ok']['nova_sugestao'], 'Ciências Naturais > Física > Mecânica > Cinemática')
+        self.assertEqual(rows['ok']['item_fino_hipotese'], 'Velocidade e aceleração')
+        self.assertIn('decisão do usuário 19/12/2026', rows['ok']['fonte_programa'])
+        plan = mod.application_plan(review['rows'], export)
+        self.assertEqual([c['id'] for c in plan['changes']], ['ok'])
+        change = plan['changes'][0]
+        self.assertEqual(change['expected'], {'subject': 'Ciências Naturais', 'topic': 'Tema antigo', 'subtopic': None,
+                                              'subsubtopic': None, 'contentHash': 'h-ok'})
+        self.assertEqual(change['proposed']['taxonomyPath'], ['Ciências Naturais', 'Física', 'Mecânica', 'Cinemática'])
+        self.assertEqual(len(plan['sha256']), 64)
 
     def test_subtopico_so_aceito_com_votos_iguais_nas_duas_ordens(self):
         h = hyp('ok', sub='Velocidade e aceleração')

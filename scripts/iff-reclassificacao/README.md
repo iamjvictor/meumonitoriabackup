@@ -17,4 +17,11 @@ Regras de aceite, da skill de classificação pelo edital:
 
 Testes: `cd scripts/iff-reclassificacao && python3 -m unittest test_iff_reclassificacao`
 
-A aplicação no banco é um passo separado: só depois da QA, com backup das classificações atuais e rollback.
+Mapeamento (decisão do usuário, 19/12/2026): `subject = Ciências Naturais`, `topic = Física`, `subtopic = área do programa`, `subsubtopic = tópico do programa`. O item mais fino (ex.: MU) não cabe nos 4 níveis e fica só no arquivo de revisão. O programa enviado vale para todas as edições do Processo Seletivo – Cursos Técnicos.
+
+`revisao` também gera `plano-aplicacao.json`, só com as questões aceitas e com o sha256 do plano. A aplicação é feita por `backend/src/scripts/reclassify-iff-physics.ts`:
+- prévia somente leitura por padrão;
+- `--apply` grava antes um snapshot e aplica numa transação com trava otimista, recalculando o `content_hash`; é idempotente;
+- `--rollback <snapshot>` restaura.
+
+Testes de banco: `src/scripts/__tests__/reclassify-iff-physics.database.test.ts`. Rodam só em banco cuja URL contém `mm_asaas_flow_test`. A aplicação só roda depois da QA e da aprovação do usuário.

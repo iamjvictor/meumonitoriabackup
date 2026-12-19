@@ -19,7 +19,7 @@ try {
   await client.query('BEGIN READ ONLY');
   const { rows } = await client.query(
     `select q.id, q.exam_name, q.exam_year, q.exam_type, q.status, q.subject, q.topic, q.subtopic, q.subsubtopic,
-            q.statement_text, q.alternatives, q.correct_answer, q.image_urls, q.raw_payload,
+            q.statement_text, q.alternatives, q.correct_answer, q.image_urls, q.raw_payload, q.content_hash, q.updated_at, q.taxonomy_path,
             (select coalesce(json_agg(c.matrix || ' | ' || c.topic || ' | ' || c.code order by c.code), '[]')
                from iff_question_competencies qc join iff_competencies c on c.id = qc.competency_id
               where qc.question_id = q.id) as competencias

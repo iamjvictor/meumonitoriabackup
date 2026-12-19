@@ -20,7 +20,13 @@ from collections import Counter
 from pathlib import Path
 
 FONTE_PROGRAMA = 'programa enviado pelo usuário 19/12/2026'
+DECISAO_PROGRAMA = (
+    'decisão do usuário 19/12/2026: programa único do IFF, aplicado a todas as edições '
+    'do Processo Seletivo – Cursos Técnicos (substitui a regra "programa da própria edição")'
+)
 MATERIA = 'Física'
+BANCO_SUBJECT = 'Ciências Naturais'
+BANCO_TOPIC = 'Física'
 STATUS_ACEITA = 'aceita'
 STATUS_REVISAO = 'revisão humana'
 STATUS_PENDENTE = 'pendente'
@@ -84,11 +90,13 @@ def catalog_rows(catalog: list[dict]) -> list[dict]:
             'area': item['area'],
             'topico': item['topico'],
             'subtopico': item['subtopico'],
-            'banco_subject': MATERIA,
-            'banco_topic': item['area'],
-            'banco_subtopic': item['topico'],
-            'banco_subsubtopic': item['subtopico'],
-            'observacao': 'item de nível 2 sem subnível no programa' if sem_subnivel else '',
+            'banco_subject': BANCO_SUBJECT,
+            'banco_topic': BANCO_TOPIC,
+            'banco_subtopic': item['area'],
+            'banco_subsubtopic': item['topico'],
+            'item_fino_fora_do_banco': item['subtopico'],
+            'observacao': 'item de nível 2 sem subnível no programa' if sem_subnivel
+            else 'subtópico do programa não cabe nos 4 níveis; fica só no arquivo de revisão',
             'fonte': f"{FONTE_PROGRAMA} (linha {item['linha']})",
             'confianca': 'alta',
         })
@@ -166,7 +174,18 @@ def load_hypotheses(path: Path) -> dict:
     return by_id
 
 
-def build_review(catalog: list[dict], export: dict, hypotheses: dict, programa_da_edicao: bool = False) -> dict:
+def proposed_classification(h: dict) -> dict:
+    """Classificação no banco: Ciências Naturais > Física > área > tópico do programa."""
+    return {
+        'subject': BANCO_SUBJECT,
+        'topic': BANCO_TOPIC,
+        'subtopic': h['area'],
+        'subsubtopic': h['topico'],
+        'taxonomyPath': [BANCO_SUBJECT, BANCO_TOPIC, h['area'], h['topico']],
+    }
+
+
+def build_review(catalog: list[dict], export: dict, hypotheses: dict, programa_da_edicao: bool = True) -> dict:
     index = catalog_index(catalog)
     items = export['items']
     if len(items) != export['total']:
@@ -182,8 +201,10 @@ def build_review(catalog: list[dict], export: dict, hypotheses: dict, programa_d
         validate_hypothesis(h, index, item['statement_text'])
         decision = decide(h, item, programa_da_edicao)
         sugestao = ''
+        proposta = None
         if h['disciplina'] == 'FISICA':
-            sugestao = ' > '.join(p for p in [MATERIA, h['area'], h['topico'], h.get('subtopico_sugerido', '')] if p)
+            proposta = proposed_classification(h)
+            sugestao = ' > '.join(proposta['taxonomyPath'])
         rows.append({
             'id': item['id'],
             'edicao': item['exam_name'],
@@ -196,17 +217,45 @@ def build_review(catalog: list[dict], export: dict, hypotheses: dict, programa_d
             'competencias_atuais': ' ; '.join(item.get('competencias') or []),
             'disciplina_identificada': h['disciplina'],
             'nova_sugestao': sugestao,
-            'banco_topic': h.get('area', '') if h['disciplina'] == 'FISICA' else '',
-            'banco_subtopic': h.get('topico', '') if h['disciplina'] == 'FISICA' else '',
-            'banco_subsubtopic_hipotese': h.get('subtopico_sugerido', '') if h['disciplina'] == 'FISICA' else '',
+            'banco_subject': proposta['subject'] if proposta else '',
+            'banco_topic': proposta['topic'] if proposta else '',
+            'banco_subtopic': proposta['subtopic'] if proposta else '',
+            'banco_subsubtopic': proposta['subsubtopic'] if proposta else '',
+            'item_fino_hipotese': h.get('subtopico_sugerido', '') if proposta else '',
             'confianca': h.get('confianca', ''),
             'evidencia': normalize(h.get('evidencia', '')),
             'status': decision['status'],
             'status_se_programa_aprovado': decision['status_se_programa_aprovado'],
             'subtopico_status': decision['subtopico_status'],
             'motivo': decision['motivo'],
+            'fonte_programa': f'{FONTE_PROGRAMA}; {DECISAO_PROGRAMA}' if programa_da_edicao else FONTE_PROGRAMA,
         })
     return {'rows': rows, 'counts': counts(rows, export['total'])}
+
+
+def application_plan(review_rows: list[dict], export: dict) -> dict:
+    """Plano para o script de aplicação: só tópicos aceitos, com o estado esperado no banco."""
+    by_id = {i['id']: i for i in export['items']}
+    changes = []
+    for row in review_rows:
+        if row['status'] != STATUS_ACEITA:
+            continue
+        item = by_id[row['id']]
+        changes.append({
+            'id': row['id'],
+            'expected': {
+                'subject': item['subject'], 'topic': item.get('topic'), 'subtopic': item.get('subtopic'),
+                'subsubtopic': item.get('subsubtopic'), 'contentHash': item.get('content_hash'),
+            },
+            'proposed': {
+                'subject': row['banco_subject'], 'topic': row['banco_topic'], 'subtopic': row['banco_subtopic'],
+                'subsubtopic': row['banco_subsubtopic'],
+                'taxonomyPath': [row['banco_subject'], row['banco_topic'], row['banco_subtopic'], row['banco_subsubtopic']],
+            },
+        })
+    # Mesmo formato do JSON.stringify com chaves ordenadas, para o script TS conferir o sha256.
+    payload = json.dumps(changes, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return {'source': f'{FONTE_PROGRAMA}; {DECISAO_PROGRAMA}', 'sha256': hashlib.sha256(payload).hexdigest(), 'changes': changes}
 
 
 def counts(rows: list[dict], total: int) -> dict:
@@ -220,10 +269,12 @@ def counts(rows: list[dict], total: int) -> dict:
         'por_disciplina': dict(Counter(r['disciplina_identificada'] for r in rows)),
         'por_status': dict(by_status),
         'por_status_se_programa_aprovado': dict(by_cond),
-        'fisica_por_area': dict(Counter(r['banco_topic'] for r in fisica)),
-        'fisica_por_topico': dict(Counter(f"{r['banco_topic']} > {r['banco_subtopic']}" for r in fisica)),
-        'fisica_por_subtopico_hipotese': dict(Counter(
-            f"{r['banco_topic']} > {r['banco_subtopic']} > {r['banco_subsubtopic_hipotese'] or '(pendente)'}" for r in fisica)),
+        'fisica_por_area': dict(Counter(r['banco_subtopic'] for r in fisica)),
+        'fisica_por_topico': dict(Counter(f"{r['banco_subtopic']} > {r['banco_subsubtopic']}" for r in fisica)),
+        'fisica_por_item_fino_hipotese': dict(Counter(
+            f"{r['banco_subtopic']} > {r['banco_subsubtopic']} > {r['item_fino_hipotese'] or '(pendente)'}" for r in fisica)),
+        'aceitas_por_area': dict(Counter(r['banco_subtopic'] for r in fisica if r['status'] == STATUS_ACEITA)),
+        'aceitas_por_topico': dict(Counter(f"{r['banco_subtopic']} > {r['banco_subsubtopic']}" for r in fisica if r['status'] == STATUS_ACEITA)),
         'por_edicao': dict(Counter(f"{r['ano']}" for r in rows)),
         'fisica_por_edicao': dict(Counter(f"{r['ano']}" for r in fisica)),
     }
@@ -274,6 +325,8 @@ def main(argv: list[str]) -> int:
         write_csv(out / 'revisao.csv', review['rows'])
         (out / 'revisao.json').write_text(json.dumps(review['rows'], ensure_ascii=False, indent=1), encoding='utf-8')
         (out / 'contagens.json').write_text(json.dumps(review['counts'], ensure_ascii=False, indent=1), encoding='utf-8')
+        plan = application_plan(review['rows'], export)
+        (out / 'plano-aplicacao.json').write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding='utf-8')
         write_csv(out / 'catalogo-fisica-iff.csv', catalog_rows(catalog))
         sample, digest = blind_sample(export, hypotheses)
         write_csv(out / 'amostra-cega-qa1.csv', sample)
