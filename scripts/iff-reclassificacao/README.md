@@ -25,3 +25,21 @@ Mapeamento (decisão do usuário, 19/12/2026): `subject = Ciências Naturais`, `
 - `--rollback <snapshot>` restaura.
 
 Testes de banco: `src/scripts/__tests__/reclassify-iff-physics.database.test.ts`. Rodam só em banco cuja URL contém `mm_asaas_flow_test`. A aplicação só roda depois da QA e da aprovação do usuário.
+
+### Aplicação aprovada após o QA 1
+
+`python3 scripts/iff-reclassificacao/aprovacao_qa.py <pasta-do-relatório>`
+gera o plano aprovado, com as 19 questões aceitas e as 10 confirmadas pelo QA 1.
+Os resultados originais da revisão cega ficam preservados.
+
+Com `DATABASE_URL` apontando para o ambiente pretendido, execute
+`tsx backend/src/scripts/apply-iff-physics-monitor.ts --preview <plano-aprovado.json>`.
+Confirme 29 questões elegíveis e 29 cópias no monitor. Antes de aplicar, faça e
+verifique o backup de `question_bank_items`, `questions`, `question_topics`,
+`monitor_topics`, `monitor_subtopics` e `monitor_subsubtopics`.
+
+Use `--apply <plano-aprovado.json> <snapshot.json>` para gravar o banco e o
+monitor na mesma transação. O snapshot contém dados do banco e deve ficar em
+diretório privado. Rode outra prévia e confirme zero pendências nos dois locais.
+`--rollback <plano-aprovado.json> <snapshot.json>` restaura os dados se eles
+ainda corresponderem ao estado gravado pela aplicação.
