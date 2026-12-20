@@ -43,3 +43,13 @@ monitor na mesma transação. O snapshot contém dados do banco e deve ficar em
 diretório privado. Rode outra prévia e confirme zero pendências nos dois locais.
 `--rollback <plano-aprovado.json> <snapshot.json>` restaura os dados se eles
 ainda corresponderem ao estado gravado pela aplicação.
+
+### Química do IFF (20/12/2026)
+
+- `iff_quimica_reclassificacao.py` lê o programa de Química (2 níveis abaixo de `Química`, cabendo inteiro nos 4 níveis do banco: `Ciências Naturais > Química > área > item`), valida motivos específicos nas questões fora do escopo e em revisão humana, garante proteção às 29 questões de Física já aplicadas e gera `catalogo-quimica-iff.csv`, `revisao.csv/json`, `contagens.json`, `plano-aplicacao.json` e `amostra-cega/amostra-cega-qa1.{csv,json,sha256}`.
+- Testes Python: `cd scripts/iff-reclassificacao && python3 -m unittest test_iff_reclassificacao test_iff_quimica_reclassificacao`
+- Aplicação unificada (banco + monitor `Pré-IFF — Cursos Técnicos Integrados`): `backend/src/scripts/reclassify-iff-chemistry.ts`
+  - Prévia somente leitura (padrão): `npx tsx src/scripts/reclassify-iff-chemistry.ts --plan <plano-aplicacao.json>`
+  - Aplicação em transação única (criando tópico `Química`/áreas/itens se ausentes, alinhando cópias e vínculo único principal em `question_topics`, com snapshot prévio e trava otimista): `npx tsx src/scripts/reclassify-iff-chemistry.ts --plan <plano-aplicacao.json> --apply --out <pasta-privada>`
+  - Reversão idempotente: `npx tsx src/scripts/reclassify-iff-chemistry.ts --rollback <snapshot.json>`
+- Testes de banco: `src/scripts/__tests__/reclassify-iff-chemistry.database.test.ts` (rodam apenas em banco local descartável `mm_asaas_flow_test`).
