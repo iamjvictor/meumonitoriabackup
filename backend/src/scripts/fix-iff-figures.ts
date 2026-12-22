@@ -96,7 +96,8 @@ export type SnapshotItem = {
 };
 export type FigureSnapshot = { kind: 'iff-figuras'; createdAt: string; planDigest: string; items: SnapshotItem[] };
 
-const TX = { timeout: 120_000, maxWait: 30_000 } as const;
+// Leituras são em lote; as escritas seguem uma por registro, por isso o limite é largo (banco remoto).
+const TX = { timeout: 900_000, maxWait: 30_000 } as const;
 const ITEM_SELECT = {
   id: true, providerQuestionId: true, subject: true, topic: true, statementHtml: true, statementText: true,
   alternatives: true, imageUrls: true, correctAnswer: true, contentHash: true, rawPayload: true,
@@ -162,14 +163,32 @@ async function imagesTableExists(tx: Prisma.TransactionClient) {
   const r = await tx.$queryRaw<Array<{ t: string | null }>>`select to_regclass('public.question_bank_item_images')::text as t`;
   return Boolean(r[0]?.t);
 }
-async function readImages(tx: Prisma.TransactionClient, id: string): Promise<ImageRow[]> {
-  return tx.$queryRaw<ImageRow[]>`select public_url, position, source_page from public.question_bank_item_images where question_bank_item_id = ${id}::uuid order by position`;
-}
 async function writeImages(tx: Prisma.TransactionClient, id: string, rows: ImageRow[]) {
   await tx.$executeRaw`delete from public.question_bank_item_images where question_bank_item_id = ${id}::uuid`;
   for (const r of rows) {
     await tx.$executeRaw`insert into public.question_bank_item_images (question_bank_item_id, public_url, position, source_page) values (${id}::uuid, ${r.public_url}, ${r.position}, ${r.source_page})`;
   }
+}
+/** Leitura em lote (uma consulta por tabela), para caber na transação mesmo com o banco remoto. */
+type State = { rows: Map<string, ItemRow>; copies: Map<string, CopyRow[]>; images: Map<string, ImageRow[]> | null };
+async function loadState(tx: Prisma.TransactionClient, ids: string[], hasImages: boolean, lock = false): Promise<State> {
+  if (lock && ids.length) await tx.$queryRaw`select id from public.question_bank_items where id = any(${ids}::uuid[]) order by id for update`;
+  const rows = new Map(((await tx.questionBankItem.findMany({ where: { id: { in: ids } }, select: ITEM_SELECT })) as ItemRow[]).map((r) => [r.id, r]));
+  const copies = new Map<string, CopyRow[]>(ids.map((id) => [id, []]));
+  const copyRows = (await tx.question.findMany({
+    where: { questionBankItemId: { in: ids } }, select: { ...COPY_SELECT, questionBankItemId: true }, orderBy: { id: 'asc' },
+  })) as Array<CopyRow & { questionBankItemId: string | null }>;
+  for (const { questionBankItemId, ...c } of copyRows) copies.get(questionBankItemId!)?.push(c);
+  let images: Map<string, ImageRow[]> | null = null;
+  if (hasImages) {
+    images = new Map(ids.map((id) => [id, [] as ImageRow[]]));
+    const imgRows = ids.length ? await tx.$queryRaw<Array<ImageRow & { item_id: string }>>`
+      select question_bank_item_id::text as item_id, public_url, position, source_page
+      from public.question_bank_item_images where question_bank_item_id = any(${ids}::uuid[])
+      order by question_bank_item_id, position` : [];
+    for (const { item_id, ...r } of imgRows) images.get(item_id)?.push(r);
+  }
+  return { rows, copies, images };
 }
 const sameImages = (a: ImageRow[], b: ImageRow[]) =>
   a.length === b.length && a.every((r, i) => r.public_url === b[i]!.public_url && r.position === b[i]!.position && (r.source_page ?? null) === (b[i]!.source_page ?? null));
@@ -195,8 +214,16 @@ export function validatePlan(plan: FigurePlan) {
 async function previewInTx(tx: Prisma.TransactionClient, plan: FigurePlan): Promise<Omit<FigurePreview, 'uploads'>> {
   const hasImages = await imagesTableExists(tx);
   const items: ItemPreview[] = [];
+  const state = await loadState(tx, plan.changes.map((c) => c.id), hasImages);
+  // Colisões de text_hash: uma consulta para todos os tópicos e hashes-alvo.
+  const targets = new Map<string, string>();
+  for (const c of plan.changes) { const row = state.rows.get(c.id); if (row) targets.set(c.id, copyTarget(row, c.after).textHash); }
+  const topicIds = [...new Set([...state.copies.values()].flat().map((q) => q.topicId).filter((t): t is string => Boolean(t)))];
+  const others = topicIds.length ? ((await tx.question.findMany({
+    where: { topicId: { in: topicIds }, textHash: { in: [...new Set(targets.values())] } }, select: { id: true, topicId: true, textHash: true },
+  })) as Array<{ id: string; topicId: string | null; textHash: string }>) : [];
   for (const c of plan.changes) {
-    const row = (await tx.questionBankItem.findUnique({ where: { id: c.id }, select: ITEM_SELECT })) as ItemRow | null;
+    const row = state.rows.get(c.id) ?? null;
     if (!row) { items.push({ id: c.id, pid: c.pid, action: 'blocked', reason: 'questão não encontrada', copies: [], imagesRowsAligned: null }); continue; }
     if (row.providerQuestionId !== c.pid) { items.push({ id: c.id, pid: c.pid, action: 'blocked', reason: 'identificador não confere', copies: [], imagesRowsAligned: null }); continue; }
     const fp = fingerprint(fieldsOf(row));
@@ -205,17 +232,17 @@ async function previewInTx(tx: Prisma.TransactionClient, plan: FigurePlan): Prom
     if (fp === fingerprint(c.after)) action = 'already-applied';
     else if (fp === c.lock.fingerprint) action = 'apply';
     else { action = 'blocked'; reason = 'registro mudou desde a leitura'; }
-    const imagesRowsAligned = hasImages ? sameImages(await readImages(tx, c.id), c.imagesAfter) : null;
+    const imagesRowsAligned = state.images ? sameImages(state.images.get(c.id) ?? [], c.imagesAfter) : null;
     const copies: ItemPreview['copies'] = [];
     if (action !== 'blocked') {
       const target = copyTarget(row, c.after);
-      for (const copy of (await tx.question.findMany({ where: { questionBankItemId: c.id }, select: COPY_SELECT, orderBy: { id: 'asc' } })) as CopyRow[]) {
+      for (const copy of state.copies.get(c.id) ?? []) {
         if (copyMatches(copy, row, c.after)) { copies.push({ id: copy.id, action: 'already-aligned' }); continue; }
         if (!copyMatchesContent(copy, c.before) && !copyMatchesContent(copy, c.after)) {
           copies.push({ id: copy.id, action: 'blocked', reason: 'cópia no monitor foi editada; não sobrescrevo' }); continue;
         }
         if (copy.topicId) {
-          const clash = await tx.question.findFirst({ where: { topicId: copy.topicId, textHash: target.textHash, NOT: { id: copy.id } }, select: { id: true } });
+          const clash = others.find((o) => o.topicId === copy.topicId && o.textHash === target.textHash && o.id !== copy.id);
           if (clash) { copies.push({ id: copy.id, action: 'blocked', reason: 'colisão de text_hash no tópico' }); continue; }
         }
         copies.push({ id: copy.id, action: 'align' });
@@ -279,12 +306,14 @@ export async function applyFigurePlan(client: PrismaClient, plan: FigurePlan, pl
   const snapshot: FigureSnapshot = await client.$transaction(async (tx) => {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
     const items: SnapshotItem[] = [];
+    const state = await loadState(tx, pending.map((p) => p.id), preview.imagesTable);
     for (const p of pending) {
-      const row = (await tx.questionBankItem.findUniqueOrThrow({ where: { id: p.id }, select: ITEM_SELECT })) as ItemRow;
-      const copies = (await tx.question.findMany({ where: { questionBankItemId: p.id }, select: COPY_SELECT, orderBy: { id: 'asc' } })) as CopyRow[];
+      const row = state.rows.get(p.id);
+      if (!row) throw new Error(`Questão sumiu antes do snapshot: ${p.pid}`);
+      const copies = state.copies.get(p.id) ?? [];
       items.push({
         id: row.id, pid: row.providerQuestionId, fields: fieldsOf(row), contentHash: row.contentHash, rawPayload: row.rawPayload,
-        images: preview.imagesTable ? await readImages(tx, row.id) : null,
+        images: state.images ? state.images.get(row.id) ?? [] : null,
         copies: copies.map((c) => ({ id: c.id, text: c.text, alternatives: c.alternatives, textHash: c.textHash, metadata: c.metadata })),
         afterFingerprint: fingerprint(byId.get(p.id)!.after),
       });
@@ -306,10 +335,11 @@ export async function applyFigurePlan(client: PrismaClient, plan: FigurePlan, pl
 
   const result = await client.$transaction(async (tx) => {
     let applied = 0, copiesAligned = 0, imagesRowsWritten = 0;
+    const state = await loadState(tx, pending.map((p) => p.id), preview.imagesTable, true);
     for (const p of pending) {
       const c = byId.get(p.id)!;
-      await tx.$queryRaw`select id from public.question_bank_items where id = ${c.id}::uuid for update`;
-      const row = (await tx.questionBankItem.findUniqueOrThrow({ where: { id: c.id }, select: ITEM_SELECT })) as ItemRow;
+      const row = state.rows.get(c.id);
+      if (!row) throw new Error(`Questão sumiu durante a aplicação: ${c.pid}`);
       const fp = fingerprint(fieldsOf(row));
       if (fp !== c.lock.fingerprint && fp !== fingerprint(c.after)) throw new Error(`Registro mudou durante a aplicação: ${c.pid}`);
       if (fp === c.lock.fingerprint) {
@@ -324,12 +354,12 @@ export async function applyFigurePlan(client: PrismaClient, plan: FigurePlan, pl
         });
         applied++;
       }
-      if (preview.imagesTable && !sameImages(await readImages(tx, c.id), c.imagesAfter)) {
+      if (state.images && !sameImages(state.images.get(c.id) ?? [], c.imagesAfter)) {
         await writeImages(tx, c.id, c.imagesAfter);
         imagesRowsWritten++;
       }
       const target = copyTarget(row, c.after);
-      for (const copy of (await tx.question.findMany({ where: { questionBankItemId: c.id }, select: COPY_SELECT })) as CopyRow[]) {
+      for (const copy of state.copies.get(c.id) ?? []) {
         if (copyMatches(copy, row, c.after)) continue;
         if (!copyMatchesContent(copy, c.before) && !copyMatchesContent(copy, c.after)) throw new Error(`Cópia editada durante a aplicação: ${copy.id}`);
         await tx.question.update({
@@ -352,15 +382,16 @@ export async function rollbackFigureSnapshot(client: PrismaClient, snapshot: Fig
   return client.$transaction(async (tx) => {
     const hasImages = await imagesTableExists(tx);
     let restored = 0, alreadyRestored = 0, copiesRestored = 0;
+    const state = await loadState(tx, snapshot.items.map((s) => s.id), hasImages, true);
     const rows = new Map<string, ItemRow>();
     for (const s of snapshot.items) {
-      await tx.$queryRaw`select id from public.question_bank_items where id = ${s.id}::uuid for update`;
-      const row = (await tx.questionBankItem.findUnique({ where: { id: s.id }, select: ITEM_SELECT })) as ItemRow | null;
+      const row = state.rows.get(s.id);
       if (!row) throw new Error(`Reversão recusada: questão ${s.pid} não existe mais.`);
       const fp = fingerprint(fieldsOf(row));
       if (fp !== s.afterFingerprint && fp !== fingerprint(s.fields)) throw new Error(`Reversão recusada: ${s.pid} mudou depois da aplicação.`);
       rows.set(s.id, row);
     }
+    const currentCopies = new Map([...state.copies.values()].flat().map((c) => [c.id, c]));
     for (const s of snapshot.items) {
       const row = rows.get(s.id)!;
       if (fingerprint(fieldsOf(row)) === fingerprint(s.fields) && row.contentHash === s.contentHash) alreadyRestored++;
@@ -375,9 +406,9 @@ export async function rollbackFigureSnapshot(client: PrismaClient, snapshot: Fig
         });
         restored++;
       }
-      if (hasImages && s.images && !sameImages(await readImages(tx, s.id), s.images)) await writeImages(tx, s.id, s.images);
+      if (state.images && s.images && !sameImages(state.images.get(s.id) ?? [], s.images)) await writeImages(tx, s.id, s.images);
       for (const c of s.copies) {
-        const cur = (await tx.question.findUnique({ where: { id: c.id }, select: COPY_SELECT })) as CopyRow | null;
+        const cur = currentCopies.get(c.id) ?? ((await tx.question.findUnique({ where: { id: c.id }, select: COPY_SELECT })) as CopyRow | null);
         if (!cur) continue;
         if (cur.text === c.text && sameJson(cur.alternatives, c.alternatives) && cur.textHash === c.textHash && sameJson(cur.metadata, c.metadata)) continue;
         await tx.question.update({
