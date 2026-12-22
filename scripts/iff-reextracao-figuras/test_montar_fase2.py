@@ -24,6 +24,11 @@ class Destaques(unittest.TestCase):
         self.assertIn('era <u>para</u> você, existir <u>com</u> você, vemos com eles, existe <u>em</u> você', h)
         self.assertIn('recurso para a coesão', h)
 
+    def test_alternativa_com_contexto_sublinha_a_ocorrencia_indicada(self):
+        h, t = alt_html('“o carro que se autodirige, os óculos que enxergam” [sublinhado: “que”, em “o carro que se autodirige”]')
+        self.assertEqual(t, 'que')
+        self.assertEqual(h, '<p>“o carro <u>que</u> se autodirige, os óculos que enxergam”</p>')
+
     def test_termo_ausente_falha(self):
         with self.assertRaises(SystemExit):
             alt_html('texto sem o termo [sublinhado: “isso”]')

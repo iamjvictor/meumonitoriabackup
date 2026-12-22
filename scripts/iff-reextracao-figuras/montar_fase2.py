@@ -7,6 +7,7 @@ O site do aluno mostra só texto simples, então o destaque vem escrito no texto
 - enunciado: (“Eles”) logo depois da menção; no HTML, a última ocorrência do termo antes do marcador fica sublinhada
   e o marcador continua visível, igual ao texto;
 - alternativa: [sublinhado: “isso”] no fim; no HTML, a última ocorrência do termo fica sublinhada e o marcador sai.
+  Com termo repetido, [sublinhado: “que”, em “o carro que se autodirige”] sublinha o termo dentro desse trecho.
 Gabarito, imagens e demais campos seguem o estado atual; o texto fica idêntico à sugestão.
 
 Uso: python montar_fase2.py <exportacao.json> <sugestoes-17-iff.json> <pasta-saida>
@@ -15,7 +16,7 @@ import json, os, re, sys
 sys.path.insert(0, os.path.dirname(__file__))
 from montar import BASE_URL, BUCKET, esc, content_hash, fingerprint, plan_digest
 
-ALT_MARK = re.compile(r'\s*\[sublinhado: “([^”]+)”\]\s*$')
+ALT_MARK = re.compile(r'\s*\[sublinhado: “([^”]+)”(?:, em “([^”]+)”)?\]\s*$')
 ST_MARK = re.compile(r'\((“[^”]+”(?:\s*(?:,|e)\s*“[^”]+”)*)\)')
 TERM = re.compile(r'“([^”]+)”')
 U0, U1 = '\x01', '\x02'
@@ -70,7 +71,12 @@ def alt_html(text):
     if not m:
         return para_raw(text), None
     body = text[:m.start()]
-    h = last_word(body, m[1], len(body))
+    if m[2]:
+        # Marca com contexto, para termo repetido: [sublinhado: “que”, em “o carro que se autodirige”].
+        ctx = last_word(body, m[2], len(body))
+        h = next_word(body, m[1], ctx.start(), ctx.end())
+    else:
+        h = last_word(body, m[1], len(body))
     return para_raw(underline(body, [(h.start(), h.end())])), m[1]
 
 
