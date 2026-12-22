@@ -28,6 +28,33 @@ class BatchCancelledError(RuntimeError):
     pass
 
 
+class BatchTimeoutError(TimeoutError):
+    """Conversion exceeded its deadline; the worker may split the interval."""
+    code = "BATCH_TIMEOUT"
+
+
+class BatchProcessKilledError(RuntimeError):
+    """The Docling child died from a signal (SIGKILL usually means the memory limit)."""
+    code = "BATCH_PROCESS_KILLED"
+
+
+class BatchProcessFailedError(RuntimeError):
+    code = "BATCH_PROCESS_FAILED"
+
+
+class BatchOutputTooLargeError(ValueError):
+    code = "OUTPUT_TOO_LARGE"
+
+
+def _file_sha256(path: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _profile(raw: Any) -> KnowledgeProfile:
     if not isinstance(raw, dict):
         raise ValueError("profile precisa ser um objeto JSON")
@@ -192,7 +219,7 @@ def run_batch(
         raise ValueError("configurationHash não corresponde ao perfil efetivo")
     if not input_path.is_file():
         raise ValueError("arquivo PDF ausente")
-    if sha256_bytes(input_path.read_bytes()) != request["contentHash"].lower():
+    if _file_sha256(input_path) != request["contentHash"].lower():
         raise ValueError("hash do arquivo não corresponde a contentHash")
     if cancel_event is not None and cancel_event.is_set():
         raise BatchCancelledError("O lote foi cancelado antes de criar o subprocesso.")
@@ -208,7 +235,7 @@ def run_batch(
     if started >= local_deadline:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
-        raise TimeoutError("Prazo absoluto expirou antes de iniciar o subprocesso.")
+        raise BatchTimeoutError("Prazo absoluto expirou antes de iniciar o subprocesso.")
     process = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--child", str(input_path), str(req_file), str(child_out)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -224,7 +251,7 @@ def run_batch(
             if remaining <= 0:
                 _terminate_group(process)
                 process.communicate()
-                raise TimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+                raise BatchTimeoutError("O limite absoluto de fila e conversão do lote expirou.")
             try:
                 process.communicate(timeout=min(0.1, remaining))
                 break
@@ -233,20 +260,22 @@ def run_batch(
         if cancel_event is not None and cancel_event.is_set():
             raise BatchCancelledError("Todos os clientes encerraram a solicitação do lote.")
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+            raise BatchTimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+        if process.returncode is not None and process.returncode < 0:
+            raise BatchProcessKilledError(f"subprocesso Docling encerrado pelo sinal {-process.returncode}")
         if process.returncode != 0:
-            raise RuntimeError(f"subprocesso Docling terminou com código {process.returncode}")
+            raise BatchProcessFailedError(f"subprocesso Docling terminou com código {process.returncode}")
         manifest_path = child_out / "manifest.json"
         if not manifest_path.is_file():
             raise RuntimeError("subprocesso terminou sem manifest")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
+            raise BatchTimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
         manifest.update({key: request[key] for key in ("documentId", "runId", "contentHash", "configurationHash", "pageStart", "pageEnd")})
         if max_response_bytes is not None:
             total_file_bytes = sum(path.stat().st_size for path in child_out.rglob("*") if path.is_file() and path.name != "manifest.json")
             if total_file_bytes > max_response_bytes * 3 // 4:
-                raise ValueError("Artefatos do lote excedem o limite de resposta")
+                raise BatchOutputTooLargeError("Artefatos do lote excedem o limite de resposta")
         files = build_files(child_out)
         if cancel_event is not None and cancel_event.is_set():
             raise BatchCancelledError("Todos os clientes encerraram a solicitação do lote.")
@@ -262,7 +291,7 @@ def run_batch(
         write_json(output_dir / "manifest.json", manifest)
         package = [{"path": item["path"], "sha256": item["sha256"], "contentBase64": item["contentBase64"]} for item in files]
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
+            raise BatchTimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
         return {"manifest": manifest, "files": files, "artifactChecksum": package_checksum(files), "durationMs": round((time.monotonic() - started) * 1000)}
     finally:
         _terminate_group(process)
