@@ -43,3 +43,16 @@ monitor na mesma transação. O snapshot contém dados do banco e deve ficar em
 diretório privado. Rode outra prévia e confirme zero pendências nos dois locais.
 `--rollback <plano-aprovado.json> <snapshot.json>` restaura os dados se eles
 ainda corresponderem ao estado gravado pela aplicação.
+
+### Matemática do IFF (22/12/2026)
+
+Programa enviado pelo usuário em 22/12/2026 (5 áreas, 17 itens), caminho `Matemática > área (topic) > item (subtopic)`, `subsubtopic` vazio. Todas as questões de Matemática do IFF recebem um dos 17 itens; conteúdo que não aparece literalmente na lista vai para o item mais próximo com `aproximacao=sim` e justificativa individual; `revisão humana` só por impedimento real de leitura (figura/tabela ausente, texto truncado), sempre com sugestão de item.
+
+- Exportação somente leitura (`SET TRANSACTION READ ONLY`): `npx tsx backend/src/scripts/export-iff-math.ts --out <export-matematica-iff.json>` (inclui as outras matérias do IFF só para conferir cadastro na matéria errada e o estado do monitor `Pré-IFF — Cursos Técnicos Integrados`).
+- `iff_matematica_reclassificacao.py <programa.md> <export.json> <hipoteses.csv> <pasta>` valida as decisões da leitura integral (área/item só do catálogo, evidência literal do enunciado ou da alternativa, imagem verificada para aceitar, motivos individuais, aproximação justificada, sugestão em toda revisão) e gera `catalogo.csv`, `revisao.csv/json`, `contagens.json` (reconciliação + aproximações à parte + conferência de numeração por prova), `plano-aplicacao.json` e `amostra-cega/amostra-cega-qa1.{csv,json,sha256}`.
+- Testes Python: `cd scripts/iff-reclassificacao && python3 -m unittest test_iff_matematica_reclassificacao test_iff_reclassificacao`
+- Aplicação unificada (banco + monitor): `backend/src/scripts/reclassify-iff-math.ts`
+  - Prévia somente leitura (padrão): `npx tsx src/scripts/reclassify-iff-math.ts --plan <plano-aplicacao.json>`
+  - Aplicação (só após validação cega do QA 1 e aprovação do usuário), em transação única com snapshot prévio, trava otimista, recálculo do `content_hash`, criação apenas dos nós do catálogo que faltarem e um vínculo principal por cópia: `npx tsx src/scripts/reclassify-iff-math.ts --plan <plano-aplicacao.json> --apply --out <pasta-privada>`
+  - Reversão idempotente (recusa se nós criados ganharam referências ou se algo mudou depois): `npx tsx src/scripts/reclassify-iff-math.ts --rollback <snapshot.json>`
+- Testes de banco: `src/scripts/__tests__/reclassify-iff-math.database.test.ts` (rodam apenas em banco local descartável `mm_asaas_flow_test`).
