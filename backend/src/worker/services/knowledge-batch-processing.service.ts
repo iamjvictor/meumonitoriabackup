@@ -6,10 +6,18 @@ import {
   KnowledgeProcessingRepository,
   type CreateKnowledgeRunInput,
 } from '../../repositories/knowledge-processing.repository.js';
-import { KnowledgeBatchClient } from './doc-chunker/knowledge-batch.client.js';
+import { KnowledgeBatchClient, type KnowledgeSourceRef } from './doc-chunker/knowledge-batch.client.js';
 
 const ARTIFACT_BUCKET = 'document-parser-artifacts';
 const LEASE_SECONDS = 90;
+/**
+ * Falhas que indicam lote pesado demais para a memória/tempo do job: divide já na 1ª ocorrência
+ * em vez de repetir o mesmo intervalo (cada tentativa custa minutos de job).
+ */
+const RESOURCE_SPLIT_CODES = new Set([
+  'RESPONSE_TOO_LARGE', 'OUTPUT_TOO_LARGE', 'BATCH_OUT_OF_MEMORY', 'BATCH_PROCESS_KILLED', 'BATCH_TIMEOUT',
+  'CLOUD_RUN_EXECUTION_TIMEOUT', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE', 'JOB_TIMEOUT',
+]);
 
 type BatchClient = Pick<KnowledgeBatchClient, 'convert'>;
 type Storage = {
@@ -20,9 +28,16 @@ type Logger = (event: string, fields: Record<string, unknown>) => void;
 
 export type KnowledgeBatchProcessingInput = Omit<CreateKnowledgeRunInput, 'batchSize' | 'pageBudgetSeconds'> & {
   pageBudgetSeconds?: number;
-  fileName: string;
-  mimeType: string;
-  fileBytes: Uint8Array;
+  fileName?: string;
+  mimeType?: string;
+  fileBytes?: Uint8Array;
+  /** Original por referência (livro grande): o job lê direto do bucket de originais. */
+  source?: KnowledgeSourceRef;
+  /**
+   * Fatia limitada (livro grande): processa no máximo N lotes ou até o prazo e devolve CONTINUE,
+   * para o worker reenfileirar uma continuação em vez de segurar a tarefa por horas.
+   */
+  slice?: { maxBatches: number; maxMs: number; globalLimit?: number };
   owner?: string;
   leaseSeconds?: number;
   signal?: AbortSignal;
@@ -30,7 +45,11 @@ export type KnowledgeBatchProcessingInput = Omit<CreateKnowledgeRunInput, 'batch
 
 export type KnowledgeBatchProcessingResult = {
   runId: string;
-  status: 'QUEUED' | 'RUNNING' | 'PAUSED_TIMEOUT' | 'FAILED' | 'READY_TO_PUBLISH' | 'COMPLETED' | 'CANCELLED' | 'LOCKED';
+  status: 'QUEUED' | 'RUNNING' | 'PAUSED_TIMEOUT' | 'FAILED' | 'READY_TO_PUBLISH' | 'COMPLETED' | 'CANCELLED' | 'LOCKED' | 'CONTINUE' | 'THROTTLED';
+  /** Soma das tentativas de todos os lotes: cresce a cada claim, serve de chave para a continuação. */
+  attemptsTotal: number;
+  /** Mensagem final da execução (ex.: qual página falhou), quando houver. */
+  errorMessage?: string | null;
   completedPages: number;
   totalPages: number;
   completedBatches: number;
@@ -101,13 +120,28 @@ export class KnowledgeBatchProcessingService {
 
     try {
       await repository.recoverAbandonedBatches(lease);
+      const sliceStartedAt = now().getTime();
+      let processedInSlice = 0;
       while (true) {
         if (input.signal?.aborted) {
           await repository.releaseRunLease(lease);
           return await this.progress(repository, run.id, input.pageCount, 'QUEUED');
         }
-        const batch = await repository.claimNextBatch(lease);
+        if (input.slice && processedInSlice > 0
+          && (processedInSlice >= input.slice.maxBatches || now().getTime() - sliceStartedAt >= input.slice.maxMs)) {
+          await repository.releaseRunLease(lease);
+          const progress = await this.progress(repository, run.id, input.pageCount, 'CONTINUE', true);
+          if (progress.completedBatches === progress.totalBatches) return await this.progress(repository, run.id, input.pageCount);
+          return progress;
+        }
+        const batch = await repository.claimNextBatch(lease, input.slice?.globalLimit !== undefined ? { globalLimit: input.slice.globalLimit } : {});
+        if (batch === 'THROTTLED') {
+          await repository.releaseRunLease(lease);
+          this.log('knowledge.run.throttled', { run_id: run.id, global_limit: input.slice?.globalLimit, heartbeat_at: now().toISOString() });
+          return await this.progress(repository, run.id, input.pageCount, 'THROTTLED', true);
+        }
         if (!batch) break;
+        processedInSlice += 1;
         const startedAt = now().getTime();
         this.log('knowledge.batch.started', {
           run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
@@ -150,8 +184,9 @@ export class KnowledgeBatchProcessingService {
           const result = await this.dependencies.client.convert({
             documentId: input.documentId, runId: run.id, contentHash: input.contentHash,
             configurationHash: input.configurationHash, pageStart: batch.pageStart, pageEnd: batch.pageEnd,
-            profile: input.profile as Record<string, unknown>, fileName: input.fileName,
-            mimeType: input.mimeType, fileBytes: input.fileBytes, signal: batchSignal,
+            profile: input.profile as Record<string, unknown>,
+            ...(input.source ? { source: input.source } : { fileName: input.fileName, mimeType: input.mimeType, fileBytes: input.fileBytes }),
+            signal: batchSignal,
           });
           if (result.manifest.parserVersion !== input.parserVersion) throw new Error('A versão do parser difere da identidade imutável da execução.');
           const artifactPath = buildArtifactPath(input.teacherId, input.documentId, run.id, batch.batchKey);
@@ -200,20 +235,24 @@ export class KnowledgeBatchProcessingService {
             return await this.progress(repository, run.id, input.pageCount, 'PAUSED_TIMEOUT', true);
           }
           const exhausted = batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS;
+          const code = errorCode(error);
           // The response size limit is directly observed; a generic job exit or
-          // exit code 137 alone is not evidence of memory exhaustion.
-          if (exhausted && errorCode(error) === 'RESPONSE_TOO_LARGE' && batch.pageStart < batch.pageEnd) {
-            const split = await repository.splitFailedBatch(lease, batch.id);
+          // exit code 137 alone is not evidence of memory exhaustion. In the
+          // large-book path (slice) the job reports specific resource codes, so
+          // the interval is split on the first such failure.
+          const splitNow = input.slice ? RESOURCE_SPLIT_CODES.has(code) : exhausted && code === 'RESPONSE_TOO_LARGE';
+          if (splitNow && batch.pageStart < batch.pageEnd) {
+            const split = await repository.splitFailedBatch(lease, batch.id, { requireExhausted: !input.slice });
             if (split) {
               this.log('knowledge.batch.split', { run_id: run.id, batch_id: batch.id,
                 page_start: batch.pageStart, page_end: batch.pageEnd,
-                error_code: 'RESPONSE_TOO_LARGE', attempts: batch.attempts });
+                error_code: code, attempts: batch.attempts });
               await repository.releaseRunLease(lease);
-              return await this.progress(repository, run.id, input.pageCount, 'QUEUED', true);
+              return await this.progress(repository, run.id, input.pageCount, input.slice ? 'CONTINUE' : 'QUEUED', true);
             }
           }
-          const status = exhausted ? 'FAILED' : 'QUEUED';
-          if (exhausted) await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, 'Uma ou mais páginas falharam após o limite de tentativas.');
+          const status = exhausted ? 'FAILED' : input.slice ? 'CONTINUE' : 'QUEUED';
+          if (exhausted) await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, failureMessage(batch, error));
           else await repository.releaseRunLease(lease);
           this.log('knowledge.batch.failed', {
             run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
@@ -242,10 +281,13 @@ export class KnowledgeBatchProcessingService {
     const progress = await repository.findRunProgress(runId);
     if (!progress) throw new Error('Execução de conhecimento não encontrada.');
     const completedBatches = progress.batches.filter((batch) => batch.status === 'COMPLETED').length;
+    const attemptsTotal = progress.batches.reduce((sum, batch) => sum + batch.attempts, 0);
     const completedPages = progress.batches.filter((batch) => batch.status === 'COMPLETED').reduce((sum, batch) => sum + batch.pageEnd - batch.pageStart + 1, 0);
     return {
       runId,
       status: forcedStatus ?? progress.status,
+      attemptsTotal,
+      errorMessage: progress.errorMessage ?? null,
       completedPages: Math.min(completedPages, pageCount),
       totalPages: pageCount,
       completedBatches,
@@ -342,6 +384,15 @@ function safeArtifactPath(path: string) {
   return path.length > 0 && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part && part !== '.' && part !== '..');
 }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value && typeof value === 'object' && !Array.isArray(value)); }
+
+/** Mensagem final que o professor vê: diz qual(is) página(s) falharam, sem conteúdo do documento. */
+function failureMessage(batch: { pageStart: number; pageEnd: number; attempts: number }, error: unknown) {
+  const failedPages = error && typeof error === 'object' && 'failedPages' in error && Array.isArray(error.failedPages) ? error.failedPages as number[] : [];
+  const where = failedPages.length
+    ? `a(s) página(s) ${failedPages.join(', ')}`
+    : batch.pageStart === batch.pageEnd ? `a página ${batch.pageStart}` : `as páginas ${batch.pageStart} a ${batch.pageEnd}`;
+  return `Não foi possível processar ${where} do livro após ${batch.attempts} tentativa(s). As páginas já processadas foram preservadas; reenvie o arquivo ou remova essa(s) página(s).`;
+}
 
 function safeMessage(error: unknown) { return (error instanceof Error ? error.message : 'Falha desconhecida no lote').slice(0, 2000); }
 function errorCode(error: unknown) { return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'KNOWLEDGE_BATCH_FAILED'; }

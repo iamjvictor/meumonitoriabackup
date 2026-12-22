@@ -80,6 +80,14 @@ const envSchema = z.object({
   KNOWLEDGE_BATCH_RETRY_DELAY_MS: z.coerce.number().int().positive().default(30_000),
   KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(660_000),
   KNOWLEDGE_BATCH_SERVICE_TOKEN: z.string().optional(),
+  // Livros grandes: o worker lê o original por referência (sem baixar), planeja lotes pela inspeção leve
+  // e processa em fatias curtas com continuação na fila. Desligado por padrão.
+  KNOWLEDGE_ORIGINAL_REF_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  KNOWLEDGE_LARGE_SCANNED_PAGES_PER_BATCH: z.coerce.number().int().min(1).max(20).default(10),
+  KNOWLEDGE_LARGE_MAX_BATCHES_PER_SLICE: z.coerce.number().int().min(1).max(50).default(5),
+  KNOWLEDGE_LARGE_SLICE_MAX_MS: z.coerce.number().int().min(60_000).max(25 * 60_000).default(15 * 60_000),
+  KNOWLEDGE_LARGE_GLOBAL_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(2),
+  KNOWLEDGE_LARGE_THROTTLE_DELAY_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
   DOCUMENT_VISUAL_ASSETS_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   DOCUMENT_VISUAL_DESCRIPTION_MODEL: z.string().min(1).default('google/gemini-2.5-flash'),
   CHAT_IMAGE_INPUT_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
@@ -233,6 +241,16 @@ const envSchema = z.object({
   if (value.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job') {
     for (const key of ['CLOUD_RUN_JOB_PROJECT', 'CLOUD_RUN_JOB_REGION', 'CLOUD_RUN_JOB_NAME', 'CLOUD_RUN_JOB_INPUT_BUCKET', 'CLOUD_RUN_JOB_OUTPUT_BUCKET', 'CLOUD_RUN_JOB_IMAGE_DIGEST'] as const) {
       if (!value[key] && !(key === 'CLOUD_RUN_JOB_PROJECT' && value.GOOGLE_CLOUD_PROJECT)) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} é obrigatória com DOCUMENT_PARSER_TRANSPORT=cloud_run_job` });
+    }
+  }
+  if (value.LARGE_DOCUMENT_UPLOAD_ENABLED && value.DOCUMENT_ORIGINALS_BUCKET) {
+    // Livro aceito precisa de quem o processe por referência; nunca pela cópia de leitura.
+    for (const [key, ok] of [
+      ['KNOWLEDGE_ORIGINAL_REF_ENABLED', value.KNOWLEDGE_ORIGINAL_REF_ENABLED],
+      ['KNOWLEDGE_BATCH_PROCESSING_ENABLED', value.KNOWLEDGE_BATCH_PROCESSING_ENABLED],
+      ['DOCUMENT_PARSER_TRANSPORT', value.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job'],
+    ] as const) {
+      if (!ok) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} precisa estar ativo (cloud_run_job) quando LARGE_DOCUMENT_UPLOAD_ENABLED=true` });
     }
   }
   if (value.LARGE_DOCUMENT_UPLOAD_ENABLED && !value.DOCUMENT_ORIGINALS_BUCKET) {

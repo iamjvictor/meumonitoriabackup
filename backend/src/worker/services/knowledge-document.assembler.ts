@@ -26,6 +26,8 @@ export type AssembledKnowledgeChunk = {
 };
 
 type Piece = {
+  /** Emenda entre lotes: este trecho continua o anterior e fica no mesmo chunk. */
+  joinWithPrevious?: boolean;
   text: string;
   page: number;
   headings: string[];
@@ -35,23 +37,52 @@ type Piece = {
   bbox: number[] | null;
 };
 
+export type KnowledgeBatchSeam = { pageBefore: number; pageAfter: number; kind: 'TEXT' | 'TABLE' | 'FORMULA'; leftType: string; rightType: string };
+
 /** Builds ordered document chunks from absolute-page layouts; batch-local Docling refs are never joined. */
 export function assembleKnowledgeChunks(pages: Array<{ page: KnowledgeLayoutPage; batchKey: string }>): AssembledKnowledgeChunk[] {
-  assertBatchBoundariesAreProvable(pages);
+  return assembleKnowledgeChunksWithDiagnostics(pages).chunks;
+}
+
+/**
+ * Igual a assembleKnowledgeChunks, mas devolve as emendas entre lotes encontradas.
+ * A emenda não bloqueia a publicação: texto/fórmula que continua fica no mesmo chunk e
+ * a continuação de tabela recebe a linha de cabeçalho da parte anterior como contexto.
+ */
+export function assembleKnowledgeChunksWithDiagnostics(pages: Array<{ page: KnowledgeLayoutPage; batchKey: string }>): { chunks: AssembledKnowledgeChunk[]; seams: KnowledgeBatchSeam[] } {
+  const seams = findBatchBoundarySeams(pages);
+  const seamAfterPage = new Map(seams.map((seam) => [seam.pageAfter, seam]));
+  const tableHeaderBefore = new Map<number, string>();
+  for (const seam of seams) {
+    if (seam.kind !== 'TABLE') continue;
+    const left = pages.find((entry) => entry.page.pageNumber === seam.pageBefore)?.page;
+    const leftTable = left ? lastTextElement(left) : undefined;
+    const header = leftTable?.text?.trim().split('\n').find((line) => line.trim());
+    if (header) tableHeaderBefore.set(seam.pageAfter, header.trim());
+  }
   const pieces: Piece[] = [];
   const headingStack: string[] = [];
   for (const { page, batchKey } of [...pages].sort((a, b) => a.page.pageNumber - b.page.pageNumber)) {
+    const seam = seamAfterPage.get(page.pageNumber);
+    let seamPending = Boolean(seam);
     for (const element of [...page.elements].sort((a, b) => a.externalIndex - b.externalIndex)) {
-      const text = typeof element.text === 'string' ? element.text : '';
+      let text = typeof element.text === 'string' ? element.text : '';
       if (!text) continue;
+      const joinWithPrevious = seamPending && Boolean(text.trim());
+      if (joinWithPrevious) {
+        seamPending = false;
+        const header = tableHeaderBefore.get(page.pageNumber);
+        if (seam?.kind === 'TABLE' && header && !text.trimStart().startsWith(header)) text = `${header}\n${text}`;
+      }
       const type = element.type.toUpperCase();
       if (HEADING_TYPES.has(type) && text.trim()) {
         const depth = Number.isInteger(element.level) && element.level! >= 0 ? Math.min(element.level!, 8) : headingStack.length;
         headingStack.splice(depth);
         headingStack.push(text.trim());
       }
-      for (const part of splitAtTokenLimit(text, MAX_CHUNK_TOKENS)) {
+      for (const [partIndex, part] of splitAtTokenLimit(text, MAX_CHUNK_TOKENS).entries()) {
         pieces.push({
+          ...(joinWithPrevious && partIndex === 0 ? { joinWithPrevious: true } : {}),
           text: part,
           page: page.pageNumber,
           headings: headingStack.slice(-8),
@@ -86,26 +117,38 @@ export function assembleKnowledgeChunks(pages: Array<{ page: KnowledgeLayoutPage
 
   for (const piece of pieces) {
     const tentative = [...current, piece].map((part) => part.text).join('\n');
-    if (current.length && countTokens(tentative) > MAX_CHUNK_TOKENS) flush();
+    if (current.length && countTokens(tentative) > MAX_CHUNK_TOKENS) {
+      if (piece.joinWithPrevious) {
+        // Mantém a parte anterior da emenda junto da continuação no próximo chunk.
+        const carried = current.pop()!;
+        flush();
+        current = [carried];
+      } else {
+        flush();
+      }
+    }
     current.push(piece);
   }
   flush();
-  return chunks;
+  return { chunks, seams };
+}
+
+function lastTextElement(page: KnowledgeLayoutPage) {
+  return [...page.elements].sort((a, b) => b.externalIndex - a.externalIndex).find((element) => Boolean(element.text?.trim()));
 }
 
 /**
- * Batch-local parser IDs cannot establish whether paragraph/table elements on
- * opposite sides of a checkpoint boundary are continuations. Refuse to publish
- * that seam until a parser supplies a stable cross-page structure identity.
+ * IDs locais do parser não provam se o fim de um lote continua no início do próximo.
+ * Diagnóstico das emendas prováveis (frase, tabela ou fórmula atravessando a fronteira); nunca bloqueia.
  */
-export function assertBatchBoundariesAreProvable(pages: Array<{ page: KnowledgeLayoutPage; batchKey: string }>): void {
+export function findBatchBoundarySeams(pages: Array<{ page: KnowledgeLayoutPage; batchKey: string }>): KnowledgeBatchSeam[] {
+  const seams: KnowledgeBatchSeam[] = [];
   const ordered = [...pages].sort((a, b) => a.page.pageNumber - b.page.pageNumber);
   for (let index = 1; index < ordered.length; index += 1) {
     const previous = ordered[index - 1]!;
     const current = ordered[index]!;
     if (previous.batchKey === current.batchKey || current.page.pageNumber !== previous.page.pageNumber + 1) continue;
-    const previousLast = [...previous.page.elements].sort((a, b) => b.externalIndex - a.externalIndex)
-      .find((element) => Boolean(element.text?.trim()));
+    const previousLast = lastTextElement(previous.page);
     const currentFirst = [...current.page.elements].sort((a, b) => a.externalIndex - b.externalIndex)
       .find((element) => Boolean(element.text?.trim()));
     if (!previousLast || !currentFirst) continue;
@@ -119,9 +162,13 @@ export function assertBatchBoundariesAreProvable(pages: Array<{ page: KnowledgeL
       && leftType !== 'TABLE' && rightType !== 'TABLE' && leftType !== 'FORMULA' && rightType !== 'FORMULA'
       && (!/[.!?…:;]["'”’)]?$/u.test(leftText) || /^[\p{Ll},;:)]/u.test(rightText));
     if (adjacentTables || adjacentFormulaFragments || unfinishedTextSeam) {
-      throw new Error(`Continuidade estrutural não comprovada na fronteira entre lotes das páginas ${previous.page.pageNumber} e ${current.page.pageNumber} (${leftType} → ${rightType}); publicação bloqueada.`);
+      seams.push({
+        pageBefore: previous.page.pageNumber, pageAfter: current.page.pageNumber,
+        kind: adjacentTables ? 'TABLE' : adjacentFormulaFragments ? 'FORMULA' : 'TEXT', leftType, rightType,
+      });
     }
   }
+  return seams;
 }
 
 function splitAtTokenLimit(text: string, maxTokens: number): string[] {

@@ -7,7 +7,7 @@ import { supabaseAdmin } from '../../lib/supabase.js';
 import { KnowledgeGenerationRepository, type KnowledgeGenerationScope } from '../../repositories/knowledge-generation.repository.js';
 import { OpenRouterClient } from '../client/openrouter.client.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
-import { assembleKnowledgeChunks, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
+import { assembleKnowledgeChunks, assembleKnowledgeChunksWithDiagnostics, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
 import { ContentRecoveryDiagnosticError, recoverMissingElementText } from './knowledge-content-recovery.service.js';
 import {
   applyOcrConfidencePolicy, OcrConfidenceDiagnosticError, selectReviewRequiredChunks,
@@ -207,7 +207,14 @@ export class KnowledgeGenerationMaterializerService {
       configurationHash: run.configurationHash, parserVersion: run.parserVersion, schemaVersion: 'docling-layout-v1',
     });
 
-    const chunks = assembleKnowledgeChunks(assembled.pages);
+    const { chunks, seams } = assembleKnowledgeChunksWithDiagnostics(assembled.pages);
+    if (seams.length) {
+      // Diagnóstico sem conteúdo: só páginas e tipos das emendas entre lotes.
+      console.log('Emendas entre lotes unidas na montagem', {
+        event: 'monitor.knowledge_batch_seams', documentId: input.documentId, runId: input.runId,
+        seamCount: seams.length, seams: seams.slice(0, 50).map(({ pageBefore, pageAfter, kind }) => ({ pageBefore, pageAfter, kind })),
+      });
+    }
     if (chunks.length === 0 && assembled.assets.length === 0) throw new Error('O documento não possui texto indexável nem assets visuais comprovados.');
     const reviewRequiredChunks = selectReviewRequiredChunks(chunks, assembled.ocrReviewFlags);
     await persistAndEmbedChunks({

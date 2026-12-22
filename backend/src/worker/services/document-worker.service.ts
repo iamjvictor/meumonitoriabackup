@@ -40,6 +40,9 @@ import { DocumentVisualAssetRepository } from '../../repositories/document-visua
 import { PrismaDocumentParseRunStore } from '../../repositories/document-parser.repository.js';
 import { PrismaCloudRunJobLedger } from '../../repositories/cloud-run-job-ledger.repository.js';
 import { CloudRunJobFetchAdapter, stableCloudRunJobRequestId } from './document-parser/cloud-run-job-fetch.adapter.js';
+import { KnowledgeBatchClient, type KnowledgeInspectResult, type KnowledgeSourceRef } from './doc-chunker/knowledge-batch.client.js';
+import { planKnowledgeBatches } from './knowledge-batch-planner.js';
+import { PermanentTaskError } from '../../core/tasks/task-queue.js';
 import { PrismaDocumentVisualLinkStore } from '../../repositories/document-visual-link.repository.js';
 import { DocumentVisualLinkingService } from './document-visual-linking.service.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
@@ -279,7 +282,25 @@ type KnowledgeWorkerOutcome = Omit<KnowledgeBatchProcessingResult, 'status'> & {
   assetCount?: number;
 };
 
+type ProcessingDocument = NonNullable<Awaited<ReturnType<typeof findDocumentForProcessing>>>;
+
+/** Recusa definitiva para livro grande fora da base de conhecimento (mensagem mostrada ao professor). */
+export const LARGE_BOOK_NOT_KNOWLEDGE_BASE_MESSAGE = 'Livros grandes (acima de 50 MB) só podem ser enviados como base de conhecimento. Reenvie o arquivo como base de conhecimento ou divida-o em partes menores.';
+export const LARGE_BOOK_DISABLED_MESSAGE = 'O processamento de livros grandes está desativado neste ambiente. Tente novamente mais tarde ou envie um arquivo de até 50 MB.';
+
+/** Chave da continuação: única no tempo porque lotes concluídos/total nunca diminuem e tentativas só crescem. */
+export function largeBookContinuationKey(result: Pick<KnowledgeBatchProcessingResult, 'runId' | 'completedBatches' | 'totalBatches' | 'attemptsTotal' | 'status'>, now = Date.now(), throttleSeconds = 60) {
+  const base = `kb-${result.runId}-${result.completedBatches}-${result.totalBatches}-${result.attemptsTotal}`;
+  // THROTTLED não avança nada: um balde de tempo evita que a chave repetida seja descartada pela fila.
+  return result.status === 'THROTTLED' ? `${base}-t${Math.floor(now / (Math.max(1, throttleSeconds) * 1000))}` : base;
+}
+
 export type DocumentWorkerServiceDependencies = {
+  /** Livro grande: inspeção leve do original por referência (sem baixar o PDF no worker). */
+  knowledgeInspector?: { inspect(input: { documentId: string; requestId: string; source: KnowledgeSourceRef; signal?: AbortSignal }): Promise<KnowledgeInspectResult> };
+  /** Livro grande: reenfileira a próxima fatia (chave idempotente + atraso). */
+  enqueueContinuation?: (documentId: string, generation: string, delaySeconds: number) => Promise<unknown>;
+  originalRefEnabled?: boolean;
   documentIngestionV3Service?: DocumentIngestionV3Service | null;
   flashcardGenerationService?: Pick<FlashcardGenerationService, 'processDocument'>;
   flashcardConcurrency?: number;
@@ -325,6 +346,9 @@ export class DocumentWorkerService {
   private readonly knowledgeBatchProcessingEnabled: boolean;
   private readonly cloudRunJobFetch?: CloudRunJobFetchAdapter;
   private readonly parserFetch?: typeof fetch;
+  private readonly knowledgeInspector?: DocumentWorkerServiceDependencies['knowledgeInspector'];
+  private readonly enqueueContinuation?: DocumentWorkerServiceDependencies['enqueueContinuation'];
+  private readonly originalRefEnabled: boolean;
 
   constructor(
     private readonly chunkService = new ChunkService(),
@@ -345,6 +369,8 @@ export class DocumentWorkerService {
         timeoutMs: Math.max(env.DOCUMENT_PARSER_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_TIMEOUT_MS + 30_000),
         ledger: new PrismaCloudRunJobLedger(),
         logger: (event, fields) => console.log(event, fields),
+        sourceBucket: env.DOCUMENT_ORIGINALS_BUCKET,
+        maxSourceBytes: env.LARGE_DOCUMENT_UPLOAD_MAX_BYTES,
       });
     }
     this.parserFetch = this.cloudRunJobFetch?.fetch;
@@ -394,6 +420,18 @@ export class DocumentWorkerService {
     this.countPdfPages = dependencies.countPdfPages ?? getPdfPageCount;
     this.knowledgeBatchProcessingEnabled = dependencies.knowledgeBatchProcessingEnabled ?? env.KNOWLEDGE_BATCH_PROCESSING_ENABLED;
     this.entityFence = dependencies.entityFence;
+    this.originalRefEnabled = dependencies.originalRefEnabled ?? env.KNOWLEDGE_ORIGINAL_REF_ENABLED;
+    this.knowledgeInspector = dependencies.knowledgeInspector ?? (this.cloudRunJobFetch ? new KnowledgeBatchClient({
+      baseUrl: 'http://cloud-run-job.internal',
+      serviceToken: env.KNOWLEDGE_BATCH_SERVICE_TOKEN ?? '',
+      requestTimeoutMs: env.DOCUMENT_PARSER_REQUEST_TIMEOUT_MS,
+      fetchImpl: this.parserFetch,
+    }) : undefined);
+    this.enqueueContinuation = dependencies.enqueueContinuation ?? (async (documentId, generation, delaySeconds) => {
+      // Import tardio: evita ciclo worker -> fila -> rotas internas -> worker.
+      const [{ getTaskQueue }, { enqueueDocument }] = await Promise.all([import('../../core/tasks/index.js'), import('../../core/tasks/producer.js')]);
+      return enqueueDocument(getTaskQueue(), documentId, generation, delaySeconds);
+    });
   }
 
   /** R1: adquire o token do documento e executa todas as gravações dos repositórios sob o fence (contexto assíncrono). */
@@ -502,6 +540,11 @@ export class DocumentWorkerService {
     }
 
     try {
+      if (document.originalObject) {
+        // Livro grande: o worker nunca baixa storagePath (que aponta para a cópia de leitura); o job lê o original por referência.
+        await this.processLargeKnowledgeDocument(document, context, startedAt);
+        return;
+      }
       const { data, error } = await this.measureStage(
         document.id,
         'DOWNLOAD_DOCUMENT',
@@ -563,34 +606,7 @@ export class DocumentWorkerService {
               : {}),
           });
 
-          if (processing.status === 'COMPLETED') {
-            const activeGeneration = await prisma.knowledgeDocumentGeneration.findUnique({
-              where: { runId: processing.runId },
-              select: { id: true, status: true },
-            });
-            if (activeGeneration?.status !== 'ACTIVE') throw new Error('Execução marcada como concluída sem geração ativa confirmada.');
-            const [chunkCount, assetCount] = await Promise.all([
-              prisma.documentChunk.count({ where: { generationId: activeGeneration.id } }),
-              prisma.documentVisualAsset.count({ where: { generationId: activeGeneration.id } }),
-            ]);
-            return { ...processing, status: 'READY', generationId: activeGeneration.id, chunkCount, assetCount };
-          }
-          if (processing.status !== 'READY_TO_PUBLISH') {
-            return {
-              ...processing,
-              progressStatus: processing.status,
-              status: processing.status === 'FAILED' ? 'FAILED' as const : 'PARTIAL_SUCCESS' as const,
-            };
-          }
-
-          const published = await materializer.materializeAndPublish({
-            documentId: document.id,
-            teacherId: tenant.teacherId,
-            monitorId: document.monitorId,
-            runId: processing.runId,
-          });
-          if (published.status !== 'COMPLETED') throw new Error('Materializador não confirmou a publicação da geração completa.');
-          return { ...processing, ...published, status: 'READY', runId: processing.runId };
+          return this.resolveKnowledgeOutcome(processing, document, tenant.teacherId, materializer);
         }, {
           contentHash,
           configurationHash,
@@ -603,42 +619,7 @@ export class DocumentWorkerService {
           throw new Error(`KNOWLEDGE_BATCH_PROCESSING_${outcome.status}: run=${outcome.runId}, páginas=${outcome.completedPages}/${outcome.totalPages}, lotes=${outcome.completedBatches}/${outcome.totalBatches}.`);
         }
 
-        await this.skipOperations(document.id, ['EXTRACT_TEXT', 'NORMALIZE_TEXT', 'DETECT_BLOCKS'], 'knowledge_generation_published');
-        context.signal?.throwIfAborted();
-        await completeDocumentProcessingJob(document.id, 'GENERATE_CHUNK_EMBEDDINGS', {
-          status: 'READY', source: 'knowledge_generation', runId: outcome.runId,
-          generationId: outcome.generationId ?? null,
-          completedPages: outcome.completedPages, totalPages: outcome.totalPages,
-          chunkCount: outcome.chunkCount ?? null,
-          assetCount: outcome.assetCount ?? null,
-        });
-        await this.skipOperations(document.id, [
-          'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', 'MATCH_ANSWER_KEYS', 'GENERATE_FLASHCARD_CANDIDATES',
-        ], 'document_tag_knowledge_base');
-        if (shouldGenerateTopicProfile(document.tag, document.topicId)) {
-          try {
-            await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
-              () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
-          } catch (error) {
-            if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
-            console.warn('Perfil do tópico não foi gerado; processamento continuará', {
-              event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
-            });
-          }
-        }
-        context.signal?.throwIfAborted();
-        await markDocumentReady(document.id);
-        await track('READY_FOR_REVIEW', async () => undefined, {
-          documentStatus: 'READY', knowledgeRunId: outcome.runId,
-          generationId: outcome.generationId ?? null,
-        });
-        console.log('Base de conhecimento processada e geração publicada', {
-          event: 'monitor.knowledge_generation_published', documentId: document.id,
-          runId: outcome.runId, generationId: outcome.generationId ?? null,
-          pageCount, chunkCount: outcome.chunkCount ?? null,
-          assetCount: outcome.assetCount ?? null,
-          durationMs: Date.now() - startedAt,
-        });
+        await this.publishKnowledgeReady(document, outcome, pageCount, context, startedAt);
         return;
       }
 
@@ -1390,6 +1371,196 @@ export class DocumentWorkerService {
       throw error;
     }
     return { parseRunId: parseRun.parseRunId, assetCount: visual.assets.length, warningCount: visual.warnings.length, reused: false };
+  }
+
+  /**
+   * Livro grande (original no bucket de originais): inspeção leve, plano de lotes pelo peso das páginas
+   * e processamento em fatias curtas. Cada fatia devolve a tarefa e reenfileira uma continuação idempotente.
+   */
+  private async processLargeKnowledgeDocument(document: ProcessingDocument, context: DocumentWorkerContext, startedAt: number) {
+    const original = document.originalObject!;
+    if (document.tag !== 'KNOWLEDGE_BASE') throw new PermanentTaskError(LARGE_BOOK_NOT_KNOWLEDGE_BASE_MESSAGE, 'large_book_not_knowledge_base');
+    if (!this.originalRefEnabled || !this.knowledgeBatchProcessingEnabled || !this.knowledgeInspector) {
+      throw new PermanentTaskError(LARGE_BOOK_DISABLED_MESSAGE, 'large_book_disabled');
+    }
+    if (original.provider !== 'gcs' || !original.sha256 || original.generation === null || original.generation === undefined) {
+      throw new PermanentTaskError('O original do livro não está completo para processamento. Reenvie o arquivo.', 'large_book_original_incomplete');
+    }
+    const source: KnowledgeSourceRef = {
+      version: 'document-original-ref/v1', provider: 'gcs', bucket: original.bucket, objectKey: original.objectKey,
+      generation: original.generation.toString(), sizeBytes: Number(original.sizeBytes), sha256: original.sha256.toLowerCase(),
+    };
+    const tenant = await prisma.monitorDocument.findFirst({
+      where: { id: document.id, monitorId: document.monitorId },
+      select: { teacherId: true },
+    });
+    if (!tenant) throw new Error('Documento não pertence ao monitor esperado para o processamento da base.');
+
+    context.signal?.throwIfAborted();
+    const inspection = await this.measureStage(document.id, 'COUNT_PDF_PAGES', () => this.knowledgeInspector!.inspect({
+      documentId: document.id,
+      requestId: stableCloudRunJobRequestId('inspect', document.id, source.sha256, source.generation),
+      source, signal: context.signal,
+    }), context, { contentHash: source.sha256, large: true });
+    if (inspection.contentHash !== source.sha256 || inspection.pageCount < 1) throw new Error('A inspeção do livro não confirmou o original esperado.');
+    const pageCount = inspection.pageCount;
+    const batchPlan = planKnowledgeBatches(inspection.pages, {
+      maxPages: env.KNOWLEDGE_BATCH_SIZE,
+      scannedPagesPerBatch: env.KNOWLEDGE_LARGE_SCANNED_PAGES_PER_BATCH,
+    });
+    const profile = buildKnowledgeProfile(env.KNOWLEDGE_BATCH_SIZE);
+    const configurationHash = hashKnowledgeProfile(profile);
+    const batchProcessor = this.knowledgeBatchProcessingService ?? createKnowledgeBatchProcessingService({
+      fetchImpl: this.parserFetch,
+      requestIdFactory: this.cloudRunJobFetch ? (input) => stableCloudRunJobRequestId('batch', input.documentId, input.runId, input.pageStart.toString(), input.pageEnd.toString(), input.configurationHash) : undefined,
+    });
+    const materializer = this.knowledgeGenerationMaterializer ?? new KnowledgeGenerationMaterializerService();
+
+    const outcome = await this.runTrackedOperation(document.id, 'CREATE_RETRIEVAL_CHUNKS', async (): Promise<KnowledgeWorkerOutcome> => {
+      context.signal?.throwIfAborted();
+      const processing = await batchProcessor.process({
+        documentId: document.id,
+        teacherId: tenant.teacherId,
+        monitorId: document.monitorId,
+        contentHash: source.sha256,
+        configurationHash,
+        parserVersion: KNOWLEDGE_PARSER_VERSION,
+        profile,
+        pageCount,
+        // Livro grande: orçamento cresce com as páginas (30 s/página), nunca abaixo do padrão.
+        pageBudgetSeconds: Math.max(env.KNOWLEDGE_DOCUMENT_BUDGET_SECONDS, pageCount * 30),
+        batchPlan,
+        source,
+        slice: {
+          maxBatches: env.KNOWLEDGE_LARGE_MAX_BATCHES_PER_SLICE,
+          maxMs: env.KNOWLEDGE_LARGE_SLICE_MAX_MS,
+          globalLimit: env.KNOWLEDGE_LARGE_GLOBAL_CONCURRENCY,
+        },
+        owner: `${context.jobId ?? document.id}:${context.attempt ?? 1}:${randomUUID()}`,
+        signal: context.signal,
+        ...(context.jobId?.startsWith(`reprocess-${document.id}-`) ? { explicitRestartKey: context.jobId } : {}),
+      });
+      return this.resolveKnowledgeOutcome(processing, document, tenant.teacherId, materializer);
+    }, { contentHash: source.sha256, configurationHash, parserVersion: KNOWLEDGE_PARSER_VERSION, pageCount, batches: batchPlan.length, large: true }, context);
+
+    const progress = outcome.progressStatus;
+    if (outcome.status === 'READY') {
+      await this.publishKnowledgeReady(document, outcome, pageCount, context, startedAt);
+      return;
+    }
+    if (progress === 'CONTINUE' || progress === 'THROTTLED' || progress === 'QUEUED') {
+      if (!this.enqueueContinuation) throw new Error('Continuação de livro grande sem fila configurada.');
+      const throttled = progress === 'THROTTLED';
+      const delaySeconds = throttled ? env.KNOWLEDGE_LARGE_THROTTLE_DELAY_SECONDS : 5;
+      const generation = largeBookContinuationKey({ ...outcome, status: progress }, Date.now(), env.KNOWLEDGE_LARGE_THROTTLE_DELAY_SECONDS);
+      context.signal?.throwIfAborted();
+      await this.enqueueContinuation(document.id, generation, delaySeconds);
+      console.log('Livro grande: fatia concluída, continuação enfileirada', {
+        event: 'monitor.large_book_slice', documentId: document.id, runId: outcome.runId, status: progress,
+        completedPages: outcome.completedPages, totalPages: outcome.totalPages,
+        completedBatches: outcome.completedBatches, totalBatches: outcome.totalBatches, delaySeconds,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
+    if (progress === 'LOCKED') {
+      // Outro executor tem o lease da execução e segue com ela; se ele cair, a fila desta tarefa tenta de novo.
+      console.log('Livro grande: execução em andamento por outro executor', {
+        event: 'monitor.large_book_locked', documentId: document.id, runId: outcome.runId,
+      });
+      return;
+    }
+    if (outcome.status === 'FAILED') {
+      throw new PermanentTaskError(outcome.errorMessage ?? 'Não foi possível processar o livro. Reenvie o arquivo.', 'large_book_failed');
+    }
+    if (progress === 'PAUSED_TIMEOUT') {
+      throw new PermanentTaskError(`Não foi possível processar o livro dentro do tempo limite (${outcome.completedPages} de ${outcome.totalPages} páginas prontas). As páginas já processadas foram preservadas; tente reprocessar mais tarde.`, 'large_book_budget');
+    }
+    throw new Error(`KNOWLEDGE_BATCH_PROCESSING_${progress ?? outcome.status}: run=${outcome.runId}, páginas=${outcome.completedPages}/${outcome.totalPages}, lotes=${outcome.completedBatches}/${outcome.totalBatches}.`);
+  }
+
+  private async resolveKnowledgeOutcome(
+    processing: KnowledgeBatchProcessingResult,
+    document: { id: string; monitorId: string },
+    teacherId: string,
+    materializer: Pick<KnowledgeGenerationMaterializerService, 'materializeAndPublish'>,
+  ): Promise<KnowledgeWorkerOutcome> {
+    if (processing.status === 'COMPLETED') {
+      const activeGeneration = await prisma.knowledgeDocumentGeneration.findUnique({
+        where: { runId: processing.runId },
+        select: { id: true, status: true },
+      });
+      if (activeGeneration?.status !== 'ACTIVE') throw new Error('Execução marcada como concluída sem geração ativa confirmada.');
+      const [chunkCount, assetCount] = await Promise.all([
+        prisma.documentChunk.count({ where: { generationId: activeGeneration.id } }),
+        prisma.documentVisualAsset.count({ where: { generationId: activeGeneration.id } }),
+      ]);
+      return { ...processing, status: 'READY', generationId: activeGeneration.id, chunkCount, assetCount };
+    }
+    if (processing.status !== 'READY_TO_PUBLISH') {
+      return {
+        ...processing,
+        progressStatus: processing.status,
+        status: processing.status === 'FAILED' ? 'FAILED' as const : 'PARTIAL_SUCCESS' as const,
+      };
+    }
+
+    const published = await materializer.materializeAndPublish({
+      documentId: document.id,
+      teacherId,
+      monitorId: document.monitorId,
+      runId: processing.runId,
+    });
+    if (published.status !== 'COMPLETED') throw new Error('Materializador não confirmou a publicação da geração completa.');
+    return { ...processing, ...published, status: 'READY', runId: processing.runId };
+  }
+
+  /** Etapas finais comuns (caminho antigo e livro grande): pula operações, conclui embeddings e marca READY. */
+  private async publishKnowledgeReady(
+    document: ProcessingDocument,
+    outcome: KnowledgeWorkerOutcome,
+    pageCount: number,
+    context: DocumentWorkerContext,
+    startedAt: number,
+  ) {
+    const track = <T>(operation: DocumentProcessingOperation, action: () => Promise<T>, inputSnapshot?: Prisma.InputJsonValue) =>
+      this.runTrackedOperation(document.id, operation, action, inputSnapshot, context);
+    await this.skipOperations(document.id, ['EXTRACT_TEXT', 'NORMALIZE_TEXT', 'DETECT_BLOCKS'], 'knowledge_generation_published');
+    context.signal?.throwIfAborted();
+    await completeDocumentProcessingJob(document.id, 'GENERATE_CHUNK_EMBEDDINGS', {
+      status: 'READY', source: 'knowledge_generation', runId: outcome.runId,
+      generationId: outcome.generationId ?? null,
+      completedPages: outcome.completedPages, totalPages: outcome.totalPages,
+      chunkCount: outcome.chunkCount ?? null,
+      assetCount: outcome.assetCount ?? null,
+    });
+    await this.skipOperations(document.id, [
+      'EXTRACT_QUESTIONS_TO_PENDING_REVIEW', 'MATCH_ANSWER_KEYS', 'GENERATE_FLASHCARD_CANDIDATES',
+    ], 'document_tag_knowledge_base');
+    if (document.tag !== 'VIDEO_TRANSCRIPT' && shouldGenerateTopicProfile(document.tag, document.topicId)) {
+      try {
+        await this.measureStage(document.id, 'GENERATE_TOPIC_PROFILE',
+          () => this.topicProfileGenerationService.processTopic(document.topicId!), context, { profileScope: 'TOPIC' });
+      } catch (error) {
+        if (context.signal?.aborted || error instanceof FenceLostError) throw error; // sem lease/token: não grava estado de falha
+        console.warn('Perfil do tópico não foi gerado; processamento continuará', {
+          event: 'monitor.topic_profile_generation_failed_non_blocking', documentId: document.id, error,
+        });
+      }
+    }
+    context.signal?.throwIfAborted();
+    await markDocumentReady(document.id);
+    await track('READY_FOR_REVIEW', async () => undefined, {
+      documentStatus: 'READY', knowledgeRunId: outcome.runId,
+      generationId: outcome.generationId ?? null,
+    });
+    console.log('Base de conhecimento processada e geração publicada', {
+      event: 'monitor.knowledge_generation_published', documentId: document.id,
+      runId: outcome.runId, generationId: outcome.generationId ?? null,
+      pageCount, chunkCount: outcome.chunkCount ?? null,
+      assetCount: outcome.assetCount ?? null,
+      durationMs: Date.now() - startedAt,
+    });
   }
 
   private async skipOperations(
