@@ -56,3 +56,13 @@ Programa enviado pelo usuário em 22/12/2026 (5 áreas, 17 itens), caminho `Mate
   - Aplicação (só após validação cega do QA 1 e aprovação do usuário), em transação única com snapshot prévio, trava otimista, recálculo do `content_hash`, criação apenas dos nós do catálogo que faltarem e um vínculo principal por cópia: `npx tsx src/scripts/reclassify-iff-math.ts --plan <plano-aplicacao.json> --apply --out <pasta-privada>`
   - Reversão idempotente (recusa se nós criados ganharam referências ou se algo mudou depois): `npx tsx src/scripts/reclassify-iff-math.ts --rollback <snapshot.json>`
 - Testes de banco: `src/scripts/__tests__/reclassify-iff-math.database.test.ts` (rodam apenas em banco local descartável `mm_asaas_flow_test`).
+
+### Língua Portuguesa do IFF (22/12/2026)
+
+Mesmo fluxo da Matemática, com a lista de 4 áreas e 15 itens enviada pelo usuário em 22/12/2026 (spec `Specs/iff-portugues-reclassificacao-20261222.md`). Caminho `Língua Portuguesa → área (topic) → item (subtopic)`, `subsubtopic` vazio.
+
+- Exportação somente leitura: `npx tsx backend/src/scripts/export-iff-portuguese.ts --out <export-portugues-iff.json>` (inclui as outras matérias do IFF só para conferir numeração e o monitor `Pré-IFF`).
+- `iff_portugues_reclassificacao.py <spec.md> <export.json> <pasta-decisoes> <pasta-saida>` lê o catálogo direto das linhas "Apostila N" da spec e as decisões da leitura integral (`decisoes/d<ano>.py`). Recusa: item fora da lista, "Revisão gêneros e tipos textuais" usado sem questão, questão sem item, evidência que não seja trecho literal do enunciado ou de alternativa, justificativa genérica, curta ou repetida, aproximação sem "Aproximação:". Gera `catalogo.csv`, `revisao.csv/json`, `contagens.json`, `plano-aplicacao.json` e `amostra-cega/`.
+- Testes Python: `cd scripts/iff-reclassificacao && python3 -m unittest test_iff_portugues_reclassificacao`
+- Aplicação (banco + monitor): `backend/src/scripts/reclassify-iff-portuguese.ts`, com as mesmas garantias da Matemática (prévia `READ ONLY` por padrão, `--apply` só após QA 1 e aprovação do usuário, `--rollback <snapshot.json>`). Altera só `subject`, `topic`, `subtopic`, `subsubtopic`, `taxonomyPath` e `content_hash`; status, enunciado, alternativas, gabarito e imagens ficam intactos (coberto em teste).
+- Testes de banco: `src/scripts/__tests__/reclassify-iff-portuguese.database.test.ts` (só em banco local descartável `mm_asaas_flow_test`).
