@@ -375,8 +375,28 @@ export async function previewMathPlan(client: PrismaClient, plan: MathPlan, opti
         },
       };
     },
-    { timeout: 120_000, maxWait: 30_000 },
+    { timeout: 600_000, maxWait: 30_000 },
   );
+}
+
+/**
+ * Trava as questões do banco que seguem como na prévia. `question_bank_items.updated_at` guarda
+ * microssegundos e o Date do JS só milissegundos, então a igualdade direta falha em linhas gravadas
+ * pelo banco. Compara pelo milissegundo lido na prévia e trava com FOR UPDATE.
+ */
+export async function lockBankRowsUnchanged(tx: Prisma.TransactionClient, rows: { id: string; updatedAt: Date }[]) {
+  if (!rows.length) return;
+  const ids = rows.map((r) => r.id);
+  const stamps = rows.map((r) => r.updatedAt.toISOString());
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT q.id::text AS id
+    FROM question_bank_items q
+    JOIN unnest(${ids}::uuid[], ${stamps}::timestamptz[]) AS t(id, ts) ON q.id = t.id
+    WHERE q.updated_at >= t.ts AND q.updated_at < t.ts + interval '1 millisecond'
+    FOR UPDATE OF q`;
+  const ok = new Set(locked.map((r) => r.id));
+  const changed = ids.filter((id) => !ok.has(id));
+  if (changed.length) throw new Error(`Questão ${changed[0]} mudou depois da prévia; nada foi aplicado.`);
 }
 
 export async function applyMathPlan(client: PrismaClient, plan: MathPlan, outDir: string, options: Options = {}) {
@@ -433,11 +453,12 @@ export async function applyMathPlan(client: PrismaClient, plan: MathPlan, outDir
             await tx.monitorSubtopic.create({ data: { id: node.id, monitorTopicId: node.parentId, name: node.name, position: node.position, updatedAt: now } });
           }
         }
+        await lockBankRowsUnchanged(tx, pendingBank.map(({ row }) => ({ id: row!.id, updatedAt: row!.updatedAt })));
         for (const { row, change } of pendingBank) {
           const result = await tx.questionBankItem.updateMany({
             where: {
               id: row!.id, institution: INSTITUTION, subject: row!.subject, topic: row!.topic, subtopic: row!.subtopic,
-              subsubtopic: row!.subsubtopic, contentHash: row!.contentHash, updatedAt: row!.updatedAt,
+              subsubtopic: row!.subsubtopic, contentHash: row!.contentHash,
             },
             data: {
               subject: change.proposed.subject, topic: change.proposed.topic, subtopic: change.proposed.subtopic,
@@ -467,7 +488,7 @@ export async function applyMathPlan(client: PrismaClient, plan: MathPlan, outDir
           });
         }
       },
-      { timeout: 120_000, maxWait: 30_000 },
+      { timeout: 600_000, maxWait: 30_000 },
     );
   } catch (error) {
     await unlink(snapshotPath).catch(() => undefined);
@@ -590,7 +611,7 @@ export async function rollbackMathSnapshot(client: PrismaClient, snapshot: MathS
         nodesRemoved += 1;
       }
     },
-    { timeout: 120_000, maxWait: 30_000 },
+    { timeout: 600_000, maxWait: 30_000 },
   );
   return { restored: restoreBank.length, alreadyRestored: alreadyRestoredBank, copiesRestored: restoreCopies.length, nodesRemoved };
 }

@@ -8,6 +8,7 @@ import { prisma } from '../../lib/prisma.js';
 import { computeQuestionContentHash } from '../../modules/question-bank/services/question-bank-content.service.js';
 import {
   applyMathPlan,
+  lockBankRowsUnchanged,
   mathPlanDigest,
   previewMathPlan,
   rollbackMathSnapshot,
@@ -244,6 +245,29 @@ test('plano adulterado é recusado na prévia', { skip: !canRun }, async () => {
     const p = plan([change(a.bankItem, 'Geometria', 'Geometria plana')]);
     p.changes[0]!.proposed.subtopic = 'Geometria espacial';
     await assert.rejects(previewMathPlan(prisma, p, { monitorName: fx.monitorName }), /sha256/);
+  } finally {
+    await fx.cleanup([a.bankItem.id]);
+  }
+});
+
+test('updated_at com microssegundos (gravado pelo banco) não bloqueia; mudança real depois da prévia bloqueia', { skip: !canRun }, async () => {
+  const fx = await createFixture();
+  const a = await fx.seedQuestion('Questão F de Matemática.');
+  const dir = await mkdtemp(join(tmpdir(), 'iff-matematica-'));
+  try {
+    await prisma.$executeRaw`UPDATE question_bank_items SET updated_at = '2026-11-13 13:46:58.482228+00' WHERE id = ${a.bankItem.id}::uuid`;
+    const row = await prisma.questionBankItem.findUniqueOrThrow({ where: { id: a.bankItem.id } });
+    assert.equal(row.updatedAt.toISOString(), '2026-11-13T13:46:58.482Z');
+
+    await assert.rejects(
+      prisma.$transaction((tx) => lockBankRowsUnchanged(tx, [{ id: a.bankItem.id, updatedAt: new Date('2026-11-13T13:46:58.481Z') }])),
+      /mudou depois da prévia/,
+    );
+
+    const p = plan([change(a.bankItem, 'Geometria', 'Geometria plana')]);
+    const applied = await applyMathPlan(prisma, p, dir, { monitorName: fx.monitorName });
+    assert.equal(applied.applied, 1);
+    assert.equal((await prisma.questionBankItem.findUniqueOrThrow({ where: { id: a.bankItem.id } })).subtopic, 'Geometria plana');
   } finally {
     await fx.cleanup([a.bankItem.id]);
   }
