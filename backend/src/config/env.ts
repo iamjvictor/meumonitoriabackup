@@ -56,6 +56,12 @@ const envSchema = z.object({
   DOCUMENT_CHUNKER_BASE_URL: z.string().url().optional(),
   DOCUMENT_CHUNKER_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(20 * 1024 * 1024),
+  LARGE_DOCUMENT_UPLOAD_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  LARGE_DOCUMENT_UPLOAD_MAX_BYTES: z.coerce.number().int().min(50 * 1024 * 1024).default(500 * 1024 * 1024),
+  LARGE_DOCUMENT_UPLOAD_TICKET_TTL_MS: z.coerce.number().int().min(15 * 60_000).default(24 * 60 * 60_000),
+  LARGE_DOCUMENT_UPLOAD_ALLOW_QUESTIONS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  DOCUMENT_ORIGINALS_BUCKET: z.string().trim().min(1).optional(),
+  DOCUMENT_READING_COPY_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   KNOWLEDGE_BATCH_PROCESSING_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   KNOWLEDGE_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(10),
   KNOWLEDGE_BATCH_MIN_PAGES: z.coerce.number().int().min(1).default(1),
@@ -228,6 +234,9 @@ const envSchema = z.object({
     for (const key of ['CLOUD_RUN_JOB_PROJECT', 'CLOUD_RUN_JOB_REGION', 'CLOUD_RUN_JOB_NAME', 'CLOUD_RUN_JOB_INPUT_BUCKET', 'CLOUD_RUN_JOB_OUTPUT_BUCKET', 'CLOUD_RUN_JOB_IMAGE_DIGEST'] as const) {
       if (!value[key] && !(key === 'CLOUD_RUN_JOB_PROJECT' && value.GOOGLE_CLOUD_PROJECT)) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} é obrigatória com DOCUMENT_PARSER_TRANSPORT=cloud_run_job` });
     }
+  }
+  if (value.LARGE_DOCUMENT_UPLOAD_ENABLED && !value.DOCUMENT_ORIGINALS_BUCKET) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['DOCUMENT_ORIGINALS_BUCKET'], message: 'DOCUMENT_ORIGINALS_BUCKET é obrigatória quando LARGE_DOCUMENT_UPLOAD_ENABLED=true' });
   }
   if (value.EMAIL_ENABLED) {
     if (!value.RESEND_API_KEY) context.addIssue({ code: z.ZodIssueCode.custom, path: ['RESEND_API_KEY'], message: 'RESEND_API_KEY é obrigatória quando EMAIL_ENABLED=true' });

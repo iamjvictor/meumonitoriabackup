@@ -40,6 +40,10 @@ export function createDefaultQueueHandlers(): TaskHandlers {
       const handle = createDocumentStageCheckHandler({ findJob: repository.findDocumentProcessingJobForStageCheck as never, watchdog, reschedule: (input) => scheduleDocumentStageCheck(input) });
       return async (payload) => handle(payload);
     }),
+    'document-reading-copy': lazy(async () => {
+      const { createDocumentReadingCopyHandler } = await import('../../modules/documents/large-upload/reading-copy.runtime.js');
+      return createDocumentReadingCopyHandler();
+    }),
     'email-outbox': lazy(async () => {
       const [{ env }, { EmailOutboxCipher }, { EmailOutboxProcessor, PrismaEmailOutboxStore }, { ResendEmailProvider }, { createEmailOutboxTaskHandler }, { createPurchaseEmailClassifier }] = await Promise.all([
         import('../../config/env.js'), import('../../modules/email/outbox-crypto.js'), import('../../modules/email/outbox.processor.js'),

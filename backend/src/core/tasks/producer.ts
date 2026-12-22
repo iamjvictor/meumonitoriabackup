@@ -4,6 +4,10 @@ import { questionBankMaterializationJobId } from '../../queues/question-bank-mat
 export function enqueueDocument(queue: TaskQueue, documentId: string, generation?: string) {
   return queue.enqueue('monitor-documents', { documentId }, { idempotencyKey: `${documentId}:process${generation ? `:${generation}` : ''}`, ...(generation ? { bullmqJobOptions: { attempts: 2, backoff: { type: 'exponential' as const, delay: 1000 } } } : {}) });
 }
+/** Uma cópia de leitura por documento: a chave não muda, então entrega em duplicidade não duplica a tarefa. */
+export function enqueueDocumentReadingCopy(queue: TaskQueue, documentId: string) {
+  return queue.enqueue('document-reading-copy', { documentId }, { idempotencyKey: `${documentId}:reading-copy` });
+}
 export function enqueueQuestionBank(queue: TaskQueue, runId: string, generation = 0) {
   return queue.enqueue('monitor-question-bank-materialization', { runId }, { idempotencyKey: questionBankMaterializationJobId(runId, generation) });
 }

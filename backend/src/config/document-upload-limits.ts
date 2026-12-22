@@ -28,3 +28,31 @@ export function documentMultipartTooLargeBody() {
     maxBytes: DOCUMENT_MULTIPART_MAX_BYTES,
   };
 }
+
+/**
+ * Envio de livros grandes (PDF de professor acima de 50 MiB) por sessão retomável direto para um bucket GCS privado.
+ * Desligado por padrão: sem a flag, nenhum caminho novo é usado e o limite continua DOCUMENT_UPLOAD_MAX_BYTES.
+ */
+export const LARGE_UPLOAD_DEFAULT_MAX_BYTES = 500 * 1024 * 1024;
+export const LARGE_UPLOAD_DEFAULT_TICKET_TTL_MS = 24 * 60 * 60_000;
+export const LARGE_UPLOAD_ORIGINALS_PREFIX = 'originals/';
+
+export type LargeUploadConfig = { enabled: boolean; maxBytes: number; ticketTtlMs: number; bucket: string | null; allowQuestions: boolean };
+
+function positiveInt(value: string | undefined, fallback: number) {
+  const parsed = Number(value);
+  return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function resolveLargeUploadConfig(source: Record<string, string | undefined> = process.env): LargeUploadConfig {
+  const bucket = source.DOCUMENT_ORIGINALS_BUCKET?.trim() || null;
+  const maxBytes = Math.max(DOCUMENT_UPLOAD_MAX_BYTES, positiveInt(source.LARGE_DOCUMENT_UPLOAD_MAX_BYTES, LARGE_UPLOAD_DEFAULT_MAX_BYTES));
+  // Sem bucket configurado a flag não faz nada: nunca assina uma sessão sem destino.
+  return {
+    enabled: source.LARGE_DOCUMENT_UPLOAD_ENABLED === 'true' && bucket !== null,
+    maxBytes,
+    ticketTtlMs: positiveInt(source.LARGE_DOCUMENT_UPLOAD_TICKET_TTL_MS, LARGE_UPLOAD_DEFAULT_TICKET_TTL_MS),
+    bucket,
+    allowQuestions: source.LARGE_DOCUMENT_UPLOAD_ALLOW_QUESTIONS === 'true',
+  };
+}

@@ -338,6 +338,7 @@ model MonitorDocument {
   sourceCourse              VideoCourse?                  @relation(fields: [sourceCourseId], references: [id], onDelete: Cascade)
   sourceVideo               VideoCourseVideo?             @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
   generationSnapshots       DocumentGenerationSnapshot[]
+  originalObject            DocumentOriginalObject?
 
   @@unique([id, teacherId, monitorId])
   @@unique([activeGenerationId, id])
@@ -1436,6 +1437,25 @@ enum DocumentTag {
   QUESTIONS
   FLASHCARDS
   VIDEO_TRANSCRIPT
+}
+
+/// Referência do original de um livro grande, gravado uma vez no bucket privado (contrato document-original-ref/v1).
+/// Linha criada só na confirmação do envio retomável. Sem linha = fluxo antigo (Supabase, até 50 MiB).
+model DocumentOriginalObject {
+  documentId String   @id @map("document_id") @db.Uuid
+  provider   String
+  bucket     String
+  objectKey  String   @map("object_key")
+  generation BigInt
+  sizeBytes  BigInt   @map("size_bytes")
+  sha256     String?
+  crc32c     String?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  document MonitorDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([bucket, objectKey])
+  @@map("document_original_objects")
 }
 
 enum DocumentStatus {
