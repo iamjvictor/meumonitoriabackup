@@ -82,7 +82,8 @@ class KnowledgeProfile:
         return hashlib.sha256(json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def build_pipeline_options(profile: KnowledgeProfile):
+def build_pipeline_options(profile: KnowledgeProfile, *, full_page_ocr: bool = False):
+    """`full_page_ocr` is the single retry for pages without text; it is not part of the profile digest."""
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.datamodel.accelerator_options import AcceleratorOptions
 
@@ -98,4 +99,9 @@ def build_pipeline_options(profile: KnowledgeProfile):
         accelerator_options=AcceleratorOptions(num_threads=profile.num_threads),
     )
     options.ocr_options.scale = profile.ocr_scale
+    if full_page_ocr:
+        from docling.datamodel.pipeline_options import OcrMode
+        options.ocr_options.mode = OcrMode.FULL_PAGE
+        # The retry only looks for text; the formula model would double the memory for nothing.
+        options.do_formula_enrichment = False
     return options

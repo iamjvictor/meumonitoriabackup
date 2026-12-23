@@ -97,10 +97,11 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     profile = _profile(request["profile"])
     start, end = request["pageStart"], request["pageEnd"]
     init_started = time.monotonic()
-    converter = get_document_converter(knowledge_profile=profile)
+    # One slot so the converter can be released before a full-page OCR retry loads its own models.
+    converters = [get_document_converter(knowledge_profile=profile)]
     converter_init_ms = round((time.monotonic() - init_started) * 1000)
     conversion_started = time.monotonic()
-    result = converter.convert(input_path, raises_on_error=False, page_range=(start, end))
+    result = converters[0].convert(input_path, raises_on_error=False, page_range=(start, end))
     conversion_ms = round((time.monotonic() - conversion_started) * 1000)
     document = getattr(result, "document", None)
     status = getattr(getattr(result, "status", None), "value", getattr(result, "status", None))
@@ -108,6 +109,28 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     errors = [str(getattr(error, "error_message", error))[:1000] for error in raw_errors]
     if document is None:
         raise RuntimeError("Docling retornou ConversionResult sem document")
+
+    native_counts = _native_text_counts(input_path, start, end)
+    conversion_ok = status == "success" and not errors
+    from textless_pages import (
+        BLANK_PAGE, FAILED_PAGE, NOT_RECOGNIZED, RECOVERED, TextlessPages, merge_pages, recognized_characters, resolve_textless_pages,
+    )
+
+    def full_page_converter():
+        import gc
+        converters.clear()
+        gc.collect()
+        return get_document_converter(knowledge_profile=profile, full_page_ocr=True)
+
+    retry_started = time.monotonic()
+    # A failed conversion proves nothing about its pages: every one stays FAILED below.
+    textless = resolve_textless_pages(
+        input_path, document, range(start, end + 1), native_counts,
+        ocr_enabled=profile.do_ocr, full_page_converter=full_page_converter,
+    ) if conversion_ok else TextlessPages()
+    textless_ms = round((time.monotonic() - retry_started) * 1000)
+    blank_pages = {number for number, state in textless.states.items() if state == BLANK_PAGE}
+    text_pages = recognized_characters(document)
 
     layout = normalize_content_list(document)
     from visual_asset_export import export_scanned_page_assets, export_visual_assets
@@ -117,12 +140,12 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         input_path, request["contentHash"], existing_page_numbers=figure_pages,
         page_start=start, page_end=end,
     )
+    page_assets = [asset for asset in page_assets if asset.page_number not in blank_pages]
     visual_assets = [*figure_assets, *page_assets]
     by_page = {entry["pageNumber"]: entry["elements"] for entry in layout.get("pages", [])}
-    native_counts = _native_text_counts(input_path, start, end)
-    parsed_pages = {getattr(page, 'page_no', None): page for page in getattr(result, 'pages', []) or []}
+    merged_result = merge_pages(result, textless)
+    parsed_pages = {getattr(page, 'page_no', None): page for page in merged_result.pages}
     pages = []
-    conversion_ok = status == "success" and not errors
     for number in range(start, end + 1):
         elements = by_page.get(number, [])
         character_count = sum(len(element.get("text") or "") for element in elements)
@@ -134,18 +157,28 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         cells = getattr(parsed_page, 'textline_cells', None) if parsed_page is not None else None
         ocr_cells = sum(getattr(cell, 'from_ocr', False) is True for cell in cells) if cells is not None else None
         native_count = native_counts[number]
-        # A scanned page with no recognized text is not proven blank, even if
-        # the converter returned an image or another non-text layout item.
-        missing_scan_text = native_count in (None, 0) and character_count == 0
-        page_ok = conversion_ok and has_converted_items and not missing_scan_text
-        page_errors = [] if page_ok else (errors or ["Página sem texto reconhecido ou itens Docling; conteúdo vazio não foi comprovado."])
+        state = textless.states.get(number)
+        if state == BLANK_PAGE and conversion_ok and not elements and image_count == 0:
+            page_status, page_errors = "VERIFIED_BLANK", []
+        elif conversion_ok and has_converted_items and number in text_pages and state != FAILED_PAGE:
+            page_status, page_errors = "CONVERTED", []
+        elif conversion_ok and state == NOT_RECOGNIZED and image_count > 0:
+            # Picture without text: the image is kept and the page is reported, never silently accepted.
+            page_status, page_errors = "CONVERTED", []
+        else:
+            detail = textless.details.get(number) if state == FAILED_PAGE else None
+            page_status = "FAILED"
+            page_errors = errors or [f"{detail or 'Página sem texto reconhecido.'} O raster sozinho não comprova conteúdo nem página em branco."]
         pages.append({
             "pageNumber": number,
-            "status": "CONVERTED" if page_ok else "FAILED",
+            "status": page_status,
             "characterCount": character_count,
             "layoutItemCount": len(elements),
             "imageCount": image_count,
             "errors": page_errors,
+            **({"blankEvidence": textless.details[number]} if page_status == "VERIFIED_BLANK" else {}),
+            **({"textRecognition": "NOT_RECOGNIZED"} if page_status == "CONVERTED" and state == NOT_RECOGNIZED else {}),
+            **({"textRecognition": "RECOVERED_FULL_PAGE_OCR"} if page_status == "CONVERTED" and state == RECOVERED else {}),
             "ocrEvidence": {
                 "requested": profile.do_ocr,
                 "reason": "configured" if profile.do_ocr else "disabled_by_profile",
@@ -164,7 +197,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     if profile.ocr_confidence_policy == "required-v1":
         from ocr_confidence import build_ocr_confidence
         sidecar = build_ocr_confidence(
-            result, document, review_threshold=profile.ocr_review_threshold, ocr_enabled=profile.do_ocr,
+            merged_result, document, review_threshold=profile.ocr_review_threshold, ocr_enabled=profile.do_ocr,
         )
         write_json(output_dir / "ocr-confidence.json", sidecar)
     for asset in visual_assets:
@@ -183,6 +216,8 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         "errors": errors,
         "converterInitializationMs": converter_init_ms,
         "conversionMs": conversion_ms,
+        "textlessPagesMs": textless_ms,
+        "fullPageOcrPages": sorted(textless.full_page_ocr),
         "peakRssBytes": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1024 if sys.platform != "darwin" else 1)),
         "peakRssScope": "conversion_child_process",
     })

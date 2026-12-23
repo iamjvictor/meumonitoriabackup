@@ -84,12 +84,13 @@ def get_document_converter(
     force_backend_text: bool = True,
     knowledge_profile: Any | None = None,
     ocr_confidence_policy: str | None = None,
+    full_page_ocr: bool = False,
 ) -> Any:
     """Build Docling lazily with explicit PDF text/OCR pipeline options."""
     if knowledge_profile is not None:
         from knowledge_profile import build_pipeline_options
 
-        pipeline_options = build_pipeline_options(knowledge_profile)
+        pipeline_options = build_pipeline_options(knowledge_profile, full_page_ocr=full_page_ocr)
         # Knowledge batches retain page layout/text while the profile controls
         # expensive OCR and image rendering independently.
         do_ocr = knowledge_profile.do_ocr
