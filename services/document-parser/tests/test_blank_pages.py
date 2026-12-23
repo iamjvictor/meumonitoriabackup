@@ -252,15 +252,19 @@ class RealConversionTests(unittest.TestCase):
         self.assertEqual(manifest["status"], "PARTIAL")
 
     def test_text_over_a_picture_is_recovered_and_keeps_page_order(self):
-        image = photo()
+        # Docling takes the whole diagram as one picture; its labels are children of that picture.
+        image = paper()
         draw = ImageDraw.Draw(image)
-        draw.rectangle((250, 1000, 1400, 1160), fill=250)
-        draw.text((280, 1030), "MITOCONDRIA E RIBOSSOMO", fill=5, font=ImageFont.load_default(size=70))
+        for index, label in enumerate(("NUCLEO", "MEMBRANA", "RIBOSSOMO", "CITOPLASMA")):
+            x, y = 250 + (index % 2) * 650, 600 + (index // 2) * 600
+            draw.ellipse((x, y, x + 500, y + 380), outline=40, width=6, fill=170)
+            draw.text((x + 90, y + 160), label, fill=5, font=ImageFont.load_default(size=44))
         manifest, pages, elements = self.convert([native(*PARAGRAPH), scan(image), native(*PARAGRAPH)], ocr_confidence_policy="required-v1")
         text = " ".join(item["text"] or "" for item in elements[2])
         print(pages[2], text, file=sys.stderr)
-        self.assertEqual(pages[2]["status"], "CONVERTED")
-        self.assertIn("RIBOSSOMO", text)
+        self.assertEqual((pages[2]["status"], pages[2].get("textRecognition")), ("CONVERTED", "RECOVERED_FULL_PAGE_OCR"))
+        for label in ("MEMBRANA", "RIBOSSOMO", "CITOPLASMA"):
+            self.assertIn(label, text)
         order = [(item["externalIndex"], number) for number, items in elements.items() for item in items]
         self.assertEqual([number for _, number in sorted(order)], sorted(number for _, number in order))
 
