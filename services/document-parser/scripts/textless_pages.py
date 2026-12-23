@@ -19,7 +19,7 @@ BLANK_PAGE = "BLANK"
 RECOVERED = "RECOVERED"
 NOT_RECOGNIZED = "NOT_RECOGNIZED"
 FAILED_PAGE = "FAILED"
-# One or two loose characters on a photo are OCR noise, not page text.
+# Loose characters on a photo ("O", "O", "O") are OCR noise: page text needs one item with at least this many.
 MIN_RECOGNIZED_ALPHANUMERICS = 3
 # Same limit used to keep a full page image: with this much native text, an empty layout is a lost page.
 NATIVE_TEXT_PAGE_CHARACTERS = 80
@@ -46,15 +46,19 @@ def _recognized_text(item: Any) -> str:
     return (text if isinstance(text, str) else render_docling_table_text(item) or "").strip()
 
 
+def _alphanumerics(text: str) -> int:
+    return sum(character.isalnum() for character in text)
+
+
 def recognized_characters(document: Any) -> dict[int, int]:
-    """Letters and digits recognized per page, including tables (their text lives in the cells)."""
+    """Letters and digits of the longest text of each page, including tables (their text lives in the cells)."""
     counts: dict[int, int] = {}
     for item in _items(document):
         pages = _item_pages(item)
         text = _recognized_text(item) if pages else ""
         if text:
             # Symbols alone still count as something read, so the page can never be called blank.
-            counts[pages[0]] = counts.get(pages[0], 0) + max(1, sum(character.isalnum() for character in text))
+            counts[pages[0]] = max(counts.get(pages[0], 0), 1, _alphanumerics(text))
     return counts
 
 
@@ -130,7 +134,7 @@ def _retry_page(converter: Any, input_path: Path, document: Any, number: int, re
         text = _recognized_text(item)
         if text and _item_pages(item)[:1] == [number]:
             found.append((text, item.prov[0]))
-    if sum(character.isalnum() for text, _ in found for character in text) < MIN_RECOGNIZED_ALPHANUMERICS:
+    if max((_alphanumerics(text) for text, _ in found), default=0) < MIN_RECOGNIZED_ALPHANUMERICS:
         result.states[number] = NOT_RECOGNIZED
         return
     _insert_in_page_order(document, number, found)

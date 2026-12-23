@@ -56,6 +56,8 @@ export type KnowledgeBatchPage = {
   imageCount: number;
   errors: string[];
   blankEvidence?: string;
+  /** Página sem texto na primeira leitura: recuperado pelo OCR de página inteira, ou só imagem (avisada ao professor). */
+  textRecognition?: 'NOT_RECOGNIZED' | 'RECOVERED_FULL_PAGE_OCR';
   ocrEvidence?: {
     requested: boolean;
     reason: string;

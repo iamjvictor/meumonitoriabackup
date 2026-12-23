@@ -33,7 +33,7 @@ export function documentMultipartTooLargeBody() {
  * Envio de livros grandes (PDF de professor acima de 50 MiB) por sessão retomável direto para um bucket GCS privado.
  * Desligado por padrão: sem a flag, nenhum caminho novo é usado e o limite continua DOCUMENT_UPLOAD_MAX_BYTES.
  */
-export const LARGE_UPLOAD_DEFAULT_MAX_BYTES = 500 * 1024 * 1024;
+export const LARGE_UPLOAD_DEFAULT_MAX_BYTES = 200 * 1024 * 1024;
 export const LARGE_UPLOAD_DEFAULT_TICKET_TTL_MS = 24 * 60 * 60_000;
 export const LARGE_UPLOAD_ORIGINALS_PREFIX = 'originals/';
 

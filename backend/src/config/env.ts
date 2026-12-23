@@ -57,12 +57,14 @@ const envSchema = z.object({
   DOCUMENT_CHUNKER_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(20 * 1024 * 1024),
   LARGE_DOCUMENT_UPLOAD_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
-  LARGE_DOCUMENT_UPLOAD_MAX_BYTES: z.coerce.number().int().min(50 * 1024 * 1024).default(500 * 1024 * 1024),
+  LARGE_DOCUMENT_UPLOAD_MAX_BYTES: z.coerce.number().int().min(50 * 1024 * 1024).default(200 * 1024 * 1024),
   LARGE_DOCUMENT_UPLOAD_TICKET_TTL_MS: z.coerce.number().int().min(15 * 60_000).default(24 * 60 * 60_000),
   LARGE_DOCUMENT_UPLOAD_ALLOW_QUESTIONS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   DOCUMENT_ORIGINALS_BUCKET: z.string().trim().min(1).optional(),
   DOCUMENT_READING_COPY_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   KNOWLEDGE_BATCH_PROCESSING_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  // PDFs comuns (sem original por referência) em lotes: opção separada. KNOWLEDGE_BATCH_PROCESSING_ENABLED sozinha só atende livros grandes.
+  KNOWLEDGE_SMALL_PDF_BATCH_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   KNOWLEDGE_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(10),
   KNOWLEDGE_BATCH_MIN_PAGES: z.coerce.number().int().min(1).default(1),
   KNOWLEDGE_BATCH_TIMEOUT_MS: z.coerce.number().int().min(2_000).max(7_200_000).default(600_000),
@@ -86,7 +88,8 @@ const envSchema = z.object({
   KNOWLEDGE_LARGE_SCANNED_PAGES_PER_BATCH: z.coerce.number().int().min(1).max(20).default(10),
   KNOWLEDGE_LARGE_MAX_BATCHES_PER_SLICE: z.coerce.number().int().min(1).max(50).default(5),
   KNOWLEDGE_LARGE_SLICE_MAX_MS: z.coerce.number().int().min(60_000).max(25 * 60_000).default(15 * 60_000),
-  KNOWLEDGE_LARGE_GLOBAL_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(2),
+  // Menor que as 2 vagas da fila monitor-documents: um livro nunca impede os PDFs comuns de andar.
+  KNOWLEDGE_LARGE_GLOBAL_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(1),
   KNOWLEDGE_LARGE_THROTTLE_DELAY_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
   DOCUMENT_VISUAL_ASSETS_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   DOCUMENT_VISUAL_DESCRIPTION_MODEL: z.string().min(1).default('google/gemini-2.5-flash'),
@@ -242,6 +245,9 @@ const envSchema = z.object({
     for (const key of ['CLOUD_RUN_JOB_PROJECT', 'CLOUD_RUN_JOB_REGION', 'CLOUD_RUN_JOB_NAME', 'CLOUD_RUN_JOB_INPUT_BUCKET', 'CLOUD_RUN_JOB_OUTPUT_BUCKET', 'CLOUD_RUN_JOB_IMAGE_DIGEST'] as const) {
       if (!value[key] && !(key === 'CLOUD_RUN_JOB_PROJECT' && value.GOOGLE_CLOUD_PROJECT)) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} é obrigatória com DOCUMENT_PARSER_TRANSPORT=cloud_run_job` });
     }
+  }
+  if (value.KNOWLEDGE_SMALL_PDF_BATCH_ENABLED && !value.KNOWLEDGE_BATCH_PROCESSING_ENABLED) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['KNOWLEDGE_BATCH_PROCESSING_ENABLED'], message: 'KNOWLEDGE_BATCH_PROCESSING_ENABLED precisa estar ativo quando KNOWLEDGE_SMALL_PDF_BATCH_ENABLED=true' });
   }
   if (value.LARGE_DOCUMENT_UPLOAD_ENABLED && value.DOCUMENT_ORIGINALS_BUCKET) {
     // Livro aceito precisa de quem o processe por referência; nunca pela cópia de leitura.

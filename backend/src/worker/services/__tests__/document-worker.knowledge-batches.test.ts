@@ -14,6 +14,7 @@ function setBackendEnv() {
   process.env.OPENROUTER_QUESTION_MODEL = 'openrouter/test-chat';
   process.env.DOCUMENT_INGESTION_V3_ENABLED = 'false';
   process.env.KNOWLEDGE_BATCH_PROCESSING_ENABLED = 'true';
+  process.env.KNOWLEDGE_SMALL_PDF_BATCH_ENABLED = 'true';
   process.env.KNOWLEDGE_BATCH_SIZE = '10';
 }
 
@@ -24,7 +25,7 @@ test('KNOWLEDGE_BASE usa batches e só materializa após READY_TO_PUBLISH', asyn
   let batchInput: Record<string, unknown> | undefined;
 
   await t.mock.module('../../../lib/prisma.js', {
-    namedExports: { prisma: { monitorDocument: { async findFirst() { return { teacherId: 'teacher-1' }; } } } },
+    namedExports: { prisma: { monitorDocument: { async findFirst() { return { teacherId: 'teacher-1' }; } }, knowledgeProcessingBatch: { async findMany() { return []; } } } },
   });
   await t.mock.module('../../../repositories/document-worker.repository.js', {
     namedExports: {

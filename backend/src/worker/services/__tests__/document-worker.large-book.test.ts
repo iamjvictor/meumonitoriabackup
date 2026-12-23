@@ -15,6 +15,8 @@ const original = {
 test('livro grande: original por referência, fatias com continuação idempotente e recusas claras', async (t) => {
   const events: string[] = [];
   const failures: string[] = [];
+  const warnings: string[] = [];
+  let manifests: unknown[] = [];
   let current: Record<string, unknown> = {};
 
   await t.mock.module('../../../lib/prisma.js', {
@@ -23,6 +25,7 @@ test('livro grande: original por referência, fatias com continuação idempoten
       knowledgeDocumentGeneration: { async findUnique() { return { id: 'g-1', status: 'ACTIVE' }; } },
       documentChunk: { async count() { return 900; } },
       documentVisualAsset: { async count() { return 0; } },
+      knowledgeProcessingBatch: { async findMany() { return manifests.map((manifest) => ({ manifest })); } },
     } },
   });
   await t.mock.module('../../../repositories/document-worker.repository.js', {
@@ -31,7 +34,7 @@ test('livro grande: original por referência, fatias com continuação idempoten
       async markDocumentProcessing() { events.push('processing'); },
       async markDocumentReady() { events.push('ready'); },
       async markDocumentFailed(_id: string, message: string) { events.push('failed'); failures.push(message); },
-      async markDocumentPartialSuccess() {},
+      async markDocumentPartialSuccess(_id: string, message: string) { events.push('partial'); warnings.push(message); },
       async markDocumentNeedsOcr() {},
       async saveDoclingChunks() { throw new Error('caminho legado não deve rodar'); },
       async findReusableDoclingChunks() { throw new Error('caminho legado não deve rodar'); },
@@ -66,6 +69,7 @@ test('livro grande: original por referência, fatias com continuação idempoten
   await t.mock.module('../knowledge-generation-materializer.service.js', { namedExports: { KnowledgeGenerationMaterializerService: class {} } });
 
   const { DocumentWorkerService, LARGE_BOOK_NOT_KNOWLEDGE_BASE_MESSAGE, largeBookContinuationKey } = await import('../document-worker.service.js');
+  const { mapDocumentWarning, pagesWithoutTextWarning } = await import('../../../modules/documents/document-error-message.js');
   const { PermanentTaskError } = await import('../../../core/tasks/task-queue.js');
   const { isPermanentDocumentError } = await import('../../../core/tasks/permanent-errors.js');
   const { professorFailureMessage } = await import('../../../core/tasks/handlers/handlers.js');
@@ -109,7 +113,7 @@ test('livro grande: original por referência, fatias com continuação idempoten
     assert.equal(input.fileBytes, undefined);
     assert.equal(input.contentHash, sha);
     assert.equal((input.batchPlan as unknown[]).length > 0, true);
-    assert.deepEqual(input.slice, { maxBatches: 5, maxMs: 15 * 60_000, globalLimit: 2 });
+    assert.deepEqual(input.slice, { maxBatches: 5, maxMs: 15 * 60_000, globalLimit: 1 });
     assert.deepEqual(continuations, [{ generation: 'kb-run-1-5-36-5', delaySeconds: 5 }]);
     assert.ok(!events.includes('failed') && !events.includes('ready'));
   });
@@ -152,6 +156,27 @@ test('livro grande: original por referência, fatias com continuação idempoten
     assert.equal(processInputs.length, calls + 1);
     assert.equal(materialized, 1, 'geração já ativa: não materializa de novo');
     assert.equal(events.at(-1), 'ready');
+  });
+
+  await t.test('página só com imagem: publica como PARTIAL_SUCCESS citando a página, também na reentrega', async () => {
+    manifests = [
+      { pages: [{ pageNumber: 12, status: 'CONVERTED', textRecognition: 'NOT_RECOGNIZED' }, { pageNumber: 13, status: 'CONVERTED', textRecognition: 'RECOVERED_FULL_PAGE_OCR' }, { pageNumber: 14, status: 'VERIFIED_BLANK', blankEvidence: 'x' }] },
+      { pages: [40, 41, 42].map((pageNumber) => ({ pageNumber, status: 'CONVERTED', textRecognition: 'NOT_RECOGNIZED' })) },
+    ];
+    for (const status of ['READY_TO_PUBLISH', 'COMPLETED']) {
+      const before = events.filter((event) => event === 'ready').length;
+      nextResult = progress(status, 36, 36);
+      await worker.process(documentId, { jobId: status, attempt: 1 });
+      assert.equal(events.at(-1), 'partial');
+      assert.equal(events.filter((event) => event === 'ready').length, before, 'nunca vira READY em silêncio');
+      assert.equal(warnings.at(-1), 'KNOWLEDGE_PAGES_WITHOUT_TEXT(4): 12, 40-42');
+    }
+    assert.equal(mapDocumentWarning(warnings.at(-1)), 'Não conseguimos ler texto em 4 páginas (12, 40 a 42), que parecem ter só imagem. O restante do documento já está disponível; confira essas páginas no arquivo original.');
+    assert.match(String(mapDocumentWarning(pagesWithoutTextWarning([7]))), /na página 7, que parece ter só imagem/);
+    const many = pagesWithoutTextWarning(Array.from({ length: 400 }, (_, index) => index * 2 + 1));
+    assert.ok(many.length < 1000);
+    assert.match(String(mapDocumentWarning(many)), /em 400 páginas \(1, 3, .* e outras\)/);
+    manifests = [];
   });
 
   await t.test('página que falha no limite: erro definitivo com a página, mostrado ao professor', async () => {

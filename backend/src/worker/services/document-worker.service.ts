@@ -41,6 +41,8 @@ import { PrismaDocumentParseRunStore } from '../../repositories/document-parser.
 import { PrismaCloudRunJobLedger } from '../../repositories/cloud-run-job-ledger.repository.js';
 import { CloudRunJobFetchAdapter, stableCloudRunJobRequestId } from './document-parser/cloud-run-job-fetch.adapter.js';
 import { KnowledgeBatchClient, type KnowledgeInspectResult, type KnowledgeSourceRef } from './doc-chunker/knowledge-batch.client.js';
+import { findPagesWithoutText } from './knowledge-pages-without-text.js';
+import { pagesWithoutTextWarning } from '../../modules/documents/document-error-message.js';
 import { planKnowledgeBatches } from './knowledge-batch-planner.js';
 import { PermanentTaskError } from '../../core/tasks/task-queue.js';
 import { PrismaDocumentVisualLinkStore } from '../../repositories/document-visual-link.repository.js';
@@ -280,6 +282,8 @@ type KnowledgeWorkerOutcome = Omit<KnowledgeBatchProcessingResult, 'status'> & {
   generationId?: string;
   chunkCount?: number;
   assetCount?: number;
+  /** Páginas só com imagem: publicadas, mas avisadas ao professor. */
+  pagesWithoutText?: number[];
 };
 
 type ProcessingDocument = NonNullable<Awaited<ReturnType<typeof findDocumentForProcessing>>>;
@@ -314,6 +318,8 @@ export type DocumentWorkerServiceDependencies = {
   knowledgeGenerationMaterializer?: Pick<KnowledgeGenerationMaterializerService, 'materializeAndPublish'>;
   countPdfPages?: (pdfBytes: Uint8Array) => Promise<number>;
   knowledgeBatchProcessingEnabled?: boolean;
+  /** PDFs comuns em lotes; exige também knowledgeBatchProcessingEnabled. */
+  smallPdfBatchEnabled?: boolean;
   /** Fencing de domínio. Injetado pelas raízes de composição (worker.ts e rotas internas); ausente = comportamento legado. */
   entityFence?: DocumentEntityFence;
 };
@@ -344,6 +350,7 @@ export class DocumentWorkerService {
   private readonly knowledgeGenerationMaterializer?: Pick<KnowledgeGenerationMaterializerService, 'materializeAndPublish'>;
   private readonly countPdfPages: (pdfBytes: Uint8Array) => Promise<number>;
   private readonly knowledgeBatchProcessingEnabled: boolean;
+  private readonly smallPdfBatchEnabled: boolean;
   private readonly cloudRunJobFetch?: CloudRunJobFetchAdapter;
   private readonly parserFetch?: typeof fetch;
   private readonly knowledgeInspector?: DocumentWorkerServiceDependencies['knowledgeInspector'];
@@ -419,6 +426,7 @@ export class DocumentWorkerService {
     this.knowledgeGenerationMaterializer = dependencies.knowledgeGenerationMaterializer;
     this.countPdfPages = dependencies.countPdfPages ?? getPdfPageCount;
     this.knowledgeBatchProcessingEnabled = dependencies.knowledgeBatchProcessingEnabled ?? env.KNOWLEDGE_BATCH_PROCESSING_ENABLED;
+    this.smallPdfBatchEnabled = dependencies.smallPdfBatchEnabled ?? env.KNOWLEDGE_SMALL_PDF_BATCH_ENABLED;
     this.entityFence = dependencies.entityFence;
     this.originalRefEnabled = dependencies.originalRefEnabled ?? env.KNOWLEDGE_ORIGINAL_REF_ENABLED;
     this.knowledgeInspector = dependencies.knowledgeInspector ?? (this.cloudRunJobFetch ? new KnowledgeBatchClient({
@@ -556,7 +564,8 @@ export class DocumentWorkerService {
       const pdfBytes = new Uint8Array(await data.arrayBuffer());
       const contentHash = createHash('sha256').update(pdfBytes).digest('hex');
 
-      const batchEligible = shouldUseKnowledgeBatchProcessing(document.tag, this.knowledgeBatchProcessingEnabled);
+      // Livro grande já saiu acima. Sem a opção própria, o PDF comum segue o caminho de sempre, sem nem contar páginas.
+      const batchEligible = shouldUseKnowledgeBatchProcessing(document.tag, this.knowledgeBatchProcessingEnabled && this.smallPdfBatchEnabled);
       const measuredPageCount = batchEligible
         ? await this.measureStage(
           document.id,
@@ -1491,11 +1500,12 @@ export class DocumentWorkerService {
         select: { id: true, status: true },
       });
       if (activeGeneration?.status !== 'ACTIVE') throw new Error('Execução marcada como concluída sem geração ativa confirmada.');
-      const [chunkCount, assetCount] = await Promise.all([
+      const [chunkCount, assetCount, pagesWithoutText] = await Promise.all([
         prisma.documentChunk.count({ where: { generationId: activeGeneration.id } }),
         prisma.documentVisualAsset.count({ where: { generationId: activeGeneration.id } }),
+        findPagesWithoutText(processing.runId),
       ]);
-      return { ...processing, status: 'READY', generationId: activeGeneration.id, chunkCount, assetCount };
+      return { ...processing, status: 'READY', generationId: activeGeneration.id, chunkCount, assetCount, pagesWithoutText };
     }
     if (processing.status !== 'READY_TO_PUBLISH') {
       return {
@@ -1512,7 +1522,7 @@ export class DocumentWorkerService {
       runId: processing.runId,
     });
     if (published.status !== 'COMPLETED') throw new Error('Materializador não confirmou a publicação da geração completa.');
-    return { ...processing, ...published, status: 'READY', runId: processing.runId };
+    return { ...processing, ...published, status: 'READY', runId: processing.runId, pagesWithoutText: await findPagesWithoutText(processing.runId) };
   }
 
   /** Etapas finais comuns (caminho antigo e livro grande): pula operações, conclui embeddings e marca READY. */
@@ -1549,14 +1559,18 @@ export class DocumentWorkerService {
       }
     }
     context.signal?.throwIfAborted();
-    await markDocumentReady(document.id);
+    const pagesWithoutText = outcome.pagesWithoutText ?? [];
+    const documentStatus = pagesWithoutText.length ? 'PARTIAL_SUCCESS' : 'READY';
+    if (pagesWithoutText.length) await markDocumentPartialSuccess(document.id, pagesWithoutTextWarning(pagesWithoutText));
+    else await markDocumentReady(document.id);
     await track('READY_FOR_REVIEW', async () => undefined, {
-      documentStatus: 'READY', knowledgeRunId: outcome.runId,
+      documentStatus, knowledgeRunId: outcome.runId,
       generationId: outcome.generationId ?? null,
     });
     console.log('Base de conhecimento processada e geração publicada', {
       event: 'monitor.knowledge_generation_published', documentId: document.id,
       runId: outcome.runId, generationId: outcome.generationId ?? null,
+      status: documentStatus, pagesWithoutText: pagesWithoutText.length,
       pageCount, chunkCount: outcome.chunkCount ?? null,
       assetCount: outcome.assetCount ?? null,
       durationMs: Date.now() - startedAt,

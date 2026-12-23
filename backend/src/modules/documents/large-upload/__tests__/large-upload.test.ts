@@ -8,7 +8,7 @@ import { FakeOriginalStorage, sha256, syntheticPdf } from './fakes.js';
 const USER = '11111111-1111-4111-8111-111111111111'; const OTHER = '22222222-2222-4222-8222-222222222222';
 const MONITOR = '33333333-3333-4333-8333-333333333333'; const SUBJECT = '44444444-4444-4444-8444-444444444444';
 const MB = 1024 * 1024;
-const largeConfig = (over: Partial<LargeUploadConfig> = {}): LargeUploadConfig => ({ enabled: true, maxBytes: 500 * MB, ticketTtlMs: 24 * 60 * 60_000, bucket: 'originais-teste', allowQuestions: false, ...over });
+const largeConfig = (over: Partial<LargeUploadConfig> = {}): LargeUploadConfig => ({ enabled: true, maxBytes: 200 * MB, ticketTtlMs: 24 * 60 * 60_000, bucket: 'originais-teste', allowQuestions: false, ...over });
 
 function build(opts: { large?: Partial<LargeUploadConfig> | false; scope?: boolean; enqueueError?: Error; readingCopyError?: boolean } = {}) {
   const storage = new FakeOriginalStorage();
@@ -49,7 +49,7 @@ test('flag desligada: 40 MB segue o caminho antigo (URL assinada do Supabase), s
 test('flag ligada sem bucket não ativa nada (nunca assina sessão sem destino)', () => {
   assert.equal(resolveLargeUploadConfig({ LARGE_DOCUMENT_UPLOAD_ENABLED: 'true' }).enabled, false);
   const ok = resolveLargeUploadConfig({ LARGE_DOCUMENT_UPLOAD_ENABLED: 'true', DOCUMENT_ORIGINALS_BUCKET: 'b' });
-  assert.equal(ok.enabled, true); assert.equal(ok.maxBytes, 500 * MB);
+  assert.equal(ok.enabled, true); assert.equal(ok.maxBytes, 200 * MB);
   assert.equal(resolveLargeUploadConfig({ DOCUMENT_ORIGINALS_BUCKET: 'b' }).enabled, false);
   assert.equal(resolveLargeUploadConfig({ LARGE_DOCUMENT_UPLOAD_ENABLED: 'true', DOCUMENT_ORIGINALS_BUCKET: 'b', LARGE_DOCUMENT_UPLOAD_MAX_BYTES: '10' }).maxBytes, DOCUMENT_UPLOAD_MAX_BYTES);
 });
@@ -59,8 +59,8 @@ test('flag ligada: até 50 MiB segue no fluxo atual; acima vira sessão retomáv
   const small = await service.createUpload(USER, MONITOR, request(50 * MB));
   assert.equal(small.uploadMode, 'single'); assert.equal(single.signed.length, 1); assert.equal(storage.sessions.length, 0);
   const big = await service.createUpload(USER, MONITOR, request(130 * MB), 'https://www.meumonitoria.com.br');
-  assert.equal(big.uploadMode, 'resumable'); assert.equal(big.maxBytes, 500 * MB);
-  assert.deepEqual((big as any).maxBytesByType, { pdf: 500 * MB, other: 50 * MB });
+  assert.equal(big.uploadMode, 'resumable'); assert.equal(big.maxBytes, 200 * MB);
+  assert.deepEqual((big as any).maxBytesByType, { pdf: 200 * MB, other: 50 * MB });
   assert.equal(big.upload.chunkSize! % (256 * 1024), 0);
   assert.equal(storage.sessions.length, 1); assert.equal(storage.sessions[0]!.origin, 'https://www.meumonitoria.com.br'); assert.equal(storage.sessions[0]!.contentType, 'application/pdf');
   assert.match(storage.sessions[0]!.key, new RegExp(`^originals/teacher-1/${big.documentId}/[0-9a-f-]{36}\\.pdf$`));
@@ -68,10 +68,10 @@ test('flag ligada: até 50 MiB segue no fluxo atual; acima vira sessão retomáv
   assert.equal(big.expiresAt, '2026-12-23T12:00:00.000Z');
 });
 
-test('teto: 500 MB passa, 501 MB é recusado; DOCX acima de 50 MB continua recusado; questões grandes são recusadas com mensagem clara', async () => {
+test('teto: 200 MB passa, 201 MB é recusado; DOCX acima de 50 MB continua recusado; questões grandes são recusadas com mensagem clara', async () => {
   const { service } = build();
-  await service.createUpload(USER, MONITOR, request(500 * MB));
-  await assert.rejects(service.createUpload(USER, MONITOR, request(501 * MB)), (e) => e instanceof AppError && e.statusCode === 413 && /501 MB.*500 MB/.test(e.publicMessage));
+  await service.createUpload(USER, MONITOR, request(200 * MB));
+  await assert.rejects(service.createUpload(USER, MONITOR, request(201 * MB)), (e) => e instanceof AppError && e.statusCode === 413 && /201 MB.*200 MB/.test(e.publicMessage));
   await assert.rejects(service.createUpload(USER, MONITOR, request(80 * MB, { mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })), (e) => e instanceof AppError && e.statusCode === 413 && /50 MB/.test(e.publicMessage));
   await assert.rejects(service.createUpload(USER, MONITOR, request(80 * MB, { tag: 'questions', topicId: '55555555-5555-4555-8555-555555555555' })), (e) => e instanceof AppError && e.code === 'LARGE_DOCUMENT_TAG_UNSUPPORTED' && e.statusCode === 422 && /material de estudo/.test(e.publicMessage));
   const permissive = build({ large: { allowQuestions: true } });
