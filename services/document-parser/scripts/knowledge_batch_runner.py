@@ -133,6 +133,12 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     text_pages = recognized_characters(document)
 
     layout = normalize_content_list(document)
+    deferred = None
+    if profile.formula_stage == "deferred-v1":
+        import deferred_formulas
+        # After the blank/full-page OCR pass, so indexes match the final document.
+        deferred = deferred_formulas.collect(document, request["contentHash"])
+        deferred_formulas.mark_layout(layout, deferred)
     from visual_asset_export import export_scanned_page_assets, export_visual_assets
     figure_assets, figure_warnings = export_visual_assets(document, request["contentHash"])
     figure_pages = {asset.page_number for asset in figure_assets}
@@ -189,7 +195,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         })
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    markdown = document.export_to_markdown()
+    markdown = document.export_to_markdown() if deferred is None else deferred_formulas.export_markdown(document, deferred)
     doc_json = document.export_to_dict()
     (output_dir / "document.md").write_text(markdown, encoding="utf-8")
     write_json(output_dir / "document.json", doc_json)
@@ -211,6 +217,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         "pages": pages,
         "visualAssets": [asset.manifest_entry() for asset in visual_assets],
         "assetWarnings": [*figure_warnings, *page_warnings],
+        **({"deferredFormulas": deferred_formulas.manifest_entry(deferred)} if deferred is not None else {}),
         "status": "COMPLETED" if all(page["status"] != "FAILED" for page in pages) else "PARTIAL",
         "conversionStatus": status,
         "errors": errors,

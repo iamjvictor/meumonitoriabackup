@@ -22,6 +22,8 @@ class KnowledgeProfile:
     batch_timeout_seconds: float = 600.0
     ocr_confidence_policy: str | None = None
     ocr_review_threshold: float = 0.85
+    # "deferred-v1": the batch skips the formula model and records each unread formula for a later stage.
+    formula_stage: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("ocr_scale", "images_scale", "document_timeout_seconds", "batch_timeout_seconds", "ocr_review_threshold"):
@@ -45,6 +47,10 @@ class KnowledgeProfile:
             raise ValueError("ocr_confidence_policy deve ser required-v1 ou ausente")
         if not math.isfinite(self.ocr_review_threshold) or not 0 <= self.ocr_review_threshold <= 1:
             raise ValueError("ocr_review_threshold deve estar entre 0 e 1")
+        if self.formula_stage not in (None, "deferred-v1"):
+            raise ValueError("formula_stage deve ser deferred-v1 ou ausente")
+        if self.formula_stage and not self.do_formula_enrichment:
+            raise ValueError("formula_stage exige do_formula_enrichment ativo: as fórmulas são adiadas, não descartadas")
 
     @classmethod
     def from_env(cls) -> "KnowledgeProfile":
@@ -67,6 +73,7 @@ class KnowledgeProfile:
             batch_timeout_seconds=float(os.getenv("KNOWLEDGE_BATCH_TIMEOUT_SECONDS", "600")),
             ocr_confidence_policy=os.getenv("KNOWLEDGE_OCR_CONFIDENCE_POLICY", "").strip() or None,
             ocr_review_threshold=float(os.getenv("KNOWLEDGE_OCR_REVIEW_THRESHOLD", "0.85")),
+            formula_stage=os.getenv("KNOWLEDGE_FORMULA_STAGE", "").strip() or None,
         )
 
     def digest(self) -> str:
@@ -79,6 +86,8 @@ class KnowledgeProfile:
         if self.ocr_confidence_policy is None:
             effective.pop("ocr_confidence_policy")
             effective.pop("ocr_review_threshold")
+        if self.formula_stage is None:
+            effective.pop("formula_stage")
         return hashlib.sha256(json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -90,7 +99,7 @@ def build_pipeline_options(profile: KnowledgeProfile, *, full_page_ocr: bool = F
     options = PdfPipelineOptions(
         do_ocr=profile.do_ocr,
         force_backend_text=not profile.do_ocr,
-        do_formula_enrichment=profile.do_formula_enrichment,
+        do_formula_enrichment=profile.do_formula_enrichment and profile.formula_stage is None,
         do_table_structure=profile.do_table_structure,
         generate_picture_images=True,
         images_scale=profile.images_scale,
