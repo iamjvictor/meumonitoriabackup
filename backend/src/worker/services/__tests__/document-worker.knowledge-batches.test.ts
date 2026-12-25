@@ -76,11 +76,13 @@ test('KNOWLEDGE_BASE usa batches e só materializa após READY_TO_PUBLISH', asyn
   const { DocumentWorkerService, buildKnowledgeProfile, hashKnowledgeProfile } = await import('../document-worker.service.js');
   const profile = buildKnowledgeProfile(10);
   assert.deepEqual(profile, {
-    version: 'knowledge-v1', do_ocr: true, do_formula_enrichment: true, do_table_structure: true,
+    version: 'knowledge-v2', do_ocr: true, do_formula_enrichment: true, do_table_structure: true,
     ocr_scale: 3, images_scale: 1, num_threads: 4, batch_pages: 10,
     document_timeout_seconds: 540, batch_timeout_seconds: 600,
   });
-  assert.equal(hashKnowledgeProfile(profile), '7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d');
+  assert.equal(hashKnowledgeProfile(profile), '6820f6a3ab18bb8f53b89943ca64a4cfe3a9acba450d5ad7a830cc2895c382b0');
+  // Mesmo hash de KnowledgeProfile(formula_stage='openrouter-v1').digest() no parser.
+  assert.equal(hashKnowledgeProfile({ ...profile, formula_stage: 'openrouter-v1' }), 'bd98c669a95d8cde88f45323b2627a8430f77e8c1009dd0d0b4a8b877c35ff91');
   const ocrConfidenceProfile = { ...profile, ocr_confidence_policy: 'required-v1' as const, ocr_review_threshold: 0.85 };
   assert.notEqual(hashKnowledgeProfile(ocrConfidenceProfile), hashKnowledgeProfile(profile));
   assert.notEqual(hashKnowledgeProfile({ ...ocrConfidenceProfile, ocr_review_threshold: 0.9 }), hashKnowledgeProfile(ocrConfidenceProfile));
@@ -110,7 +112,7 @@ test('KNOWLEDGE_BASE usa batches e só materializa após READY_TO_PUBLISH', asyn
 
   assert.equal(batchInput?.parserVersion, '2.122.0');
   assert.equal(batchInput?.explicitRestartKey, 'reprocess-document-1-123');
-  assert.equal(batchInput?.configurationHash, '7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d');
+  assert.equal(batchInput?.configurationHash, '6820f6a3ab18bb8f53b89943ca64a4cfe3a9acba450d5ad7a830cc2895c382b0');
   assert.deepEqual(order, ['document-processing', 'batches-ready', 'materialize', 'document-ready']);
   assert.equal(jobs.filter(({ operation }) => operation === 'CREATE_RETRIEVAL_CHUNKS').at(-1)?.action, 'complete');
   assert.equal(jobs.find(({ operation }) => operation === 'GENERATE_CHUNK_EMBEDDINGS')?.action, 'complete');

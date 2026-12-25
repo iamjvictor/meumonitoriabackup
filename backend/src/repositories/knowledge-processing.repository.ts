@@ -37,6 +37,9 @@ const LARGE_CLAIM_LOCK_KEY = '7318842311070212009';
 
 export type KnowledgeLease = { runId: string; owner: string; expiresAt: Date };
 
+/** O padrão do Prisma (5 s) é curto para o banco remoto; depois dele, o que já foi gravado é desfeito. */
+const REMOTE_TRANSACTION = { maxWait: 10_000, timeout: 30_000 };
+
 /** Persistence and fencing primitives for resumable knowledge document runs. */
 export class KnowledgeProcessingRepository {
   constructor(private readonly db: typeof prisma = prisma) {}
@@ -94,9 +97,14 @@ export class KnowledgeProcessingRepository {
             ...identityWhere,
             status: { in: [KnowledgeProcessingRunStatus.QUEUED, KnowledgeProcessingRunStatus.RUNNING, KnowledgeProcessingRunStatus.READY_TO_PUBLISH] },
           },
-          select: { id: true, status: true },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
         });
-        if (activeRun) throw new Error(`Já existe uma execução de conhecimento ${activeRun.status.toLowerCase()} para este documento; aguarde o término antes de iniciar outro reprocessamento.`);
+        // Execução interrompida no meio: reprocessar continua dela (o lease impede dois executores) em vez de recusar o pedido.
+        if (activeRun) {
+          await this.ensureBatches(activeRun.id, input, schemaVersion, tx);
+          return tx.knowledgeProcessingRun.findUniqueOrThrow({ where: { id: activeRun.id }, include: { batches: { orderBy: { pageStart: 'asc' } } } });
+        }
       }
 
       const run = await tx.knowledgeProcessingRun.create({
@@ -116,7 +124,7 @@ export class KnowledgeProcessingRepository {
       });
       await this.ensureBatches(run.id, input, schemaVersion, tx);
       return tx.knowledgeProcessingRun.findUniqueOrThrow({ where: { id: run.id }, include: { batches: { orderBy: { pageStart: 'asc' } } } });
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   private async extendPausedRunBudget(tx: Prisma.TransactionClient, run: { id: string; status: KnowledgeProcessingRunStatus; pageBudgetSeconds: number }, requestedBudget: number) {
@@ -260,7 +268,7 @@ export class KnowledgeProcessingRepository {
   }
 
   /**
-   * Com `globalLimit`, o claim só acontece se houver menos lotes RUNNING de outras execuções vivas que o limite
+   * Com `globalLimit`, o claim só acontece se houver menos lotes RUNNING de execuções vivas (inclusive esta) que o limite
    * (serializado por lock transacional). Sem vaga, devolve 'THROTTLED' sem gastar tentativa.
    */
   async claimNextBatch(lease: KnowledgeLease, options: { globalLimit?: number } = {}) {
@@ -271,13 +279,12 @@ export class KnowledgeProcessingRepository {
       const active = await tx.knowledgeProcessingBatch.count({
         where: {
           status: KnowledgeProcessingBatchStatus.RUNNING,
-          runId: { not: lease.runId },
           run: { is: { status: KnowledgeProcessingRunStatus.RUNNING, leaseExpiresAt: { gt: new Date() } } },
         },
       });
       if (active >= limit) return 'THROTTLED' as const;
       return this.claimNextBatchIn(tx as unknown as typeof prisma, lease);
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   private async claimNextBatchIn(db: typeof prisma, lease: KnowledgeLease) {
@@ -315,6 +322,7 @@ export class KnowledgeProcessingRepository {
     return claim.count === 1 ? db.knowledgeProcessingBatch.findUnique({ where: { id: candidate.id } }) : null;
   }
 
+  /** Executor caído ou trocado de versão não é culpa do lote: ele volta para a fila e a tentativa não conta. */
   async recoverAbandonedBatches(lease: KnowledgeLease): Promise<number> {
     return this.db.$transaction(async (tx) => {
       const active = await tx.knowledgeProcessingRun.findFirst({
@@ -323,11 +331,11 @@ export class KnowledgeProcessingRepository {
       });
       if (!active) return 0;
       const result = await tx.knowledgeProcessingBatch.updateMany({
-        where: { runId: lease.runId, status: KnowledgeProcessingBatchStatus.RUNNING },
-        data: { status: KnowledgeProcessingBatchStatus.FAILED, completedAt: new Date(), errorMessage: 'Worker interrompido antes de confirmar checkpoint.' },
+        where: { runId: lease.runId, status: KnowledgeProcessingBatchStatus.RUNNING, attempts: { gt: 0 } },
+        data: { status: KnowledgeProcessingBatchStatus.PENDING, attempts: { decrement: 1 }, startedAt: null, completedAt: null, errorMessage: null },
       });
       return result.count;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async completeBatch(lease: KnowledgeLease, batchId: string, artifact: { path: string; checksum: string; manifest: Prisma.InputJsonValue; durationMs: number }) {
@@ -358,7 +366,7 @@ export class KnowledgeProcessingRepository {
         });
       }
       return true;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async failBatch(lease: KnowledgeLease, batchId: string, message: string) {
@@ -370,6 +378,18 @@ export class KnowledgeProcessingRepository {
         run: { is: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner, leaseExpiresAt: { gt: new Date() } } },
       },
       data: { status: KnowledgeProcessingBatchStatus.FAILED, errorMessage: message.slice(0, 2000), completedAt: new Date() },
+    });
+    return result.count === 1;
+  }
+
+  /** O lote nem começou (sem vaga na nuvem): volta a PENDING e a tentativa não conta. */
+  async requeueUnstartedBatch(lease: KnowledgeLease, batchId: string) {
+    const result = await this.db.knowledgeProcessingBatch.updateMany({
+      where: {
+        id: batchId, runId: lease.runId, status: KnowledgeProcessingBatchStatus.FAILED, attempts: { gt: 0 },
+        run: { is: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner, leaseExpiresAt: { gt: new Date() } } },
+      },
+      data: { status: KnowledgeProcessingBatchStatus.PENDING, attempts: { decrement: 1 }, errorMessage: null, startedAt: null, completedAt: null },
     });
     return result.count === 1;
   }
@@ -402,7 +422,7 @@ export class KnowledgeProcessingRepository {
         } });
       }
       return true;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async finishRun(lease: KnowledgeLease, status: KnowledgeProcessingRunStatus, errorMessage?: string) {
@@ -449,20 +469,16 @@ export class KnowledgeProcessingRepository {
       pageStart: index * input.batchSize + 1,
       pageEnd: Math.min((index + 1) * input.batchSize, input.pageCount),
     }));
-    for (const { pageStart, pageEnd } of ranges) {
-      const batchKey = createHash('sha256').update([
-        input.teacherId, input.documentId, input.contentHash, input.parserVersion,
-        input.configurationHash, pageStart, pageEnd, schemaVersion,
-      ].join(':')).digest('hex');
-      const batch = await db.knowledgeProcessingBatch.upsert({
-        where: { runId_batchKey: { runId, batchKey } },
-        create: { runId, documentId: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, pageStart, pageEnd, batchKey },
-        update: {},
-      });
-      if (batch.runId !== runId || batch.documentId !== input.documentId || batch.teacherId !== input.teacherId || batch.monitorId !== input.monitorId) {
-        throw new Error('A chave determinística do lote já está vinculada a outra execução ou tenant.');
-      }
-    }
+    // Uma gravação só: um livro tem dezenas de lotes, e uma ida ao banco por lote estourava o prazo da transação.
+    await db.knowledgeProcessingBatch.createMany({
+      data: ranges.map(({ pageStart, pageEnd }) => ({
+        runId, documentId: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, pageStart, pageEnd,
+        batchKey: createHash('sha256').update([
+          input.teacherId, input.documentId, input.contentHash, input.parserVersion,
+          input.configurationHash, pageStart, pageEnd, schemaVersion,
+        ].join(':')).digest('hex'),
+      })),
+    });
   }
 }
 

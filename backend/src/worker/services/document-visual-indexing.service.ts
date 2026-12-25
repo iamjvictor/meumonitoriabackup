@@ -50,10 +50,9 @@ export class DocumentVisualIndexingService {
 
     try {
       const result = await this.dependencies.vision.describe(asset);
-      const description = result.description.trim();
-      if (!description || description.length > MAX_DESCRIPTION_CHARS) {
-        throw new Error('A descrição visual está vazia ou ultrapassa o limite permitido.');
-      }
+      // Descrição longa demais é cortada: repetir daria o mesmo tamanho e a figura nunca ficaria pronta.
+      const description = result.description.trim().slice(0, MAX_DESCRIPTION_CHARS).trimEnd();
+      if (!description) throw new Error('A descrição visual está vazia.');
 
       const searchableText = [
         `Figura do documento ${asset.documentId}, página ${asset.pageNumber}.`,

@@ -63,9 +63,11 @@ test('inspeção em streaming: memória não cresce com o tamanho (300 MB sinté
 test('inspeção: /Encrypt dividido entre dois blocos é encontrado; texto comum e PDF válido passam', async () => {
   const content = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(100, 0x20), Buffer.from('trailer << /Enc'), Buffer.from('rypt 5 0 R >>\n%%EOF\n')]);
   const source = (buffer: Buffer) => ({ readRange: async (s: number, e: number) => buffer.subarray(s, e + 1), stream: () => Readable.from([buffer.subarray(0, 9 + 100 + 15), buffer.subarray(9 + 100 + 15)]) });
-  assert.deepEqual(await inspectPdf(source(content), content.length), { ok: false, reason: 'ENCRYPTED' });
+  const inspected = await inspectPdf(source(content), content.length);
+  assert.equal(inspected.ok && inspected.encrypted, true);
   const plain = syntheticPdf('/Title (relatorio de criptografia)\n');
-  assert.equal((await inspectPdf(source(plain), plain.length)).ok, true);
+  const open = await inspectPdf(source(plain), plain.length);
+  assert.equal(open.ok && !open.encrypted, true);
   assert.deepEqual(await inspectPdf(source(Buffer.from('tiny')), 4), { ok: false, reason: 'NOT_PDF' });
 });
 

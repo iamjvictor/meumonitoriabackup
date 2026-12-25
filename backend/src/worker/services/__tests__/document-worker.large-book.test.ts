@@ -79,12 +79,13 @@ test('livro grande: original por referência, fatias com continuação idempoten
   const continuations: Array<{ generation: string; delaySeconds: number }> = [];
   let nextResult: Record<string, unknown> = {};
   let materialized = 0;
+  let noCapacity: string | false = false;
   const pages = Array.from({ length: 360 }, (_, i) => ({ pageNumber: i + 1, widthPoints: 595, heightPoints: 842, nativeCharacterCount: i % 2 ? 1500 : 0 }));
   const worker = new DocumentWorkerService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {
     originalRefEnabled: true,
     knowledgeBatchProcessingEnabled: true,
     countPdfPages: async () => { throw new Error('não deve contar páginas baixando o PDF'); },
-    knowledgeInspector: { async inspect(input: Record<string, unknown>) { inspections.push(input); return { contentHash: sha, sizeBytes: 119_025_823, pageCount: 360, pages }; } },
+    knowledgeInspector: { async inspect(input: Record<string, unknown>) { inspections.push(input); if (noCapacity) throw Object.assign(new Error('sem vaga'), { code: noCapacity }); return { contentHash: sha, sizeBytes: 119_025_823, pageCount: 360, pages }; } },
     knowledgeBatchProcessingService: { async process(input: Record<string, unknown>) { processInputs.push(input); return nextResult; } },
     knowledgeGenerationMaterializer: { async materializeAndPublish() { materialized += 1; return { generationId: 'g-1', status: 'COMPLETED', pageCount: 360, chunkCount: 900, assetCount: 0, coveredPages: 360 }; } },
     enqueueContinuation: async (_id: string, generation: string, delaySeconds: number) => { continuations.push({ generation, delaySeconds }); },
@@ -113,7 +114,9 @@ test('livro grande: original por referência, fatias com continuação idempoten
     assert.equal(input.fileBytes, undefined);
     assert.equal(input.contentHash, sha);
     assert.equal((input.batchPlan as unknown[]).length > 0, true);
-    assert.deepEqual(input.slice, { maxBatches: 5, maxMs: 15 * 60_000, globalLimit: 1 });
+    const { maxMs, ...slice } = input.slice as { maxMs: number };
+    assert.deepEqual(slice, { maxBatches: 5, globalLimit: 1, parallelBatches: 1 });
+    assert.ok(maxMs > 8 * 60_000 && maxMs <= 9 * 60_000, 'fatia + fila + lote cabem nos 30 min da entrega');
     assert.deepEqual(continuations, [{ generation: 'kb-run-1-5-36-5', delaySeconds: 5 }]);
     assert.ok(!events.includes('failed') && !events.includes('ready'));
   });
@@ -138,6 +141,33 @@ test('livro grande: original por referência, fatias com continuação idempoten
     const last = continuations.at(-1)!;
     assert.equal(last.delaySeconds, 60);
     assert.match(last.generation, /^kb-run-1-5-36-5-t\d+$/);
+  });
+
+  await t.test('reprocessar: o nome real da tarefa vira a chave de reinício, a mesma nas esperas por vaga', async () => {
+    const { cloudTaskId } = await import('../../../core/tasks/task-queue.js');
+    const before = continuations.length;
+    noCapacity = 'JOB_QUEUE_TIMEOUT';
+    await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process:reprocess-1766650000000`), attempt: 1 });
+    assert.equal(continuations.at(-1)!.generation, 'reprocess-1766650000000-espera-1');
+    await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process:reprocess-1766650000000-espera-1`), attempt: 1 });
+    assert.equal(continuations.at(-1)!.generation, 'reprocess-1766650000000-espera-2');
+    await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process`), attempt: 1 });
+    assert.match(continuations.at(-1)!.generation, /^inspecao-c{12}-\d+-espera-1$/);
+    await assert.rejects(worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process:inspecao-x-1-espera-25`), attempt: 1 }), /sem vaga/);
+    assert.equal(continuations.length, before + 3); assert.ok(!events.includes('failed') || failures.length > 0);
+    for (const code of ['CLOUD_RUN_HTTP_429', 'CLOUD_RUN_HTTP_503', 'SUBMISSION_LOST']) {
+      noCapacity = code;
+      await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process`), attempt: 5, finalAttempt: true });
+      assert.match(continuations.at(-1)!.generation, /-espera-1$/);
+    }
+    noCapacity = 'INVALID_PDF';
+    await assert.rejects(worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process`), attempt: 1 }), /sem vaga/);
+    noCapacity = false; nextResult = progress('CONTINUE', 1, 1);
+    await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process:reprocess-1766650000000-espera-2`), attempt: 1 });
+    assert.equal(processInputs.at(-1)!.explicitRestartKey, `reprocess-${documentId}-1766650000000`);
+    await worker.process(documentId, { jobId: cloudTaskId('monitor-documents', `${documentId}:process:kb-run-1-1-36-1`), attempt: 1 });
+    assert.equal(processInputs.at(-1)!.explicitRestartKey, undefined);
+    failures.length = 0;
   });
 
   await t.test('última fatia: publica, marca READY e não reenfileira', async () => {
@@ -209,4 +239,11 @@ test('livro grande: original por referência, fatias com continuação idempoten
     ]);
     assert.equal(keys.size, 4);
   });
+});
+
+test('fatia do livro: encurta para caber na entrega, com os prazos publicados, e nunca barra o primeiro lote', async () => {
+  const { largeSliceMaxMs } = await import('../document-worker.service.js');
+  assert.equal(largeSliceMaxMs({ configuredMs: 15 * 60_000, batchTimeoutMs: 660_000, elapsedMs: 0 }), 9 * 60_000);
+  assert.equal(largeSliceMaxMs({ configuredMs: 180_000, batchTimeoutMs: 1_060_000, elapsedMs: 0 }), 140_000);
+  assert.equal(largeSliceMaxMs({ configuredMs: 180_000, batchTimeoutMs: 1_500_000, elapsedMs: 600_000 }), 1);
 });

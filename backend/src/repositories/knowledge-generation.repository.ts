@@ -87,7 +87,12 @@ export class KnowledgeGenerationRepository {
     expectedActiveGenerationId: string | null;
     leaseOwner?: string;
     embeddingModel?: string;
+    /** Figuras publicadas sem descrição (a busca as ignora até serem indexadas). */
+    pendingVisualAssetIds?: string[];
   }): Promise<boolean> {
+    const pendingVisuals = input.pendingVisualAssetIds?.length
+      ? Prisma.sql`AND dva.id NOT IN (${Prisma.join(input.pendingVisualAssetIds.map((id) => Prisma.sql`${id}::uuid`))})`
+      : Prisma.empty;
     return this.db.$transaction(async (tx) => {
       const generation = await tx.knowledgeDocumentGeneration.findFirst({
         where: {
@@ -154,14 +159,15 @@ export class KnowledgeGenerationRepository {
                 )
               )
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM document_visual_assets dva
-            LEFT JOIN document_visual_asset_indexes dvi ON dvi.visual_asset_id = dva.id
-            WHERE dva.document_id = ${input.documentId}::uuid
-              AND dva.generation_id = ${input.generationId}::uuid
-              AND (dvi.visual_asset_id IS NULL OR dvi.description_status <> 'READY' OR dvi.embedding IS NULL)
-          )
           ${generation.status === 'STAGING' ? Prisma.sql`
+            AND NOT EXISTS (
+              SELECT 1 FROM document_visual_assets dva
+              LEFT JOIN document_visual_asset_indexes dvi ON dvi.visual_asset_id = dva.id
+              WHERE dva.document_id = ${input.documentId}::uuid
+                AND dva.generation_id = ${input.generationId}::uuid
+                ${pendingVisuals}
+                AND (dvi.visual_asset_id IS NULL OR dvi.description_status <> 'READY' OR dvi.embedding IS NULL)
+            )
             AND NOT EXISTS (
               SELECT 1 FROM document_chunks dc
               WHERE dc.document_id = ${input.documentId}::uuid
@@ -174,6 +180,7 @@ export class KnowledgeGenerationRepository {
               JOIN document_visual_asset_indexes dvi ON dvi.visual_asset_id = dva.id
               WHERE dva.document_id = ${input.documentId}::uuid
                 AND dva.generation_id = ${input.generationId}::uuid
+                ${pendingVisuals}
                 AND dvi.embedding_model IS DISTINCT FROM ${input.embeddingModel}
             )
           ` : Prisma.empty} AS ready
@@ -223,7 +230,7 @@ export class KnowledgeGenerationRepository {
         if (completedRun.count !== 1) throw new Error('A execução deixou de estar pronta durante a publicação.');
       }
       return true;
-    });
+    }, { maxWait: 10_000, timeout: 60_000 });
   }
 
   /** Rollback is another pointer swap; previous generation records stay intact. */

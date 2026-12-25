@@ -62,6 +62,8 @@ export type CloudRunJobFetchOptions = {
   enableOcr: boolean;
   pollIntervalMs: number;
   timeoutMs: number;
+  /** Espera máxima por vaga na região, fora do prazo do job (padrão 0). */
+  queueWaitMs?: number;
   /** Prefixo privado opcional (com barra final) para as chaves de objetos GCS; vazio mantém inputs//outputs/. */
   keyPrefix?: string;
   /** Bucket de originais que o job pode ler por referência; sem ele, referências são recusadas. */
@@ -249,7 +251,7 @@ export class CloudRunJobFetchAdapter {
       idempotencyKey, status: 'SUBMITTING', startedAt: createdAt, updatedAt: createdAt,
       metrics: { mode: input.mode, requestId: input.requestId, inputKey, outputKey, outputBucket: this.options.outputBucket, batchRequest: input.batchRequest ?? null, imageDigest: this.options.imageDigest, enableOcr: this.options.enableOcr, ...(input.source ? { sourceBucket: input.source.bucket, inputGeneration: input.source.generation } : {}) },
     };
-    const deadline = createdAt.getTime() + this.options.timeoutMs;
+    const deadline: JobDeadline = { at: createdAt.getTime() + this.options.timeoutMs, queueEnd: createdAt.getTime() + (this.options.queueWaitMs ?? 0) };
     const staleBefore = new Date(createdAt.getTime() - Math.max(90_000, this.options.pollIntervalMs * 4));
     // Falha terminal da execução anterior (antes do novo claim, que limpa o registro): base para detectar repetição.
     const previousRun = await this.options.ledger.find(idempotencyKey);
@@ -274,7 +276,7 @@ export class CloudRunJobFetchAdapter {
 
     while (true) {
       if (input.signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
-      if (this.now().getTime() >= deadline) throw new CloudRunJobError('JOB_TIMEOUT', 504);
+      if (this.now().getTime() >= deadline.at) throw new CloudRunJobError('JOB_TIMEOUT', 504);
 
       const storedOutput = await this.objectStore.getOutput(outputKey, outputLimit(input.mode));
       if (storedOutput && claim.record.status === 'COMPLETED') {
@@ -303,7 +305,7 @@ export class CloudRunJobFetchAdapter {
         } catch (error) {
           // A 4xx response is a definitive rejection; timeouts and transport/5xx errors are ambiguous.
           const code = error instanceof CloudRunJobError ? error.code : 'JOB_SUBMISSION_FAILED';
-          if (/^CLOUD_RUN_HTTP_4\d\d$/.test(code) && code !== 'CLOUD_RUN_HTTP_408' && code !== 'CLOUD_RUN_HTTP_429') {
+          if (/^CLOUD_RUN_HTTP_4\d\d$/.test(code) && code !== 'CLOUD_RUN_HTTP_408') {
             await this.options.ledger.update(claim.record.id, { status: 'FAILED', updatedAt: this.now(), finishedAt: this.now(), errorCode: code, metrics: { ...claim.record.metrics, submissionUncertain: false, errorCode: code } });
           }
           throw error;
@@ -352,7 +354,7 @@ export class CloudRunJobFetchAdapter {
         claim = await this.options.ledger.claim({ ...candidate, id: current.id, startedAt: this.now(), updatedAt: this.now() }, staleBefore);
         continue;
       }
-      await this.sleep(Math.min(this.options.pollIntervalMs, Math.max(1, deadline - this.now().getTime())), input.signal);
+      await this.sleep(Math.min(this.options.pollIntervalMs, Math.max(1, deadline.at - this.now().getTime())), input.signal);
     }
   }
 
@@ -408,14 +410,14 @@ export class CloudRunJobFetchAdapter {
     return { name: body.name };
   }
 
-  private async waitForExecution(operationName: string, signal: AbortSignal | undefined, deadline: number) {
+  private async waitForExecution(operationName: string, signal: AbortSignal | undefined, deadline: JobDeadline) {
+    const failures = { inARow: 0 };
     const operationUrl = `https://run.googleapis.com/v2/${operationName.replace(/^\//, '')}`;
-    while (this.now().getTime() < deadline) {
+    while (this.now().getTime() < deadline.at) {
       if (signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
       const token = await this.accessToken();
-      const response = await this.fetchImpl(operationUrl, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline - this.now().getTime()) });
-      if (!response.ok) throw new CloudRunJobError(`CLOUD_RUN_POLL_HTTP_${response.status}`, 502);
-      const operation = await response.json() as Record<string, unknown>;
+      const operation = await this.pollJson(operationUrl, token, signal, deadline, failures, 'CLOUD_RUN_POLL_HTTP');
+      if (!operation) continue;
       if (operation.done === true) {
         if (operation.error) {
           const details = typeof operation.error === 'object' && operation.error !== null ? operation.error as Record<string, unknown> : {};
@@ -427,9 +429,50 @@ export class CloudRunJobFetchAdapter {
         if (!execution) throw new CloudRunJobError('CLOUD_RUN_EXECUTION_MISSING', 502);
         return this.waitForExecutionResource(execution, signal, deadline);
       }
+      this.trackStart(deadline, operation.metadata);
       await this.sleep(this.options.pollIntervalMs, signal);
     }
     throw new CloudRunJobError('JOB_TIMEOUT', 504);
+  }
+
+  /** Consulta com falha passageira não diz nada sobre o job, que segue rodando: espera e consulta de novo. null = repetir. */
+  private async pollJson(url: string, token: string, signal: AbortSignal | undefined, deadline: JobDeadline, failures: { inARow: number }, errorPrefix: string): Promise<Record<string, unknown> | null> {
+    let failure: unknown;
+    try {
+      const response = await this.fetchImpl(url, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline.at - this.now().getTime()) });
+      if (response.ok) {
+        const body = await response.json() as Record<string, unknown>;
+        failures.inARow = 0;
+        return body;
+      }
+      failure = new CloudRunJobError(`${errorPrefix}_${response.status}`, 502);
+      if (response.status < 500 && response.status !== 429 && response.status !== 408) throw failure;
+    } catch (error) {
+      if (error === failure || signal?.aborted || this.now().getTime() >= deadline.at) throw error;
+      failure = error;
+    }
+    failures.inARow += 1;
+    if (failures.inARow >= MAX_POLL_FAILURES) throw failure;
+    await this.sleep(this.options.pollIntervalMs, signal);
+    return null;
+  }
+
+  /**
+   * Job à espera de vaga na região não gasta o próprio prazo: ele conta do início. A espera tem teto separado e, ao
+   * estourar, o job continua na fila do Cloud Run e a próxima tentativa o reencontra pelo registro.
+   */
+  private trackStart(deadline: JobDeadline, execution: unknown) {
+    if (!this.options.queueWaitMs || !execution || typeof execution !== 'object') return;
+    const { createTime, startTime } = execution as Record<string, unknown>;
+    if (typeof createTime !== 'string') return;
+    const now = this.now().getTime();
+    if (typeof startTime !== 'string') {
+      if (now >= deadline.queueEnd) throw new CloudRunJobError('JOB_QUEUE_TIMEOUT', 504);
+      deadline.at = Math.max(deadline.at, now + this.options.timeoutMs);
+      return;
+    }
+    const started = Date.parse(startTime);
+    if (Number.isFinite(started) && started > deadline.queueEnd - this.options.queueWaitMs) deadline.at = Math.min(started, now) + this.options.timeoutMs;
   }
 
   /** Match an uncertain submission against recent job executions using the
@@ -496,14 +539,15 @@ export class CloudRunJobFetchAdapter {
     return 'lost';
   }
 
-  private async waitForExecutionResource(executionName: string, signal: AbortSignal | undefined, deadline: number) {
+  private async waitForExecutionResource(executionName: string, signal: AbortSignal | undefined, deadline: JobDeadline) {
+    const failures = { inARow: 0 };
     const executionUrl = `https://run.googleapis.com/v2/${executionName.replace(/^\//, '')}`;
-    while (this.now().getTime() < deadline) {
+    while (this.now().getTime() < deadline.at) {
       if (signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
       const token = await this.accessToken();
-      const response = await this.fetchImpl(executionUrl, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline - this.now().getTime()) });
-      if (!response.ok) throw new CloudRunJobError(`CLOUD_RUN_EXECUTION_HTTP_${response.status}`, 502);
-      const execution = await response.json() as { completionTime?: unknown; conditions?: Array<{ type?: unknown; state?: unknown; reason?: unknown; executionReason?: unknown }> };
+      const polled = await this.pollJson(executionUrl, token, signal, deadline, failures, 'CLOUD_RUN_EXECUTION_HTTP');
+      if (!polled) continue;
+      const execution = polled as { completionTime?: unknown; conditions?: Array<{ type?: unknown; state?: unknown; reason?: unknown; executionReason?: unknown }> };
       if (execution.completionTime) {
         const completed = execution.conditions?.find((condition) => condition.type === 'Completed');
         if (completed?.state !== 'CONDITION_SUCCEEDED' && completed?.state !== 'CONDITION_FAILED') {
@@ -526,13 +570,14 @@ export class CloudRunJobFetchAdapter {
         }
         return executionName;
       }
+      this.trackStart(deadline, execution);
       await this.sleep(this.options.pollIntervalMs, signal);
     }
     throw new CloudRunJobError('JOB_TIMEOUT', 504);
   }
 
-  private async waitForOutput(key: string, input: { mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string; signal?: AbortSignal }, deadline: number) {
-    while (this.now().getTime() < deadline) {
+  private async waitForOutput(key: string, input: { mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string; signal?: AbortSignal }, deadline: JobDeadline) {
+    while (this.now().getTime() < deadline.at) {
       const output = await this.objectStore.getOutput(key, outputLimit(input.mode));
       if (output) return output;
       await this.sleep(this.options.pollIntervalMs, input.signal);
@@ -551,6 +596,18 @@ export class CloudRunJobFetchAdapter {
     return `https://run.googleapis.com/v2/projects/${encodeURIComponent(this.options.project)}/locations/${encodeURIComponent(this.options.region)}/jobs/${encodeURIComponent(this.options.job)}:run`;
   }
 }
+
+/** A região tem cota de processadores: um lote pode esperar outro job (vídeo, livro) terminar. */
+export const CLOUD_RUN_JOB_QUEUE_WAIT_MS = 8 * 60_000;
+
+/** O job não chegou a ler nada (nuvem sem vaga ou recusando pedidos): o trabalho espera e a tentativa não conta. */
+export const CAPACITY_CODES = new Set(['JOB_QUEUE_TIMEOUT', 'CLOUD_RUN_HTTP_429', 'CLOUD_RUN_HTTP_503', 'SUBMISSION_LOST']);
+
+/** Consultas seguidas com falha antes de desistir de acompanhar o job. */
+const MAX_POLL_FAILURES = 10;
+
+/** `at`: fim do prazo do job, contado do início dele. `queueEnd`: até quando esperar que ele comece. */
+type JobDeadline = { at: number; queueEnd: number };
 
 /** Falhas terminais de execução que podem ser de infra na 1ª vez, mas são determinísticas se repetem na reexecução. */
 const REPEATABLE_TERMINAL_CODES = new Set(['CLOUD_RUN_EXECUTION_FAILED', 'JOB_FAILED', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE']);

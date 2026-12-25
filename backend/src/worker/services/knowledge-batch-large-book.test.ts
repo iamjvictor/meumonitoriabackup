@@ -86,6 +86,7 @@ function fakeRepository(plan: Array<{ pageStart: number; pageEnd: number }>, opt
       return true;
     },
     async failBatch(_lease: unknown, batchId: string) { state.batches.find(({ id }) => id === batchId)!.status = 'FAILED'; },
+    async requeueUnstartedBatch(_lease: unknown, batchId: string) { const batch = state.batches.find(({ id }) => id === batchId)!; batch.status = 'PENDING'; batch.attempts -= 1; return true; },
     async finishRun(_lease: unknown, status: string, message?: string) { state.status = status; state.errorMessage = message ?? null; state.leaseOwner = null; },
     async splitFailedBatch(_lease: unknown, batchId: string) {
       const index = state.batches.findIndex(({ id }) => id === batchId);
@@ -104,7 +105,7 @@ function fakeRepository(plan: Array<{ pageStart: number; pageEnd: number }>, opt
 function fakeStorage() {
   const objects = new Map<string, Uint8Array>();
   return {
-    async upload(path: string, bytes: Uint8Array) { if (objects.has(path)) return { error: { status: 409 } }; objects.set(path, bytes); return { error: null }; },
+    async upload(path: string, bytes: Uint8Array) { if (objects.has(path)) return { error: { status: 400, statusCode: '409' } }; objects.set(path, bytes); return { error: null }; },
     async download(path: string) { const bytes = objects.get(path); return bytes ? { data: new Blob([Buffer.from(bytes)]), error: null } : { data: null, error: { message: 'missing' } }; },
   };
 }
@@ -153,7 +154,7 @@ test('slice: a repeated delivery while another executor holds the lease returns 
   state.leaseOwner = 'other-executor'; state.status = 'RUNNING';
   let conversions = 0;
   const service = new KnowledgeBatchProcessingService({
-    repository, featureEnabled: true, storage: fakeStorage(),
+    repository, featureEnabled: true, lockRetryMs: 1, storage: fakeStorage(),
     client: { async convert() { conversions += 1; throw new Error('não deveria converter'); } },
   });
   const result = await service.process(baseInput(plan));
@@ -221,4 +222,148 @@ test('slice: a single page that keeps failing ends the run with a message that n
   assert.equal(second.status, 'FAILED');
   assert.match(second.errorMessage ?? '', /^Não foi possível processar a página 1 do livro após 2 tentativa/);
   assert.doesNotMatch(second.errorMessage ?? '', /BATCH_|gs:\/\/|originals\//, 'sem código interno nem caminho do arquivo');
+});
+
+const tenPages = Array.from({ length: 9 }, (_, index) => ({ pageStart: index * 10 + 1, pageEnd: index * 10 + 10 }));
+const parallelSlice = { maxBatches: 5, maxMs: 60_000, globalLimit: 6, parallelBatches: 4 };
+
+test('lotes em paralelo: respeita o limite, converte cada um uma vez e fecha a execução', async () => {
+  const { repository } = fakeRepository(tenPages);
+  let running = 0; let peak = 0; const converted: number[] = [];
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    peak = Math.max(peak, ++running); converted.push(input.pageStart);
+    await new Promise((resolve) => setTimeout(resolve, 5)); running -= 1;
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  const result = await service.process(baseInput(tenPages, parallelSlice));
+  assert.equal(result.status, 'READY_TO_PUBLISH'); assert.equal(peak, 4);
+  assert.deepEqual(converted.sort((a, b) => a - b), tenPages.map(({ pageStart }) => pageStart));
+});
+
+test('teto global dividido com outro material: usa só as vagas que sobram, sem parar nem passar do teto', async () => {
+  const { state, repository } = fakeRepository(tenPages);
+  const claim = repository.claimNextBatch.bind(repository);
+  repository.claimNextBatch = (async (lease, options) => state.batches.filter(({ status }) => status === 'RUNNING').length + 2 >= options!.globalLimit! ? 'THROTTLED' as const : claim(lease, options)) as typeof repository.claimNextBatch;
+  let running = 0; let peak = 0;
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    peak = Math.max(peak, ++running); await new Promise((resolve) => setTimeout(resolve, 5)); running -= 1;
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  const result = await service.process(baseInput(tenPages, { ...parallelSlice, globalLimit: 4 }));
+  assert.equal(result.status, 'READY_TO_PUBLISH'); assert.equal(peak, 2);
+});
+
+test('nuvem sem vaga não gasta tentativa nem reprova o livro: espera e continua', async () => {
+  const { state, repository } = fakeRepository(tenPages);
+  let full = true;
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    if (full) throw new KnowledgeBatchClientError('JOB_QUEUE_TIMEOUT', 'sem vaga', 504);
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  for (let slice = 0; slice < 4; slice += 1) assert.equal((await service.process(baseInput(tenPages, parallelSlice))).status, 'THROTTLED');
+  assert.ok(state.batches.every(({ status, attempts }) => status === 'PENDING' && attempts === 0)); assert.equal(state.batches.length, tenPages.length);
+  full = false;
+  assert.equal((await service.process(baseInput(tenPages, parallelSlice))).status, 'READY_TO_PUBLISH');
+});
+
+test('falha em um lote paralelo: os outros em andamento terminam salvos e a execução segue na próxima fatia', async () => {
+  const { state, repository } = fakeRepository(tenPages);
+  let failed = false;
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    await new Promise((resolve) => setTimeout(resolve, input.pageStart === 11 ? 2 : 10));
+    if (input.pageStart === 11 && !failed) { failed = true; throw new Error('queda passageira'); }
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  const first = await service.process(baseInput(tenPages, parallelSlice));
+  assert.equal(first.status, 'CONTINUE'); assert.equal(first.completedBatches, 3); assert.equal(state.leaseOwner, null);
+  assert.ok(state.batches.every(({ status }) => status !== 'RUNNING'), 'nenhum lote fica preso em andamento');
+  const second = await service.process(baseInput(tenPages, parallelSlice));
+  assert.equal(second.status, 'READY_TO_PUBLISH');
+});
+
+test('dois lotes sem memória ao mesmo tempo: os dois são divididos', async () => {
+  const plan = tenPages.slice(0, 2);
+  const { state, repository } = fakeRepository(plan);
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    if (input.pageEnd - input.pageStart === 9) throw new KnowledgeBatchClientError('BATCH_OUT_OF_MEMORY', 'sem memória', 500);
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'CONTINUE');
+  assert.equal(state.batches.length, 4);
+  assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'READY_TO_PUBLISH');
+});
+
+test('uma queda de rede na prova de vida não descarta os lotes em andamento', async () => {
+  const { repository } = fakeRepository(tenPages.slice(0, 3));
+  let beats = 0;
+  (repository as unknown as { heartbeat: () => Promise<boolean> }).heartbeat = async () => { beats += 1; if (beats <= 2) throw new Error('rede'); return true; };
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), heartbeatIntervalMs: 2, client: { async convert(input) {
+    await new Promise((resolve) => setTimeout(resolve, 12));
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  assert.equal((await service.process(baseInput(tenPages.slice(0, 3), parallelSlice))).status, 'READY_TO_PUBLISH');
+});
+
+test('banco falha ao pegar um lote: a execução fica retomável, a fila repete e nada é reprovado', async () => {
+  const { state, repository } = fakeRepository(tenPages.slice(0, 2));
+  const claim = repository.claimNextBatch.bind(repository); let down = true;
+  (repository as unknown as { claimNextBatch: unknown }).claimNextBatch = async (...args: Parameters<typeof claim>) => { if (down) { down = false; throw new Error('banco fora'); } return claim(...args); };
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) { return okConversion(input.pageStart, input.pageEnd) as never; } } });
+  await assert.rejects(service.process(baseInput(tenPages.slice(0, 2))), /banco fora/);
+  assert.equal(state.status, 'QUEUED'); assert.equal(state.leaseOwner, null);
+  assert.equal((await service.process(baseInput(tenPages.slice(0, 2)))).status, 'READY_TO_PUBLISH');
+});
+
+test('entrega cancelada no meio do lote (troca de versão) não gasta tentativa, quantas vezes for', async () => {
+  const plan = tenPages.slice(0, 1);
+  const { state, repository } = fakeRepository(plan);
+  let interrupted = true; let abort = new AbortController();
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) {
+    if (interrupted) { abort.abort(); throw new Error('cancelado'); }
+    return okConversion(input.pageStart, input.pageEnd) as never;
+  } } });
+  for (let round = 0; round < 3; round += 1) {
+    abort = new AbortController();
+    assert.equal((await service.process({ ...baseInput(plan, parallelSlice), signal: abort.signal })).status, 'QUEUED');
+    assert.equal(state.batches[0]!.attempts, 0);
+  }
+  interrupted = false;
+  assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'READY_TO_PUBLISH');
+});
+
+test('só restam lotes sem tentativa: encerra com a página, em vez de continuar para sempre', async () => {
+  const plan = tenPages.slice(0, 2);
+  const { state, repository } = fakeRepository(plan);
+  Object.assign(state.batches[0]!, { status: 'FAILED', attempts: 2 }); state.batches[1]!.status = 'COMPLETED';
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert() { throw new Error('não deveria converter'); } } });
+  const result = await service.process(baseInput(plan, parallelSlice));
+  assert.equal(result.status, 'FAILED'); assert.match(String(result.errorMessage), /páginas 1 a 10/);
+});
+
+test('Cloud Run recusando pedidos (429/503) espera sem gastar tentativa', async () => {
+  const { state, repository } = fakeRepository(tenPages.slice(0, 2));
+  const codes = ['CLOUD_RUN_HTTP_429', 'CLOUD_RUN_HTTP_503'];
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), client: { async convert(input) { throw new KnowledgeBatchClientError(codes[input.pageStart === 1 ? 0 : 1]!, 'recusado', 502); } } });
+  for (let slice = 0; slice < 3; slice += 1) assert.equal((await service.process(baseInput(tenPages.slice(0, 2), parallelSlice))).status, 'THROTTLED');
+  assert.ok(state.batches.every(({ attempts }) => attempts === 0));
+});
+
+test('dono da execução caiu sem liberar: a nova entrega espera o lease vencer e segue', async () => {
+  const plan = tenPages.slice(0, 1); const { state, repository } = fakeRepository(plan);
+  state.leaseOwner = 'caiu'; state.status = 'RUNNING';
+  setTimeout(() => { state.leaseOwner = null; }, 8);
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage: fakeStorage(), lockRetryMs: 4, client: { async convert(input) { return okConversion(input.pageStart, input.pageEnd) as never; } } });
+  assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'READY_TO_PUBLISH');
+});
+
+test('banco ou Storage falha depois da leitura: não gasta tentativa e aproveita o que foi lido', async () => {
+  const plan = tenPages.slice(0, 1); const { state, repository } = fakeRepository(plan);
+  const complete = repository.completeBatch.bind(repository); let bank = 3;
+  (repository as unknown as { completeBatch: unknown }).completeBatch = async (...args: Parameters<typeof complete>) => { if (bank-- > 0) throw new Error('banco fora'); return complete(...args); };
+  const storage = fakeStorage(); const upload = storage.upload; let glitches = 2;
+  storage.upload = async (path, bytes) => (glitches-- > 0 ? { error: { status: 503, statusCode: '503' } } as never : upload(path, bytes));
+  const service = new KnowledgeBatchProcessingService({ repository, featureEnabled: true, storage, storageRetryMs: 1, client: { async convert(input) { return okConversion(input.pageStart, input.pageEnd) as never; } } });
+  for (let round = 0; round < 3; round += 1) { assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'THROTTLED'); assert.equal(state.batches[0]!.attempts, 0); }
+  assert.equal((await service.process(baseInput(plan, parallelSlice))).status, 'READY_TO_PUBLISH');
 });

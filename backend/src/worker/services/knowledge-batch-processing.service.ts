@@ -1,3 +1,4 @@
+import { isStorageObjectConflict } from './storage-conflict.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { KnowledgeProcessingRunStatus } from '@prisma/client';
 import { env } from '../../config/env.js';
@@ -6,6 +7,7 @@ import {
   KnowledgeProcessingRepository,
   type CreateKnowledgeRunInput,
 } from '../../repositories/knowledge-processing.repository.js';
+import { CAPACITY_CODES, CLOUD_RUN_JOB_QUEUE_WAIT_MS } from './document-parser/cloud-run-job-fetch.adapter.js';
 import { KnowledgeBatchClient, type KnowledgeSourceRef } from './doc-chunker/knowledge-batch.client.js';
 
 const ARTIFACT_BUCKET = 'document-parser-artifacts';
@@ -19,6 +21,11 @@ const RESOURCE_SPLIT_CODES = new Set([
   'CLOUD_RUN_EXECUTION_TIMEOUT', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE', 'JOB_TIMEOUT',
 ]);
 
+/** O lote foi lido e salvo; quem falhou foi o banco ao confirmar. A próxima entrega reaproveita a leitura. */
+class CheckpointCommitError extends Error {}
+
+type KnowledgeLease = NonNullable<Awaited<ReturnType<KnowledgeProcessingRepository['acquireRunLease']>>>;
+type ClaimedBatch = Exclude<NonNullable<Awaited<ReturnType<KnowledgeProcessingRepository['claimNextBatch']>>>, 'THROTTLED'>;
 type BatchClient = Pick<KnowledgeBatchClient, 'convert'>;
 type Storage = {
   upload(path: string, body: Buffer, options: { contentType: string; upsert: boolean }): Promise<{ error: unknown | null }>;
@@ -37,7 +44,7 @@ export type KnowledgeBatchProcessingInput = Omit<CreateKnowledgeRunInput, 'batch
    * Fatia limitada (livro grande): processa no máximo N lotes ou até o prazo e devolve CONTINUE,
    * para o worker reenfileirar uma continuação em vez de segurar a tarefa por horas.
    */
-  slice?: { maxBatches: number; maxMs: number; globalLimit?: number };
+  slice?: { maxBatches: number; maxMs: number; globalLimit?: number; /** Lotes simultâneos deste documento (padrão 1). */ parallelBatches?: number };
   owner?: string;
   leaseSeconds?: number;
   signal?: AbortSignal;
@@ -67,6 +74,10 @@ export class KnowledgeBatchProcessingService {
     now?: () => Date;
     heartbeatIntervalMs?: number;
     featureEnabled?: boolean;
+    /** Pausa entre novas tentativas de gravar o checkpoint. */
+    storageRetryMs?: number;
+    /** Pausa entre consultas a um lease ocupado (até ele vencer, se o dono caiu). */
+    lockRetryMs?: number;
   }) {}
 
   async process(input: KnowledgeBatchProcessingInput): Promise<KnowledgeBatchProcessingResult> {
@@ -109,7 +120,15 @@ export class KnowledgeBatchProcessingService {
       }
       await repository.markRunReadyIfAllCheckpointsComplete(run.id);
     }
-    const lease = await repository.acquireRunLease(run.id, owner, input.leaseSeconds ?? LEASE_SECONDS);
+    const leaseDuration = input.leaseSeconds ?? LEASE_SECONDS;
+    let lease = await repository.acquireRunLease(run.id, owner, leaseDuration);
+    // O dono pode ter caído sem liberar: espera o lease vencer antes de concluir que há mesmo outro executor.
+    for (let round = Math.ceil(leaseDuration / 10) + 1; !lease && input.slice && round > 0 && !input.signal?.aborted; round -= 1) {
+      const current = await repository.findRunProgress(run.id);
+      if (!current || ['FAILED', 'READY_TO_PUBLISH', 'COMPLETED', 'CANCELLED'].includes(current.status)) break;
+      await new Promise((resolve) => setTimeout(resolve, this.dependencies.lockRetryMs ?? 10_000));
+      lease = await repository.acquireRunLease(run.id, owner, leaseDuration);
+    }
     if (!lease) {
       const current = await repository.findRunProgress(run.id);
       const status = current && ['FAILED', 'READY_TO_PUBLISH', 'COMPLETED', 'CANCELLED'].includes(current.status)
@@ -121,60 +140,42 @@ export class KnowledgeBatchProcessingService {
     try {
       await repository.recoverAbandonedBatches(lease);
       const sliceStartedAt = now().getTime();
+      const leaseSeconds = input.leaseSeconds ?? LEASE_SECONDS;
+      const parallel = Math.max(1, Math.min(input.slice?.parallelBatches ?? 1, input.slice?.globalLimit ?? Number.POSITIVE_INFINITY));
+      const maxBatches = input.slice ? input.slice.maxBatches * parallel : Number.POSITIVE_INFINITY;
       let processedInSlice = 0;
-      while (true) {
-        if (input.signal?.aborted) {
-          await repository.releaseRunLease(lease);
-          return await this.progress(repository, run.id, input.pageCount, 'QUEUED');
-        }
+      let running = 0;
+      // Escritas na execução em fila única: dois lotes concluídos ao mesmo tempo não podem deixar de fechar a execução.
+      let writes: Promise<unknown> = Promise.resolve();
+      const exclusive = <T>(action: () => Promise<T>): Promise<T> => {
+        const next = writes.then(action, action);
+        writes = next.catch(() => undefined);
+        return next;
+      };
+      let stop: 'ABORTED' | 'SLICE' | 'THROTTLED' | 'EMPTY' | 'FAILURE' | null = null;
+      const failures: Array<{ batch: ClaimedBatch; error: unknown; startedAt: number }> = [];
+      const heartbeat = this.startHeartbeat(repository, lease, leaseSeconds, now, exclusive);
+
+      const claim = () => exclusive(async (): Promise<ClaimedBatch | null> => {
+        if (stop) return null;
+        if (input.signal?.aborted) { stop = 'ABORTED'; return null; }
         if (input.slice && processedInSlice > 0
-          && (processedInSlice >= input.slice.maxBatches || now().getTime() - sliceStartedAt >= input.slice.maxMs)) {
-          await repository.releaseRunLease(lease);
-          const progress = await this.progress(repository, run.id, input.pageCount, 'CONTINUE', true);
-          if (progress.completedBatches === progress.totalBatches) return await this.progress(repository, run.id, input.pageCount);
-          return progress;
-        }
+          && (processedInSlice >= maxBatches || now().getTime() - sliceStartedAt >= input.slice.maxMs)) { stop = 'SLICE'; return null; }
         const batch = await repository.claimNextBatch(lease, input.slice?.globalLimit !== undefined ? { globalLimit: input.slice.globalLimit } : {});
-        if (batch === 'THROTTLED') {
-          await repository.releaseRunLease(lease);
-          this.log('knowledge.run.throttled', { run_id: run.id, global_limit: input.slice?.globalLimit, heartbeat_at: now().toISOString() });
-          return await this.progress(repository, run.id, input.pageCount, 'THROTTLED', true);
-        }
-        if (!batch) break;
+        // Sem vaga por causa dos próprios lotes: só esta fila encerra; as outras seguem e pegam os próximos.
+        if (batch === 'THROTTLED') { if (running === 0) stop = 'THROTTLED'; return null; }
+        if (!batch) { stop = 'EMPTY'; return null; }
         processedInSlice += 1;
+        running += 1;
+        return batch;
+      });
+
+      const convertBatch = async (batch: ClaimedBatch) => {
         const startedAt = now().getTime();
         this.log('knowledge.batch.started', {
           run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
           stage: 'conversion', heartbeat_at: now().toISOString(),
         });
-        let heartbeatValid = true;
-        let heartbeatCheck = Promise.resolve(true);
-        const leaseSeconds = input.leaseSeconds ?? LEASE_SECONDS;
-        let lastBudgetHeartbeatAt = startedAt;
-        let uncommittedMilliseconds = 0;
-        let stoppedHeartbeat: Promise<boolean> | undefined;
-        const flushBudget = async () => {
-          const at = now().getTime();
-          const elapsedMilliseconds = Math.max(0, at - lastBudgetHeartbeatAt) + uncommittedMilliseconds;
-          const wholeSeconds = Math.floor(elapsedMilliseconds / 1000);
-          const valid = await repository.heartbeat(lease, leaseSeconds, wholeSeconds);
-          if (valid) {
-            lastBudgetHeartbeatAt = at;
-            uncommittedMilliseconds = elapsedMilliseconds - wholeSeconds * 1000;
-          }
-          return valid;
-        };
-        const heartbeatTimer = setInterval(() => {
-          heartbeatCheck = heartbeatCheck
-            .then(async (valid) => valid && flushBudget())
-            .catch(() => false);
-        }, this.dependencies.heartbeatIntervalMs ?? Math.max(1_000, Math.floor(leaseSeconds * 1000 / 3)));
-        const stopHeartbeat = () => {
-          if (stoppedHeartbeat) return stoppedHeartbeat;
-          clearInterval(heartbeatTimer);
-          stoppedHeartbeat = heartbeatCheck.then(async (valid) => valid && flushBudget()).catch(() => false);
-          return stoppedHeartbeat;
-        };
         try {
           const beforeBatch = await repository.findRunProgress(run.id);
           if (!beforeBatch) throw new Error('Execução de conhecimento não encontrada antes da conversão.');
@@ -190,26 +191,29 @@ export class KnowledgeBatchProcessingService {
           });
           if (result.manifest.parserVersion !== input.parserVersion) throw new Error('A versão do parser difere da identidade imutável da execução.');
           const artifactPath = buildArtifactPath(input.teacherId, input.documentId, run.id, batch.batchKey);
+          await withStorageRetry(async () => {
           // A stale attempt must never replace the artifact committed by another lease.
           // An existing object is reusable only when its complete checksum matches.
           const upload = await storage.upload(artifactPath, result.artifact, { contentType: 'application/json', upsert: false });
           if (upload.error) {
-            if (typeof upload.error !== 'object' || !('status' in upload.error) || upload.error.status !== 409) {
+            if (!isStorageObjectConflict(upload.error)) {
               throw new Error('Falha ao enviar checkpoint imutável para Storage privado.');
             }
             try { await verifyStoredArtifact(storage, artifactPath, result.artifactChecksum); }
             catch { throw new Error('Falha ao enviar checkpoint imutável para Storage privado.'); }
           }
           await verifyStoredArtifact(storage, artifactPath, result.artifactChecksum);
-          heartbeatValid = await stopHeartbeat();
-          if (!heartbeatValid) throw new Error('Lease expirou antes da confirmação do checkpoint.');
-          const completed = await repository.completeBatch(lease, batch.id, {
-            path: artifactPath,
-            checksum: result.artifactChecksum,
-            manifest: result.manifest as never,
-            durationMs: result.durationMs,
+          }, this.dependencies.storageRetryMs ?? 2_000);
+          await exclusive(async () => {
+            if (!await heartbeat.flush()) throw new Error('Lease expirou antes da confirmação do checkpoint.');
+            const completed = await repository.completeBatch(lease, batch.id, {
+              path: artifactPath,
+              checksum: result.artifactChecksum,
+              manifest: result.manifest as never,
+              durationMs: result.durationMs,
+            }).catch((error: unknown) => { throw new CheckpointCommitError(safeMessage(error)); });
+            if (!completed) throw new Error('Lease perdeu validade antes da conclusão do lote.');
           });
-          if (!completed) throw new Error('Lease perdeu validade antes da conclusão do lote.');
           this.log('knowledge.batch.completed', {
             run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
             stage: 'checkpoint', duration_ms: result.durationMs, heartbeat_at: now().toISOString(),
@@ -221,46 +225,42 @@ export class KnowledgeBatchProcessingService {
             ocr_evidence_unknown_pages: result.manifest.pages?.filter((page) => !page.ocrEvidence || page.ocrEvidence.effective === 'UNKNOWN').length ?? null,
           });
         } catch (error) {
-          heartbeatValid = await stopHeartbeat();
-          const elapsedSeconds = Math.max(0, Math.ceil((now().getTime() - startedAt) / 1000));
-          await repository.failBatch(lease, batch.id, safeMessage(error));
-          const afterFailure = await repository.findRunProgress(run.id);
-          if (afterFailure && afterFailure.consumedSeconds >= afterFailure.pageBudgetSeconds) {
-            await repository.finishRun(lease, KnowledgeProcessingRunStatus.PAUSED_TIMEOUT, 'Orçamento acumulado da execução foi atingido; os checkpoints anteriores foram preservados.');
-            this.log('knowledge.run.paused_timeout', {
-              run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
-              stage: 'document_budget', consumed_seconds: afterFailure.consumedSeconds,
-              page_budget_seconds: afterFailure.pageBudgetSeconds, heartbeat_at: now().toISOString(),
-            });
-            return await this.progress(repository, run.id, input.pageCount, 'PAUSED_TIMEOUT', true);
-          }
-          const exhausted = batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS;
-          const code = errorCode(error);
-          // The response size limit is directly observed; a generic job exit or
-          // exit code 137 alone is not evidence of memory exhaustion. In the
-          // large-book path (slice) the job reports specific resource codes, so
-          // the interval is split on the first such failure.
-          const splitNow = input.slice ? RESOURCE_SPLIT_CODES.has(code) : exhausted && code === 'RESPONSE_TOO_LARGE';
-          if (splitNow && batch.pageStart < batch.pageEnd) {
-            const split = await repository.splitFailedBatch(lease, batch.id, { requireExhausted: !input.slice });
-            if (split) {
-              this.log('knowledge.batch.split', { run_id: run.id, batch_id: batch.id,
-                page_start: batch.pageStart, page_end: batch.pageEnd,
-                error_code: code, attempts: batch.attempts });
-              await repository.releaseRunLease(lease);
-              return await this.progress(repository, run.id, input.pageCount, input.slice ? 'CONTINUE' : 'QUEUED', true);
-            }
-          }
-          const status = exhausted ? 'FAILED' : input.slice ? 'CONTINUE' : 'QUEUED';
-          if (exhausted) await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, failureMessage(batch, error));
-          else await repository.releaseRunLease(lease);
-          this.log('knowledge.batch.failed', {
-            run_id: run.id, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
-            stage: 'conversion', duration_ms: elapsedSeconds * 1000, retryable: !exhausted,
-            error_code: errorCode(error), heartbeat_at: now().toISOString(),
+          // Só para de pegar lotes: os que já estão em andamento terminam e ficam salvos.
+          stop = 'FAILURE';
+          failures.push({ batch, error, startedAt });
+          await exclusive(async () => {
+            await heartbeat.flush();
+            await repository.failBatch(lease, batch.id, safeMessage(error));
           });
-          return await this.progress(repository, run.id, input.pageCount, status, !exhausted);
         }
+      };
+      const lane = async () => {
+        for (let batch = await claim(); batch; batch = await claim()) { try { await convertBatch(batch); } finally { running -= 1; } }
+      };
+      try {
+        const lanes = await Promise.allSettled(Array.from({ length: parallel }, lane));
+        const broken = lanes.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+        if (broken) throw broken.reason;
+      } finally {
+        await heartbeat.stop();
+      }
+
+      if (failures.length) return await this.resolveFailures({ repository, lease, runId: run.id, input, failures, now });
+      const stopped = stop as string | null;
+      if (stopped === 'ABORTED') {
+        await repository.releaseRunLease(lease);
+        return await this.progress(repository, run.id, input.pageCount, 'QUEUED');
+      }
+      if (stopped === 'SLICE') {
+        await repository.releaseRunLease(lease);
+        const progress = await this.progress(repository, run.id, input.pageCount, 'CONTINUE', true);
+        if (progress.completedBatches === progress.totalBatches) return await this.progress(repository, run.id, input.pageCount);
+        return progress;
+      }
+      if (stopped === 'THROTTLED') {
+        await repository.releaseRunLease(lease);
+        this.log('knowledge.run.throttled', { run_id: run.id, global_limit: input.slice?.globalLimit, heartbeat_at: now().toISOString() });
+        return await this.progress(repository, run.id, input.pageCount, 'THROTTLED', true);
       }
 
       const refreshed = await repository.findRunProgress(run.id);
@@ -268,13 +268,101 @@ export class KnowledgeBatchProcessingService {
       if (refreshed.consumedSeconds >= refreshed.pageBudgetSeconds && refreshed.status === 'RUNNING') {
         await repository.finishRun(lease, KnowledgeProcessingRunStatus.PAUSED_TIMEOUT, 'Orçamento acumulado da execução foi atingido.');
       } else if (refreshed.status === 'RUNNING') {
-        await repository.releaseRunLease(lease);
+        const pending = refreshed.batches.filter((batch) => batch.status !== 'COMPLETED');
+        const exhausted = pending.find((batch) => batch.status === 'FAILED' && batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS);
+        // Só restam lotes sem tentativa: encerra agora, senão a continuação se repetiria sem nunca avançar.
+        if (exhausted && pending.every((batch) => batch.status === 'FAILED' && batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS)) {
+          await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, failureMessage(exhausted, null));
+        } else await repository.releaseRunLease(lease);
       }
       return await this.progress(repository, run.id, input.pageCount);
     } catch (error) {
-      await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, safeMessage(error));
+      // Falha de um lote é tratada acima. Aqui só chega falha do banco ou da própria API: a execução fica retomável e a fila repete.
+      await repository.releaseRunLease(lease).catch(() => undefined);
       throw error;
     }
+  }
+
+  /** Uma prova de vida para a execução inteira; o tempo consumido é o de relógio, não a soma dos lotes simultâneos. */
+  private startHeartbeat(repository: KnowledgeProcessingRepository, lease: KnowledgeLease, leaseSeconds: number, now: () => Date, exclusive: <T>(action: () => Promise<T>) => Promise<T>) {
+    let last = now().getTime();
+    let uncommitted = 0;
+    let valid = true;
+    /** Chamar sempre dentro de `exclusive`. */
+    const flush = async () => {
+      if (!valid) return false;
+      const at = now().getTime();
+      const elapsed = Math.max(0, at - last) + uncommitted;
+      const wholeSeconds = Math.floor(elapsed / 1000);
+      // Queda de rede não prova que o lease foi perdido: tenta de novo na próxima batida. Quem decide é o banco,
+      // e a conclusão do lote confere o lease na mesma transação.
+      try { valid = await repository.heartbeat(lease, leaseSeconds, wholeSeconds); } catch { return true; }
+      if (valid) { last = at; uncommitted = elapsed - wholeSeconds * 1000; }
+      return valid;
+    };
+    const timer = setInterval(() => { void exclusive(flush); }, this.dependencies.heartbeatIntervalMs ?? Math.max(1_000, Math.floor(leaseSeconds * 1000 / 3)));
+    return { flush, stop: async () => { clearInterval(timer); await exclusive(async () => undefined); } };
+  }
+
+  /** Depois que todos os lotes em andamento terminaram: decide se divide, tenta de novo ou encerra a execução. */
+  private async resolveFailures({ repository, lease, runId, input, failures, now }: {
+    repository: KnowledgeProcessingRepository; lease: KnowledgeLease; runId: string; input: KnowledgeBatchProcessingInput;
+    failures: Array<{ batch: ClaimedBatch; error: unknown; startedAt: number }>; now: () => Date;
+  }): Promise<KnowledgeBatchProcessingResult> {
+    const afterFailure = await repository.findRunProgress(runId);
+    if (afterFailure && afterFailure.consumedSeconds >= afterFailure.pageBudgetSeconds) {
+      const { batch } = failures[0]!;
+      await repository.finishRun(lease, KnowledgeProcessingRunStatus.PAUSED_TIMEOUT, 'Orçamento acumulado da execução foi atingido; os checkpoints anteriores foram preservados.');
+      this.log('knowledge.run.paused_timeout', {
+        run_id: runId, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
+        stage: 'document_budget', consumed_seconds: afterFailure.consumedSeconds,
+        page_budget_seconds: afterFailure.pageBudgetSeconds, heartbeat_at: now().toISOString(),
+      });
+      return this.progress(repository, runId, input.pageCount, 'PAUSED_TIMEOUT', true);
+    }
+    let terminal: { batch: ClaimedBatch; error: unknown } | null = null;
+    let waiting = 0;
+    for (const { batch, error, startedAt } of failures) {
+      if (input.slice && error instanceof CheckpointCommitError) {
+        // Se a confirmação chegou a gravar, o lote já está COMPLETED e não há o que devolver.
+        await repository.requeueUnstartedBatch(lease, batch.id);
+        waiting += 1;
+        this.log('knowledge.batch.commit_retry', { run_id: runId, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd });
+        continue;
+      }
+      // Entrega cancelada (troca de versão, prazo da fila) também não é falha do lote.
+      if ((input.signal?.aborted || (input.slice && CAPACITY_CODES.has(errorCode(error)))) && await repository.requeueUnstartedBatch(lease, batch.id)) {
+        waiting += 1;
+        this.log('knowledge.batch.waiting_capacity', { run_id: runId, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd });
+        continue;
+      }
+      const exhausted = batch.attempts >= env.KNOWLEDGE_BATCH_MAX_ATTEMPTS;
+      const code = errorCode(error);
+      // The response size limit is directly observed; a generic job exit or
+      // exit code 137 alone is not evidence of memory exhaustion. In the
+      // large-book path (slice) the job reports specific resource codes, so
+      // the interval is split on the first such failure.
+      const splitNow = input.slice ? RESOURCE_SPLIT_CODES.has(code) : exhausted && code === 'RESPONSE_TOO_LARGE';
+      if (splitNow && batch.pageStart < batch.pageEnd && await repository.splitFailedBatch(lease, batch.id, { requireExhausted: !input.slice })) {
+        this.log('knowledge.batch.split', { run_id: runId, batch_id: batch.id,
+          page_start: batch.pageStart, page_end: batch.pageEnd,
+          error_code: code, attempts: batch.attempts });
+        continue;
+      }
+      if (exhausted) terminal ??= { batch, error };
+      this.log('knowledge.batch.failed', {
+        run_id: runId, batch_id: batch.id, page_start: batch.pageStart, page_end: batch.pageEnd,
+        stage: 'conversion', duration_ms: Math.max(0, now().getTime() - startedAt), retryable: !exhausted,
+        error_code: code, heartbeat_at: now().toISOString(),
+      });
+    }
+    if (terminal) {
+      await repository.finishRun(lease, KnowledgeProcessingRunStatus.FAILED, failureMessage(terminal.batch, terminal.error));
+      return this.progress(repository, runId, input.pageCount, 'FAILED', false);
+    }
+    await repository.releaseRunLease(lease);
+    if (input.signal?.aborted) return this.progress(repository, runId, input.pageCount, 'QUEUED', true);
+    return this.progress(repository, runId, input.pageCount, waiting > 0 ? 'THROTTLED' : input.slice ? 'CONTINUE' : 'QUEUED', true);
   }
 
   private async progress(repository: KnowledgeProcessingRepository, runId: string, pageCount: number, forcedStatus?: KnowledgeBatchProcessingResult['status'], retryable = false): Promise<KnowledgeBatchProcessingResult> {
@@ -312,7 +400,8 @@ export function createKnowledgeBatchProcessingService(options: {
     client: new KnowledgeBatchClient({
       baseUrl: env.DOCUMENT_CHUNKER_BASE_URL ?? 'http://127.0.0.1:8080',
       serviceToken: env.KNOWLEDGE_BATCH_SERVICE_TOKEN ?? '',
-      requestTimeoutMs: Math.max(env.KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_TIMEOUT_MS + 30_000),
+      requestTimeoutMs: Math.max(env.KNOWLEDGE_BATCH_REQUEST_TIMEOUT_MS, env.KNOWLEDGE_BATCH_TIMEOUT_MS + 30_000)
+        + (env.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job' ? CLOUD_RUN_JOB_QUEUE_WAIT_MS + 60_000 : 0),
       fetchImpl: options.fetchImpl,
       requestIdFactory: options.requestIdFactory,
     }),
@@ -322,6 +411,16 @@ export function createKnowledgeBatchProcessingService(options: {
 export function buildArtifactPath(teacherId: string, documentId: string, runId: string, batchKey: string) {
   if (![teacherId, documentId, runId].every(isUuid) || !/^[a-f0-9]{64}$/i.test(batchKey)) throw new Error('Identidade inválida para caminho de checkpoint.');
   return `knowledge-batches/${teacherId}/${documentId}/${runId}/${batchKey}.json`;
+}
+
+/** Oscilação do Storage não pode gastar a tentativa de um lote que levou minutos para ser lido. */
+async function withStorageRetry(action: () => Promise<void>, delayMs: number) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await action(); } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
 }
 
 async function verifyStoredArtifact(storage: Storage, path: string, expectedChecksum: string) {

@@ -40,7 +40,7 @@ async function newLargeDocument() {
 function memoryStorage() {
   const objects = new Map<string, Uint8Array>();
   return {
-    async upload(path: string, bytes: Uint8Array) { if (objects.has(path)) return { error: { status: 409 } }; objects.set(path, bytes); return { error: null }; },
+    async upload(path: string, bytes: Uint8Array) { if (objects.has(path)) return { error: { status: 400, statusCode: '409' } }; objects.set(path, bytes); return { error: null }; },
     async download(path: string) { const bytes = objects.get(path); return bytes ? { data: new Blob([Buffer.from(bytes)]), error: null } : { data: null, error: { message: 'missing' } }; },
   };
 }

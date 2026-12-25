@@ -2,8 +2,9 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AppError } from '../../core/errors/app-error.js';
 import {
-  DOCUMENT_ALLOWED_MIME_TYPES, DOCUMENT_UPLOAD_MAX_BYTES, DOCUMENT_UPLOAD_TICKET_TTL_MS, LARGE_UPLOAD_ORIGINALS_PREFIX, formatMegabytes, type LargeUploadConfig,
+  CONVERTIBLE_UPLOAD_MAX_BYTES, DOCUMENT_ALLOWED_MIME_TYPES, DOCUMENT_UPLOAD_MAX_BYTES, DOCUMENT_UPLOAD_TICKET_TTL_MS, LARGE_UPLOAD_ORIGINALS_PREFIX, formatMegabytes, type LargeUploadConfig,
 } from '../../config/document-upload-limits.js';
+import { formatForMime, hasPlausibleSignature, type DocumentFormat } from './conversion/document-formats.js';
 import { inspectPdf } from './large-upload/pdf-inspection.js';
 import { isSafeObjectKey, type DocumentOriginalStorage } from './large-upload/original-storage.js';
 import { documentTagSchema } from '../../models/document.model.js';
@@ -38,7 +39,7 @@ export interface DirectUploadRepository {
 export type DocumentOriginalRef = {
   version: 'document-original-ref/v1'; provider: 'gcs'; bucket: string; objectKey: string;
   /** Inteiro decimal da geração do GCS: fixa o conteúdo (leitura com if_generation_match). */
-  generation: string; sizeBytes: number; sha256: string | null; crc32c?: string; contentType: 'application/pdf';
+  generation: string; sizeBytes: number; sha256: string | null; crc32c?: string; contentType: string;
 };
 export type LargeUploadDeps = { config: LargeUploadConfig; storage: DocumentOriginalStorage };
 export type DirectUploadDeps = { storage: DirectUploadStorage; repository: DirectUploadRepository; enqueue: (documentId: string) => Promise<void>; secret: string; now?: () => Date;
@@ -68,51 +69,66 @@ export class DirectUploadService {
   private sign(body: string) { return createHmac('sha256', this.deps.secret).update(`document-upload-ticket:${body}`).digest('base64url'); }
 
   private largeEnabled() { return this.deps.large?.config.enabled ? this.deps.large : null; }
-  /** Teto por tipo: PDF pode chegar ao teto grande (flag ligada); DOC, DOCX e TXT seguem em 50 MiB. */
-  private maxBytesFor(mimeType: string) { const large = this.largeEnabled(); return large && mimeType === 'application/pdf' ? large.config.maxBytes : DOCUMENT_UPLOAD_MAX_BYTES; }
+  /** Teto por tipo: PDF pode chegar ao teto grande (flag ligada); arquivos convertidos vão a 100 MiB só como material de estudo. */
+  private maxBytesFor(input: Pick<DirectUploadInput, 'mimeType' | 'tag'>) {
+    const large = this.largeEnabled();
+    if (!large) return DOCUMENT_UPLOAD_MAX_BYTES;
+    if (input.mimeType === 'application/pdf') return large.config.maxBytes;
+    return input.tag === 'knowledge' && large.config.conversion ? this.convertibleMaxBytes(large) : DOCUMENT_UPLOAD_MAX_BYTES;
+  }
+  private convertibleMaxBytes(large: LargeUploadDeps) { return Math.min(CONVERTIBLE_UPLOAD_MAX_BYTES, large.config.maxBytes); }
+  private maxBytesByType(large: LargeUploadDeps) { return { pdf: large.config.maxBytes, other: large.config.conversion ? this.convertibleMaxBytes(large) : DOCUMENT_UPLOAD_MAX_BYTES }; }
   private event(event: string, fields: Record<string, unknown>) { try { this.deps.onEvent?.(event, fields); } catch { /* log nunca derruba o envio */ } }
 
   async createUpload(userId: string, monitorId: string, input: DirectUploadInput, origin?: string) {
-    const maxBytes = this.maxBytesFor(input.mimeType);
+    const maxBytes = this.maxBytesFor(input);
     if (input.sizeBytes > maxBytes) {
       throw fail('DOCUMENT_TOO_LARGE', 413, `O arquivo tem ${formatMegabytes(input.sizeBytes)}; o limite é ${formatMegabytes(maxBytes)}.`, { maxBytes });
     }
-    if (!(DOCUMENT_ALLOWED_MIME_TYPES as readonly string[]).includes(input.mimeType)) {
-      throw fail('UNSUPPORTED_DOCUMENT_TYPE', 415, 'Tipo de arquivo não suportado. Envie PDF, DOC, DOCX ou TXT.');
-    }
     const large = this.largeEnabled();
-    const resumable = Boolean(large) && input.mimeType === 'application/pdf' && input.sizeBytes > DOCUMENT_UPLOAD_MAX_BYTES;
+    const format = formatForMime(input.mimeType);
+    const accepted = (DOCUMENT_ALLOWED_MIME_TYPES as readonly string[]).includes(input.mimeType);
+    const conversion = Boolean(large?.config.conversion);
+    if (!accepted && !(conversion && format)) {
+      throw fail('UNSUPPORTED_DOCUMENT_TYPE', 415, conversion ? 'Tipo de arquivo não suportado. Envie PDF, Word, PowerPoint, texto ou foto (JPG, PNG).' : 'Tipo de arquivo não suportado. Envie PDF, DOC, DOCX ou TXT.');
+    }
+    if (!accepted && input.tag !== 'knowledge') {
+      throw fail('DOCUMENT_TYPE_TAG_UNSUPPORTED', 415, 'Slides e fotos só podem ser enviados como material de estudo. Para questões ou flashcards, envie PDF, DOC, DOCX ou TXT.');
+    }
+    // Livro escaneado pode ser leve e ainda ter centenas de páginas: o piso configurável vale só para material de estudo.
+    const minBytes = input.tag === 'knowledge' ? large?.config.minBytes ?? DOCUMENT_UPLOAD_MAX_BYTES : DOCUMENT_UPLOAD_MAX_BYTES;
+    const resumable = Boolean(large) && (format?.storage === 'originals' || input.sizeBytes > (format?.engine === 'pdf' ? minBytes : DOCUMENT_UPLOAD_MAX_BYTES));
     if (resumable && input.tag !== 'knowledge' && !large!.config.allowQuestions) {
       throw fail('LARGE_DOCUMENT_TAG_UNSUPPORTED', 422, `Arquivos acima de ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)} só podem ser enviados como material de estudo. Para questões ou flashcards, envie um arquivo de até ${formatMegabytes(DOCUMENT_UPLOAD_MAX_BYTES)}.`);
     }
     const scope = await this.deps.repository.findScope(userId, monitorId, input.subjectId, input.topicId);
     if (!scope) throw fail('DOCUMENT_SCOPE_NOT_FOUND', 404, 'A matéria ou específica não pertence a este Monitor de IA.');
     const documentId = randomUUID();
-    if (resumable) return this.createResumable({ userId, monitorId, input, documentId, teacherId: scope.teacherId, origin, large: large! });
+    if (resumable) return this.createResumable({ format: format!, userId, monitorId, input, documentId, teacherId: scope.teacherId, origin, large: large! });
     const storagePath = readingCopyStoragePath(scope.teacherId, monitorId, input.subjectId, input.topicId ?? null, documentId, input.fileName);
     const signed = await this.deps.storage.createSignedUploadUrl(storagePath);
     const expiresAt = new Date(this.now().getTime() + DOCUMENT_UPLOAD_TICKET_TTL_MS);
     const payload: TicketPayload = { uid: userId, mid: monitorId, did: documentId, sid: input.subjectId, tid: input.topicId ?? null, tag: input.tag, path: storagePath, name: input.fileName, mime: input.mimeType, size: input.sizeBytes, exp: expiresAt.getTime() };
     const body = b64(JSON.stringify(payload));
-    return { documentId, uploadMode: 'single' as const, upload: { method: 'PUT' as const, url: signed.signedUrl, token: signed.token, path: storagePath, contentType: input.mimeType }, ticket: `${body}.${this.sign(body)}`, maxBytes: DOCUMENT_UPLOAD_MAX_BYTES, ...(large ? { maxBytesByType: { pdf: large.config.maxBytes, other: DOCUMENT_UPLOAD_MAX_BYTES } } : {}), expiresAt: expiresAt.toISOString() };
+    return { documentId, uploadMode: 'single' as const, upload: { method: 'PUT' as const, url: signed.signedUrl, token: signed.token, path: storagePath, contentType: input.mimeType }, ticket: `${body}.${this.sign(body)}`, maxBytes: DOCUMENT_UPLOAD_MAX_BYTES, ...(large ? { maxBytesByType: this.maxBytesByType(large) } : {}), expiresAt: expiresAt.toISOString() };
   }
 
-  private async createResumable(args: { userId: string; monitorId: string; input: DirectUploadInput; documentId: string; teacherId: string; origin: string | undefined; large: LargeUploadDeps }) {
-    const { userId, monitorId, input, documentId, teacherId, origin, large } = args;
+  private async createResumable(args: { format: DocumentFormat; userId: string; monitorId: string; input: DirectUploadInput; documentId: string; teacherId: string; origin: string | undefined; large: LargeUploadDeps }) {
+    const { format, userId, monitorId, input, documentId, teacherId, origin, large } = args;
     // O nome do arquivo do professor nunca entra na chave: ela é só ids (sem dado pessoal em log, URL ou erro).
-    const key = `${LARGE_UPLOAD_ORIGINALS_PREFIX}${teacherId}/${documentId}/${randomUUID()}.pdf`;
+    const key = `${LARGE_UPLOAD_ORIGINALS_PREFIX}${teacherId}/${documentId}/${randomUUID()}.${format.extension}`;
     let sessionUrl: string;
-    try { sessionUrl = await large.storage.createResumableSession(key, 'application/pdf', origin); }
+    try { sessionUrl = await large.storage.createResumableSession(key, format.mime, origin); }
     catch (error) { throw fail('UPLOAD_SESSION_UNAVAILABLE', 503, 'Não foi possível iniciar o envio agora. Tente novamente em instantes.', error); }
     const expiresAt = new Date(this.now().getTime() + large.config.ticketTtlMs);
-    const payload: TicketPayload = { md: 'resumable', bk: large.storage.bucket, uid: userId, mid: monitorId, did: documentId, sid: input.subjectId, tid: input.topicId ?? null, tag: input.tag, path: key, name: input.fileName, mime: 'application/pdf', size: input.sizeBytes, exp: expiresAt.getTime() };
+    const payload: TicketPayload = { md: 'resumable', bk: large.storage.bucket, uid: userId, mid: monitorId, did: documentId, sid: input.subjectId, tid: input.topicId ?? null, tag: input.tag, path: key, name: input.fileName, mime: format.mime, size: input.sizeBytes, exp: expiresAt.getTime() };
     const body = b64(JSON.stringify(payload));
     this.event('document.large_upload_session_created', { documentId, sizeBytes: input.sizeBytes });
     return {
       documentId, uploadMode: 'resumable' as const,
-      upload: { method: 'PUT' as const, url: sessionUrl, path: key, contentType: 'application/pdf', chunkSize: RESUMABLE_CHUNK_BYTES },
-      ticket: `${body}.${this.sign(body)}`, maxBytes: large.config.maxBytes,
-      maxBytesByType: { pdf: large.config.maxBytes, other: DOCUMENT_UPLOAD_MAX_BYTES }, expiresAt: expiresAt.toISOString(),
+      upload: { method: 'PUT' as const, url: sessionUrl, path: key, contentType: format.mime, chunkSize: RESUMABLE_CHUNK_BYTES },
+      ticket: `${body}.${this.sign(body)}`, maxBytes: this.maxBytesFor(input),
+      maxBytesByType: this.maxBytesByType(large), expiresAt: expiresAt.toISOString(),
     };
   }
 
@@ -171,7 +187,9 @@ export class DirectUploadService {
       throw fail('INVALID_UPLOAD_TICKET', 400, 'Upload não reconhecido. Inicie o envio novamente.');
     }
     const existing = await this.deps.repository.findById?.(payload.did);
-    if (existing) { await this.enqueueAfterConfirm(existing.id); return existing; }
+    if (existing) { await this.enqueueAfterConfirm(existing.id, payload.mime); return existing; }
+    const format = formatForMime(payload.mime);
+    if (!format) throw fail('INVALID_UPLOAD_TICKET', 400, 'Upload não reconhecido. Inicie o envio novamente.');
 
     const scope = await this.deps.repository.findScope(userId, monitorId, payload.sid, payload.tid ?? undefined);
     if (!scope) throw fail('DOCUMENT_SCOPE_NOT_FOUND', 404, 'A matéria ou específica não pertence a este Monitor de IA.');
@@ -185,36 +203,47 @@ export class DirectUploadService {
       await this.discard(large.storage, payload.path, object.generation);
       throw fail('UPLOAD_SIZE_MISMATCH', 400, 'O tamanho do arquivo enviado não confere com o informado. Reenvie o arquivo.');
     }
-    if ((object.contentType ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/pdf') {
+    if ((object.contentType ?? '').split(';')[0]!.trim().toLowerCase() !== format.mime) {
       await this.discard(large.storage, payload.path, object.generation);
-      throw fail('UNSUPPORTED_DOCUMENT_TYPE', 415, 'O tipo do arquivo enviado não confere com o informado. Envie um PDF válido.');
+      throw fail('UNSUPPORTED_DOCUMENT_TYPE', 415, 'O tipo do arquivo enviado não confere com o informado. Reenvie o arquivo.');
     }
-    const inspection = await inspectPdf({
-      readRange: (start, end) => large.storage.readRange(payload.path, object.generation, start, end),
-      stream: () => large.storage.readStream(payload.path, object.generation),
-    }, object.sizeBytes);
-    if (!inspection.ok) {
+    // Só o PDF pronto para o leitor recebe hash aqui. Sem hash, o worker converte (ou desprotege) antes de processar.
+    const inspection = format.engine === 'pdf'
+      ? await inspectPdf({
+        readRange: (start, end) => large.storage.readRange(payload.path, object.generation, start, end),
+        stream: () => large.storage.readStream(payload.path, object.generation),
+      }, object.sizeBytes)
+      : null;
+    if (!inspection && !hasPlausibleSignature(format, await large.storage.readRange(payload.path, object.generation, 0, Math.min(1024, object.sizeBytes) - 1))) {
       await this.discard(large.storage, payload.path, object.generation);
-      if (inspection.reason === 'ENCRYPTED') throw fail('PDF_ENCRYPTED', 422, 'Este PDF está protegido por senha. Remova a proteção e envie novamente.');
+      throw fail('INVALID_DOCUMENT', 422, 'Não conseguimos reconhecer este arquivo. Confira se ele abre no seu computador e envie de novo.');
+    }
+    if (inspection?.ok && inspection.encrypted && !large.config.conversion) {
+      await this.discard(large.storage, payload.path, object.generation);
+      throw fail('PDF_ENCRYPTED', 422, 'Este PDF está protegido por senha. Remova a proteção e envie novamente.');
+    }
+    if (inspection && !inspection.ok) {
+      await this.discard(large.storage, payload.path, object.generation);
       if (inspection.reason === 'TRUNCATED') throw fail('PDF_INCOMPLETE', 422, 'O PDF parece incompleto ou corrompido. Reenvie o arquivo.');
       throw fail('INVALID_PDF', 422, 'O arquivo não é um PDF válido. Envie um PDF.');
     }
     const original: DocumentOriginalRef = {
       version: 'document-original-ref/v1', provider: 'gcs', bucket: object.bucket, objectKey: payload.path, generation: object.generation,
-      sizeBytes: object.sizeBytes, sha256: inspection.sha256, ...(object.crc32c ? { crc32c: object.crc32c } : {}), contentType: 'application/pdf',
+      sizeBytes: object.sizeBytes, sha256: inspection && !inspection.encrypted ? inspection.sha256 : null, ...(object.crc32c ? { crc32c: object.crc32c } : {}), contentType: format.mime,
     };
     const document = await this.deps.repository.createFromStoredObject({
       documentId: payload.did, teacherId: scope.teacherId, monitorId, subjectId: payload.sid, topicId: payload.tid, tag: payload.tag,
-      originalName: payload.name, storagePath: readingCopyStoragePath(scope.teacherId, monitorId, payload.sid, payload.tid, payload.did, payload.name), mimeType: 'application/pdf', sizeBytes: object.sizeBytes, original,
+      originalName: payload.name, storagePath: readingCopyStoragePath(scope.teacherId, monitorId, payload.sid, payload.tid, payload.did, format.engine === 'pdf' ? payload.name : `${payload.name}.pdf`), mimeType: format.mime, sizeBytes: object.sizeBytes, original,
     });
     this.event('document.large_upload_confirmed', { documentId: document.id, sizeBytes: object.sizeBytes });
-    await this.enqueueAfterConfirm(document.id);
+    await this.enqueueAfterConfirm(document.id, format.mime);
     return document;
   }
 
-  private async enqueueAfterConfirm(documentId: string) {
+  private async enqueueAfterConfirm(documentId: string, mimeType: string) {
     try { await this.deps.enqueue(documentId); } catch (error) { throw fail('DOCUMENT_QUEUE_UNAVAILABLE', 503, 'A fila de processamento está indisponível. Tente confirmar novamente.', error); }
-    if (this.deps.scheduleReadingCopy) {
+    // Arquivo convertido: a cópia de leitura nasce junto com a conversão.
+    if (this.deps.scheduleReadingCopy && mimeType === 'application/pdf') {
       try { await this.deps.scheduleReadingCopy(documentId); } catch (error) { this.event('document.reading_copy_schedule_failed', { documentId, reason: error instanceof Error ? error.name : 'unknown' }); }
     }
   }

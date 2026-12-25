@@ -392,7 +392,7 @@ model KnowledgeContentReviewIssue {
   minConfidence   Float     @map("min_confidence")
   reviewThreshold Float     @map("review_threshold")
   textSha256      String?   @map("text_sha256") @db.VarChar(64)
-  lineRefs        Json?
+  lineRefs        Json?    @map("line_refs")
   provenance      Json
   decidedAt       DateTime? @map("decided_at")
   decidedBy       String?   @map("decided_by") @db.Uuid

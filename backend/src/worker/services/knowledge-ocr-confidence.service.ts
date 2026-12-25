@@ -34,7 +34,7 @@ export class OcrConfidenceDiagnosticError extends Error {
 
 /** Non-blocking per-element review signal: the content exists but is uncertain and must not reach the RAG until decided. */
 export type OcrReviewFlag = {
-  code: 'OCR_LOW_CONFIDENCE';
+  code: 'OCR_LOW_CONFIDENCE' | 'FORMULA_READING_UNCERTAIN' | 'FORMULA_NOT_RENDERABLE';
   batchKey: string;
   pageNumber: number;
   externalIndex: number;

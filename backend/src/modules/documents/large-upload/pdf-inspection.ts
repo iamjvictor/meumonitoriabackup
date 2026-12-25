@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
 export type PdfInspection =
-  | { ok: true; sha256: string }
-  | { ok: false; reason: 'NOT_PDF' | 'TRUNCATED' | 'ENCRYPTED' };
+  /** `encrypted`: quem processa remove a proteção antes (o PDF pode só ter restrição de cópia e abrir sem senha). */
+  | { ok: true; sha256: string; encrypted: boolean }
+  | { ok: false; reason: 'NOT_PDF' | 'TRUNCATED' };
 
 const HEAD_BYTES = 1024;
 const TAIL_BYTES = 4096;
@@ -14,7 +15,7 @@ const LOOKAHEAD = 48;
 const CARRY = LOOKAHEAD + ENCRYPT_TOKEN.length;
 
 /** Procura direto nos bytes (sem converter o bloco inteiro em texto), para não gerar lixo de memória em arquivos grandes. */
-function hasEncryptDictionary(buffer: Buffer) {
+export function hasEncryptDictionary(buffer: Buffer) {
   let from = 0;
   for (;;) {
     const at = buffer.indexOf(ENCRYPT_TOKEN, from);
@@ -52,12 +53,11 @@ export async function inspectPdf(source: PdfInspectionSource, sizeBytes: number)
     hash.update(buffer);
     if (!encrypted) {
       // Emenda entre blocos: os últimos bytes do bloco anterior + o começo deste.
-      if (carry.length > 0 && hasEncryptDictionary(Buffer.concat([carry, buffer.subarray(0, LOOKAHEAD)]))) { encrypted = true; break; }
-      if (hasEncryptDictionary(buffer)) { encrypted = true; break; }
+      if (carry.length > 0 && hasEncryptDictionary(Buffer.concat([carry, buffer.subarray(0, LOOKAHEAD)]))) encrypted = true;
+      else if (hasEncryptDictionary(buffer)) encrypted = true;
       carry = Buffer.from(buffer.subarray(Math.max(0, buffer.length - CARRY)));
     }
   }
-  if (encrypted) return { ok: false, reason: 'ENCRYPTED' };
   if (total !== sizeBytes) return { ok: false, reason: 'TRUNCATED' };
-  return { ok: true, sha256: hash.digest('hex') };
+  return { ok: true, sha256: hash.digest('hex'), encrypted };
 }

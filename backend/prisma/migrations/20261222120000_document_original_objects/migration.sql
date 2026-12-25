@@ -19,3 +19,6 @@ CREATE UNIQUE INDEX "document_original_objects_bucket_object_key_key" ON "docume
 
 -- AddForeignKey
 ALTER TABLE "document_original_objects" ADD CONSTRAINT "document_original_objects_document_id_fkey" FOREIGN KEY ("document_id") REFERENCES "monitor_documents"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Só o backend acessa: sem política, as chaves públicas do Supabase não leem nem gravam.
+ALTER TABLE "document_original_objects" ENABLE ROW LEVEL SECURITY;

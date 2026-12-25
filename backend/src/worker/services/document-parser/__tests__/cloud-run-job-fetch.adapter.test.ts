@@ -60,7 +60,7 @@ class MemoryObjects implements CloudRunJobObjectStore {
   }
 }
 
-function makeAdapter(input: { sourceBucket?: string; maxSourceBytes?: number; executionFails?: boolean; mode: string; outputBody?: Buffer; failRun?: boolean; legacyOutput?: boolean; badLegacyFingerprint?: boolean; ledger?: MemoryLedger; objects?: MemoryObjects; keyPrefix?: string; overrideFetch?: typeof fetch; now?: () => Date; sleep?: (ms: number) => Promise<void>; lostRun?: 'network-error' | 'accepted-response-lost'; recovery?: { minAgeMs?: number; maxAgeMs?: number }; executions?: Array<{ name: string; template: { containers: Array<{ env: Array<{ name: string; value: unknown }>; args: string[] }> } }> }) {
+function makeAdapter(input: { queueWaitMs?: number; sourceBucket?: string; maxSourceBytes?: number; executionFails?: boolean; mode: string; outputBody?: Buffer; failRun?: boolean; legacyOutput?: boolean; badLegacyFingerprint?: boolean; ledger?: MemoryLedger; objects?: MemoryObjects; keyPrefix?: string; overrideFetch?: typeof fetch; now?: () => Date; sleep?: (ms: number) => Promise<void>; lostRun?: 'network-error' | 'accepted-response-lost'; recovery?: { minAgeMs?: number; maxAgeMs?: number }; executions?: Array<{ name: string; template: { containers: Array<{ env: Array<{ name: string; value: unknown }>; args: string[] }> } }> }) {
   const ledger = input.ledger ?? new MemoryLedger();
   const objects = input.objects ?? new MemoryObjects();
   const logs: Array<Record<string, unknown>> = [];
@@ -120,6 +120,7 @@ function makeAdapter(input: { sourceBucket?: string; maxSourceBytes?: number; ex
   const adapter = new CloudRunJobFetchAdapter({
     project: 'test', region: 'us-central1', job: 'parser', inputBucket: 'input-bucket', outputBucket: 'output-bucket',
     imageDigest, enableOcr: true, pollIntervalMs: 1, timeoutMs: 10_000, ledger, objectStore: objects,
+    ...(input.queueWaitMs ? { queueWaitMs: input.queueWaitMs } : {}),
     ...(input.keyPrefix !== undefined ? { keyPrefix: input.keyPrefix } : {}),
     ...(input.sourceBucket ? { sourceBucket: input.sourceBucket } : {}),
     ...(input.maxSourceBytes ? { maxSourceBytes: input.maxSourceBytes } : {}),
@@ -227,6 +228,28 @@ test('espera local expira com execução ativa e nova consulta registra falha te
   assert.equal([...ledger.rows.values()][0]!.status, 'FAILED');
   assert.equal([...ledger.rows.values()][0]!.metrics.terminalReason, 'OPERATION_ERROR_4');
   assert.equal(dispatches, 1);
+});
+
+test('espera por vaga na região tem teto próprio e não gasta o prazo do job, que conta do início', async () => {
+  const run = async (polls: { queued: number; running: number }) => {
+    const begin = Date.now(); let timestamp = begin; let poll = 0; let started = 0;
+    const { adapter } = makeAdapter({ mode: 'chunk-v1', queueWaitMs: 60_000, now: () => new Date(timestamp), sleep: async () => { timestamp += 4_000; }, overrideFetch: async (url) => {
+      if (String(url).endsWith(':run')) return Response.json({ name: 'projects/test/locations/us-central1/operations/operation-1' });
+      poll += 1;
+      const createTime = new Date(begin).toISOString();
+      if (poll <= polls.queued) return Response.json({ metadata: { createTime } });
+      started ||= timestamp;
+      if (poll <= polls.queued + polls.running) return Response.json({ metadata: { createTime, startTime: new Date(started).toISOString() } });
+      return Response.json({ done: true, error: { code: 4 } });
+    } });
+    const response = await adapter.fetch(formRequest('/chunk'));
+    return { result: `${response.status} ${JSON.stringify(await response.json())}`, seconds: (timestamp - begin) / 1000 };
+  };
+  assert.match((await run({ queued: 14, running: 2 })).result, /^502 .*CLOUD_RUN_EXECUTION_FAILED/, '56 s de fila e 8 s de execução: não expira');
+  const slow = await run({ queued: 3, running: 99 });
+  assert.match(slow.result, /^504 .*JOB_TIMEOUT/); assert.ok(slow.seconds <= 12 + 10 + 4, `parou aos ${slow.seconds} s`);
+  const stuck = await run({ queued: 99, running: 0 });
+  assert.match(stuck.result, /^504 .*JOB_QUEUE_TIMEOUT/); assert.equal(stuck.seconds, 60);
 });
 
 test('reconciliação em segundo plano registra falha terminal após reinício sem enviar outro job', async () => {
@@ -742,4 +765,43 @@ test('livro grande: falha do job usa o código específico gravado pelo job (ex.
   const row = [...ledger.rows.values()][0]!;
   assert.equal(row.metrics.errorCode, 'BATCH_OUT_OF_MEMORY');
   assert.equal(row.metrics.cloudRunErrorCode, 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE');
+});
+
+test('consulta com falha passageira (503, rede) não derruba o job; falha contínua ou recusa, sim', async () => {
+  const inspect = Buffer.from('{}');
+  const run = async (fail: (call: number) => Response | Error | null) => {
+    const base = makeAdapter({ mode: 'inspect', outputBody: inspect, sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024 });
+    const inner = (base.adapter as unknown as { options: { fetchImpl: typeof fetch }; fetchImpl: typeof fetch });
+    const real = inner.fetchImpl; let polls = 0;
+    inner.fetchImpl = async (url, init) => {
+      if (String(url).endsWith('/operations/operation-1') || String(url).endsWith('/executions/execution-1')) { const failure = fail(++polls); if (failure instanceof Error) throw failure; if (failure) return failure; }
+      return real(url, init);
+    };
+    const response = await base.adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef()));
+    return { status: response.status, body: await response.text(), polls, starts: base.starts() };
+  };
+  const recovered = await run((call) => (call === 1 ? new Response('x', { status: 503 }) : call === 3 ? new TypeError('rede') : null));
+  assert.equal(recovered.status, 200, recovered.body); assert.equal(recovered.starts, 1);
+  const down = await run(() => new Response('x', { status: 503 }));
+  assert.equal(down.status, 502); assert.equal(down.polls, 10);
+  const denied = await run(() => new Response('x', { status: 403 }));
+  assert.equal(denied.status, 502); assert.equal(denied.polls, 1);
+});
+
+test('nuvem recusa o disparo: 429 dispara de novo na entrega seguinte; 503 sem job correspondente não conta como falha do lote', async () => {
+  const requestBody = { documentId, runId, contentHash: inputHash, configurationHash: 'b'.repeat(64), pageStart: 1, pageEnd: 10, profile: {} };
+  for (const status of [429, 503]) {
+    let clock = Date.parse('2026-12-25T00:00:00Z'); let refuse = 1; let dispatches = 0;
+    const base = makeAdapter({ mode: 'batch', sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024, now: () => new Date(clock), sleep: async (ms) => { clock += Math.max(ms, 1_000); }, recovery: { minAgeMs: 1_000, maxAgeMs: 5_000 } });
+    const inner = base.adapter as unknown as { fetchImpl: typeof fetch }; const real = inner.fetchImpl;
+    inner.fetchImpl = async (url, init) => { if (String(url).endsWith(':run')) { dispatches += 1; if (refuse-- > 0) return new Response('x', { status }); } return real(url, init); };
+    const codes: string[] = [];
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      const response = await base.adapter.fetch(sourceRequest('/knowledge/batch/v1', sourceRef(), { requestBody }));
+      if (response.status === 200) { codes.push('ok'); break; }
+      codes.push((await response.json() as { error: { code: string } }).error.code); clock += 60_000;
+    }
+    assert.deepEqual(codes, status === 429 ? ['CLOUD_RUN_HTTP_429', 'ok'] : ['CLOUD_RUN_HTTP_503', 'SUBMISSION_LOST', 'ok']);
+    assert.equal(dispatches, 2);
+  }
 });

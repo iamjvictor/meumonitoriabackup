@@ -15,9 +15,15 @@ ENV NODE_ENV=production \
 
 # ffmpeg/ffprobe: usados por VIDEO_COURSES_PROCESSOR_MODE=LOCAL_FFMPEG.
 # ghostscript: conversão usada na ingestão de documentos.
+# LibreOffice (sem interface), fontes compatíveis com Calibri/Cambria/Arial e qpdf: Word, slides e PDF protegido viram PDF aberto.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends supervisor ca-certificates ghostscript ffmpeg \
+    && apt-get install -y --no-install-recommends supervisor ca-certificates ghostscript ffmpeg qpdf \
+        libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-math-nogui \
+        fonts-opensymbol fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+
+# Usuário sem privilégio do conversor (convert-to-pdf.ts): arquivo de professor nunca é aberto como root.
+RUN groupadd --gid 10901 conversor && useradd --uid 10901 --gid 10901 --no-create-home --shell /usr/sbin/nologin conversor
 
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --ignore-scripts

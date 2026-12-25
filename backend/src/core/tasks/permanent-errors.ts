@@ -25,6 +25,9 @@ export const PERMANENT_MESSAGES: RegExp[] = [
   /^O original do livro não está completo.*$/i,
   /^Livros grandes \(acima de 50 MB\) só podem.*$/i,
   /^O processamento de livros grandes está desativado.*$/i,
+  // Conversão para PDF (document-pdf-preparation.service.ts).
+  /^Este arquivo está protegido por senha\..*$/i,
+  /^Não conseguimos abrir este arquivo(?: a tempo)?\..*$/i,
 ];
 
 /**

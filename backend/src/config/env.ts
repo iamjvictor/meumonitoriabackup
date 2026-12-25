@@ -58,6 +58,7 @@ const envSchema = z.object({
   DOCUMENT_CHUNKER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(20 * 1024 * 1024),
   LARGE_DOCUMENT_UPLOAD_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   LARGE_DOCUMENT_UPLOAD_MAX_BYTES: z.coerce.number().int().min(50 * 1024 * 1024).default(200 * 1024 * 1024),
+  LARGE_DOCUMENT_UPLOAD_MIN_BYTES: z.coerce.number().int().positive().max(50 * 1024 * 1024).default(50 * 1024 * 1024),
   LARGE_DOCUMENT_UPLOAD_TICKET_TTL_MS: z.coerce.number().int().min(15 * 60_000).default(24 * 60 * 60_000),
   LARGE_DOCUMENT_UPLOAD_ALLOW_QUESTIONS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   DOCUMENT_ORIGINALS_BUCKET: z.string().trim().min(1).optional(),
@@ -65,12 +66,21 @@ const envSchema = z.object({
   KNOWLEDGE_BATCH_PROCESSING_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   // PDFs comuns (sem original por referência) em lotes: opção separada. KNOWLEDGE_BATCH_PROCESSING_ENABLED sozinha só atende livros grandes.
   KNOWLEDGE_SMALL_PDF_BATCH_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  // Word, PowerPoint, texto e foto viram PDF antes do leitor. Exige LibreOffice e qpdf na imagem (Dockerfile.cloudrun).
+  DOCUMENT_CONVERSION_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  // Todo material de estudo (PDF comum, Word, slide, foto) segue o caminho em lotes dos livros, com o original no GCS.
+  KNOWLEDGE_ALL_DOCUMENTS_IN_BATCHES: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  // Lotes simultâneos de um mesmo documento e figuras descritas ao mesmo tempo na etapa final.
+  KNOWLEDGE_DOCUMENT_PARALLEL_BATCHES: z.coerce.number().int().min(1).max(8).default(1),
+  KNOWLEDGE_VISUAL_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(1),
   KNOWLEDGE_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(10),
   KNOWLEDGE_BATCH_MIN_PAGES: z.coerce.number().int().min(1).default(1),
   KNOWLEDGE_BATCH_TIMEOUT_MS: z.coerce.number().int().min(2_000).max(7_200_000).default(600_000),
   KNOWLEDGE_DOC_TIMEOUT_SECONDS: z.coerce.number().positive().max(7200).default(540),
   KNOWLEDGE_DO_OCR: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   KNOWLEDGE_FORMULA_ENRICHMENT: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
+  // Leitura das fórmulas por modelo de visão (o job do parser precisa do segredo OPENROUTER_API_KEY). Ausente = modelo local do Docling.
+  KNOWLEDGE_FORMULA_STAGE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.enum(['openrouter-v1']).optional()),
   KNOWLEDGE_TABLE_STRUCTURE: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   KNOWLEDGE_OCR_SCALE: z.coerce.number().positive().max(8).default(3),
   KNOWLEDGE_OCR_CONFIDENCE_POLICY: z.enum(['required-v1']).optional(),
@@ -248,6 +258,18 @@ const envSchema = z.object({
   }
   if (value.KNOWLEDGE_SMALL_PDF_BATCH_ENABLED && !value.KNOWLEDGE_BATCH_PROCESSING_ENABLED) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['KNOWLEDGE_BATCH_PROCESSING_ENABLED'], message: 'KNOWLEDGE_BATCH_PROCESSING_ENABLED precisa estar ativo quando KNOWLEDGE_SMALL_PDF_BATCH_ENABLED=true' });
+  }
+  if (value.KNOWLEDGE_ALL_DOCUMENTS_IN_BATCHES) {
+    for (const [key, ok] of [
+      // Os lotes só leem PDF: sem a conversão, Word e TXT seriam recusados.
+      ['DOCUMENT_CONVERSION_ENABLED', value.DOCUMENT_CONVERSION_ENABLED],
+      ['DOCUMENT_ORIGINALS_BUCKET', Boolean(value.DOCUMENT_ORIGINALS_BUCKET)],
+      ['KNOWLEDGE_ORIGINAL_REF_ENABLED', value.KNOWLEDGE_ORIGINAL_REF_ENABLED],
+      ['KNOWLEDGE_BATCH_PROCESSING_ENABLED', value.KNOWLEDGE_BATCH_PROCESSING_ENABLED],
+      ['DOCUMENT_PARSER_TRANSPORT', value.DOCUMENT_PARSER_TRANSPORT === 'cloud_run_job'],
+    ] as const) {
+      if (!ok) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `${key} precisa estar configurado quando KNOWLEDGE_ALL_DOCUMENTS_IN_BATCHES=true` });
+    }
   }
   if (value.LARGE_DOCUMENT_UPLOAD_ENABLED && value.DOCUMENT_ORIGINALS_BUCKET) {
     // Livro aceito precisa de quem o processe por referência; nunca pela cópia de leitura.

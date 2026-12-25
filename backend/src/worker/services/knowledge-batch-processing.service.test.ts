@@ -66,6 +66,7 @@ test('periodic lease heartbeat durably accounts elapsed budget before a worker i
     },
     async heartbeat(_lease: unknown, _seconds: number, delta = 0) { state.consumedSeconds += delta; state.heartbeatCount += 1; return true; },
     async failBatch() { return true; },
+    async requeueUnstartedBatch() { return true; },
     async finishRun(_lease: unknown, status: string) { state.status = status; return true; },
     async releaseRunLease() { state.status = 'QUEUED'; return true; },
     async completeBatch() { return true; },
