@@ -4,7 +4,7 @@ export type VideoTranscriptResult = {
   fullText: string;
   segments: TranscriptSegment[];
   durationSec: number;
-  provider: 'google-stt-v2';
+  provider: 'google-stt-v2' | 'openrouter-whisper';
   model: string;
   costEstimate: number | null;
 };

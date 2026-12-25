@@ -74,7 +74,7 @@ test('gera escada 720p+360p, guarda só chaves privadas no GCS e publica tudo no
   assert.deepEqual([...objects.keys()].sort(), EXPECTED_KEYS);
   assert.ok([...objects.keys()].every((key) => !key.startsWith('http')));
   assert.deepEqual(published.map((item) => item.key).sort(), EXPECTED_KEYS);
-  assert.equal(published[0]!.key, `${PREFIX}master.m3u8`);
+  assert.equal(published.at(-1)!.key, `${PREFIX}master.m3u8`, 'a playlist principal só aparece depois dos segmentos');
   assert.equal(published.find((item) => item.key.endsWith('.ts'))!.contentType, 'video/mp2t');
   assert.equal(published.find((item) => item.key.endsWith('.m3u8'))!.contentType, 'application/vnd.apple.mpegurl');
 });
@@ -100,4 +100,68 @@ test('falha se o ffmpeg não gerar uma das variantes', async () => {
       ? JSON.stringify({ format: { duration: '5' }, streams: [{ codec_type: 'video', width: 1280, height: 720 }] })
       : '',
   }), /LOCAL_VIDEO_HLS_OUTPUT_INVALID/);
+});
+
+test('fonte longa: lê do bucket montado, extrai o áudio na mesma passada e recusa acima de 12 h', async () => {
+  const { objects, storage } = memoryStorage();
+  storage.downloadToFile = async () => assert.fail('com o bucket montado, nada é baixado');
+  const { mkdtemp, rm } = await import('node:fs/promises'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const mount = await mkdtemp(join(tmpdir(), 'mount-'));
+  try {
+    await writeFile(join(mount, 'fonte'), 'x');
+    const commands: Array<{ binary: string; args: string[] }> = [];
+    const streams = [{ codec_type: 'video', width: 1920, height: 1080 }, { codec_type: 'audio' }];
+    const fake = fakeRunner(commands, streams);
+    const run = async (binary: string, args: string[]) => { const audio = args.find((arg) => arg.endsWith('audio.flac')); if (audio) await writeFile(audio, 'flac'); return fake(binary, args); };
+    const input = { videoId: VIDEO_ID, sourceKey: 'fonte', env: { VIDEO_SOURCE_MOUNT_DIR: mount }, force: true, storage, delivery: null, audioKey: 'transcripts-audio/a.flac' };
+    const result = await processVideoToGcsHls({ ...input, commandRunner: run });
+    assert.equal(result.audioKey, 'transcripts-audio/a.flac'); assert.ok(objects.has('transcripts-audio/a.flac'));
+    assert.equal(commands.filter(({ binary }) => binary === 'ffmpeg').length, 1);
+    await assert.rejects(processVideoToGcsHls({ ...input, commandRunner: async () => JSON.stringify({ format: { duration: String(13 * 3600) }, streams }) }), /VIDEO_TOO_LONG/);
+    await assert.rejects(processVideoToGcsHls({ ...input, sourceKey: 'nao-existe', commandRunner: run }), /VIDEO_SOURCE_NOT_MOUNTED/);
+    await assert.rejects(processVideoToGcsHls({ ...input, sourceKey: '../fora', commandRunner: run }), /LOCAL_VIDEO_SOURCE_INVALID/);
+  } finally { await rm(mount, { recursive: true, force: true }); }
+});
+
+test('armazenamento fora do ar durante a codificação: queda curta se recupera; acúmulo grande para o FFmpeg', async () => {
+  const streams = [{ codec_type: 'video', width: 1280, height: 720 }];
+  const slowEncoder = (seen: { aborted: boolean }) => async (binary: string, args: string[], signal?: AbortSignal) => {
+    if (binary === 'ffprobe') return JSON.stringify({ format: { duration: '60' }, streams });
+    const template = args[args.indexOf('-hls_segment_filename') + 1]!;
+    for (let index = 0; index < 8; index += 1) {
+      if (signal?.aborted) { seen.aborted = true; throw new Error('ffmpeg parado'); }
+      for (const name of ['720p', '360p']) await writeFile(template.replace('%v', name).replace('%04d', String(index).padStart(4, '0')), Buffer.alloc(1000));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await fakeRunner([], streams)(binary, args);
+    return '';
+  };
+  const base = { videoId: VIDEO_ID, sourceKey: 's', env: {}, force: true, delivery: null, drainIntervalMs: 5, publishRetryMs: 0 };
+  const recovering = memoryStorage(); const upload = recovering.storage.uploadFromFile.bind(recovering.storage); let failures = 9;
+  recovering.storage.uploadFromFile = async (...args) => { if (failures > 0) { failures -= 1; throw new Error('503'); } return upload(...args); };
+  await processVideoToGcsHls({ ...base, storage: recovering.storage, commandRunner: slowEncoder({ aborted: false }) });
+  assert.equal([...recovering.objects.keys()].filter((key) => key.endsWith('.ts')).length, 16, 'nenhum segmento se perde');
+  const down = memoryStorage(); down.storage.uploadFromFile = async () => { throw new Error('GCS_FORA'); };
+  const seen = { aborted: false };
+  await assert.rejects(processVideoToGcsHls({ ...base, storage: down.storage, commandRunner: slowEncoder(seen), maxBacklogBytes: 1500 }), /GCS_FORA|VIDEO_SEGMENT_BACKLOG/);
+  assert.equal(seen.aborted, true);
+  // Envio pendurado não gera erro sozinho: o vigia para a codificação e o prazo solta a fila.
+  const hung = memoryStorage(); hung.storage.uploadFromFile = () => new Promise(() => {});
+  const stuck = { aborted: false };
+  await assert.rejects(processVideoToGcsHls({ ...base, storage: hung.storage, commandRunner: slowEncoder(stuck), maxBacklogBytes: 1500, publishTimeoutMs: 40 }), /VIDEO_SEGMENT/);
+  assert.equal(stuck.aborted, true);
+});
+
+test('tarefa cancelada: nada mais é enviado e o vídeo não termina como sucesso', async () => {
+  const { objects, storage } = memoryStorage(); const upload = storage.uploadFromFile.bind(storage); const abort = new AbortController();
+  storage.uploadFromFile = async (...args) => { const result = await upload(...args); abort.abort(new Error('posse perdida')); return result; };
+  await assert.rejects(processVideoToGcsHls({ videoId: VIDEO_ID, sourceKey: 's', env: {}, force: true, delivery: null, storage, publishRetryMs: 0, signal: abort.signal, commandRunner: fakeRunner([], [{ codec_type: 'video', width: 1280, height: 720 }]) }), /posse perdida/);
+  assert.ok(![...objects.keys()].some((key) => key.endsWith('.m3u8')));
+});
+
+test('tarefa cancelada durante um envio com falha: não há nova tentativa', async () => {
+  const { storage } = memoryStorage(); const abort = new AbortController(); let uploads = 0;
+  storage.uploadFromFile = async () => { uploads += 1; abort.abort(new Error('posse perdida')); throw new Error('503'); };
+  await assert.rejects(processVideoToGcsHls({ videoId: VIDEO_ID, sourceKey: 's', env: {}, force: true, delivery: null, storage, publishRetryMs: 0, signal: abort.signal, commandRunner: fakeRunner([], [{ codec_type: 'video', width: 1280, height: 720 }]) }), /posse perdida/);
+  assert.ok(uploads <= 6, 'no máximo um envio por faixa paralela');
 });
