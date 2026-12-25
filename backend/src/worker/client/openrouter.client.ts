@@ -147,6 +147,8 @@ export class OpenRouterClient {
           model,
           temperature: 0,
           max_tokens: 700,
+          // Descrição factual curta: o raciocínio consumiria o limite e cortaria o texto.
+          reasoning: { effort: 'none' },
           messages: [{
             role: 'user',
             content: [

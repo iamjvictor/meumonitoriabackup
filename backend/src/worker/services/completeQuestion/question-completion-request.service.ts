@@ -172,24 +172,25 @@ function toAgentName(task: 'question_alternatives' | 'question_answer' | 'questi
   }
 }
 
+// Os limites incluem os tokens de raciocínio do modelo: apertados demais, a resposta sai cortada antes do JSON.
 function getTaskConfiguration(task: 'question_alternatives' | 'question_answer' | 'question_explanation' | 'question_category' | 'question_quality_review' | 'question_quality_normalization' | 'question_boundary' | 'question_source_reconstruction' | 'question_correction') {
   switch (task) {
     case 'question_alternatives':
       return {
         model: aiModels.questionAlternatives,
-        maxTokens: Math.min(aiModels.questionAlternativesMaxTokens, 1200),
+        maxTokens: Math.min(aiModels.questionAlternativesMaxTokens, 2400),
         temperature: aiModels.questionAlternativesTemperature,
       };
     case 'question_answer':
       return {
         model: aiModels.questionAnswer,
-        maxTokens: Math.min(aiModels.questionAnswerMaxTokens, 300),
+        maxTokens: Math.min(aiModels.questionAnswerMaxTokens, 1200),
         temperature: aiModels.questionAnswerTemperature,
       };
     case 'question_explanation':
       return {
         model: aiModels.questionExplanation,
-        maxTokens: Math.min(aiModels.questionExplanationMaxTokens, 900),
+        maxTokens: Math.min(aiModels.questionExplanationMaxTokens, 2000),
         temperature: aiModels.questionExplanationTemperature,
       };
     case 'question_category':
@@ -215,7 +216,7 @@ function getTaskConfiguration(task: 'question_alternatives' | 'question_answer' 
     case 'question_boundary':
       return {
         model: aiModels.questionQualityReview,
-        maxTokens: Math.min(aiModels.questionQualityReviewMaxTokens, 450),
+        maxTokens: Math.min(aiModels.questionQualityReviewMaxTokens, 1200),
         temperature: 0,
       };
     case 'question_source_reconstruction':

@@ -109,3 +109,36 @@ test('QuestionCompletionRequestService respeita retryAfterMs em 429 antes de ten
   assert.equal(response.attempts, 2);
   assert.deepStrictEqual(delays, [1200]);
 });
+
+test('limites de saída deixam espaço para o raciocínio do modelo', async () => {
+  setBackendEnv();
+  const { QuestionCompletionRequestService } = await import('../question-completion-request.service.js');
+  const { aiModels } = await import('../../../../config/ai-models.config.js');
+  const configured = {
+    question_answer: ['questionAnswerMaxTokens', 1200],
+    question_alternatives: ['questionAlternativesMaxTokens', 2400],
+    question_explanation: ['questionExplanationMaxTokens', 2000],
+    question_boundary: ['questionQualityReviewMaxTokens', 1200],
+  } as const;
+  const original = { ...aiModels };
+  try {
+    for (const [task, [key, limit]] of Object.entries(configured)) {
+      Object.assign(aiModels, { [key]: 5000 });
+      let received: number | null | undefined;
+      const service = new QuestionCompletionRequestService({
+        async createStructuredChatCompletion(input: { maxTokens?: number | null; validate?: (value: unknown) => unknown }) {
+          received = input.maxTokens;
+          return input.validate!({ ok: true });
+        },
+      } as never);
+      await service.request({
+        task: task as keyof typeof configured,
+        schema: {}, parser: { safeParse: (value: unknown) => ({ success: true as const, data: value }) },
+        messages: [{ role: 'user', content: 'questão' }],
+      });
+      assert.equal(received, limit, task);
+    }
+  } finally {
+    Object.assign(aiModels, original);
+  }
+});
