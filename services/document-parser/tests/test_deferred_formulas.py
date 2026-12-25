@@ -114,7 +114,7 @@ class DeferredFormulaTests(unittest.TestCase):
 
     def test_profile_option_is_off_by_default_and_changes_the_digest_only_when_on(self):
         default, deferred = KnowledgeProfile(), KnowledgeProfile(formula_stage="deferred-v1")
-        self.assertEqual(default.digest(), "7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d")
+        self.assertEqual(default.digest(), "6820f6a3ab18bb8f53b89943ca64a4cfe3a9acba450d5ad7a830cc2895c382b0")
         self.assertNotEqual(default.digest(), deferred.digest())
         self.assertTrue(build_pipeline_options(default).do_formula_enrichment)
         options = build_pipeline_options(deferred)

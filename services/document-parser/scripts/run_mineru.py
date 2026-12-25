@@ -109,6 +109,11 @@ def get_document_converter(
         )
     from docling.datamodel.base_models import InputFormat
     from docling.document_converter import DocumentConverter, PdfFormatOption
+    if do_ocr:
+        import line_orientation
+        import ocr_regions
+        line_orientation.install()
+        ocr_regions.install()
     return DocumentConverter(
         format_options={
             InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options),

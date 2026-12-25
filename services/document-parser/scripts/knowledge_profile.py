@@ -10,7 +10,8 @@ import os
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeProfile:
-    version: str = "knowledge-v1"
+    # v2: line orientation is verified by reading both ways (line_orientation.py), so v1 checkpoints are not reusable.
+    version: str = "knowledge-v2"
     do_ocr: bool = True
     do_formula_enrichment: bool = True
     do_table_structure: bool = True
@@ -23,6 +24,7 @@ class KnowledgeProfile:
     ocr_confidence_policy: str | None = None
     ocr_review_threshold: float = 0.85
     # "deferred-v1": the batch skips the formula model and records each unread formula for a later stage.
+    # "openrouter-v1": same, then reads them right away with the remote vision model (see remote_formulas.py).
     formula_stage: str | None = None
 
     def __post_init__(self) -> None:
@@ -47,8 +49,8 @@ class KnowledgeProfile:
             raise ValueError("ocr_confidence_policy deve ser required-v1 ou ausente")
         if not math.isfinite(self.ocr_review_threshold) or not 0 <= self.ocr_review_threshold <= 1:
             raise ValueError("ocr_review_threshold deve estar entre 0 e 1")
-        if self.formula_stage not in (None, "deferred-v1"):
-            raise ValueError("formula_stage deve ser deferred-v1 ou ausente")
+        if self.formula_stage not in (None, "deferred-v1", "openrouter-v1"):
+            raise ValueError("formula_stage deve ser deferred-v1, openrouter-v1 ou ausente")
         if self.formula_stage and not self.do_formula_enrichment:
             raise ValueError("formula_stage exige do_formula_enrichment ativo: as fórmulas são adiadas, não descartadas")
 
@@ -61,7 +63,7 @@ class KnowledgeProfile:
             return value == "true"
 
         return cls(
-            version=os.getenv("KNOWLEDGE_PROFILE_VERSION", "knowledge-v1"),
+            version=os.getenv("KNOWLEDGE_PROFILE_VERSION", "knowledge-v2"),
             do_ocr=env_bool("KNOWLEDGE_DO_OCR", "true"),
             do_formula_enrichment=env_bool("KNOWLEDGE_FORMULA_ENRICHMENT", "true"),
             do_table_structure=env_bool("KNOWLEDGE_TABLE_STRUCTURE", "true"),

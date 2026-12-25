@@ -33,6 +33,7 @@ SCHEMA_VERSION = "formula-batch-v1"
 # Same crop as Docling's own formula stage (CodeFormulaVlmModel).
 CROP_SCALE = 1.67
 CROP_EXPANSION = 0.18
+RETRIED_REASONS = ("MODEL_ERROR", "RENDER_ERROR")
 _FORMULA_ID = re.compile(r"f-[0-9a-f]{32}(?:-\d+)?")
 
 
@@ -67,8 +68,8 @@ class CropError(ValueError):
         super().__init__(reason)
 
 
-def crop_formula(pdf: Any, item: dict[str, Any]):
-    """Render only the region of one formula, with the scale and margin the model was trained on."""
+def crop_formula(pdf: Any, item: dict[str, Any], *, scale: float = 1.0, margin: float | None = None):
+    """Render only the region of one formula, with Docling's margin (or one in points) and a multiple of its scale."""
     from docling_core.types.doc import BoundingBox, CoordOrigin
 
     bbox, origin = item.get("bbox"), item.get("coordOrigin")
@@ -84,13 +85,17 @@ def crop_formula(pdf: Any, item: dict[str, Any]):
         box = BoundingBox(l=left, t=top, r=right, b=bottom, coord_origin=CoordOrigin(origin)).to_bottom_left_origin(height)
         if box.r <= box.l or box.t <= box.b:
             raise CropError("INVALID_BBOX")
-        box = box.expand_by_scale(CROP_EXPANSION, CROP_EXPANSION)
+        if margin is None:
+            box = box.expand_by_scale(CROP_EXPANSION, CROP_EXPANSION)
+        else:
+            box = box.model_copy(update={"l": box.l - margin, "r": box.r + margin, "b": box.b - margin, "t": box.t + margin})
         left, right = max(0.0, box.l), min(width, box.r)
         bottom, top = max(0.0, box.b), min(height, box.t)
-        size = round((right - left) * CROP_SCALE), round((top - bottom) * CROP_SCALE)
+        scale *= CROP_SCALE
+        size = round((right - left) * scale), round((top - bottom) * scale)
         if min(size) < 1:
             raise CropError("EMPTY_CROP")
-        bitmap = page.render(scale=CROP_SCALE * 1.5, crop=(left, bottom, width - right, height - top))
+        bitmap = page.render(scale=scale * 1.5, crop=(left, bottom, width - right, height - top))
         try:
             return bitmap.to_pil().convert("RGB").resize(size)
         finally:
@@ -150,6 +155,9 @@ def read_formulas(
                 image = crop_formula(pdf, item)
             except CropError as error:
                 reason = error.reason
+            except Exception:
+                # An unreadable page must not end the child: every later formula would stay behind it.
+                reason = "RENDER_ERROR"
             else:
                 if reader is None:
                     # A model that does not load is a failure of the stage, not of this formula.
@@ -177,9 +185,10 @@ def _write_atomic(path: Path, value: Any) -> None:
     os.replace(pending, path)
 
 
-def _child(input_path: Path, request_path: Path, output_dir: Path) -> int:
+def _child(input_path: Path, request_path: Path, output_dir: Path, *, reader_factory: Callable = load_reader) -> int:
     request = json.loads(request_path.read_text(encoding="utf-8"))
-    for index, result in enumerate(read_formulas(input_path, request["items"], FormulaSettings(**request["settings"]))):
+    results = read_formulas(input_path, request["items"], FormulaSettings(**request["settings"]), reader_factory=reader_factory)
+    for index, result in enumerate(results):
         _write_atomic(output_dir / f"{index:06d}.json", result)
     return 0
 
@@ -245,7 +254,7 @@ def run_formula_batch(
     def save(item: dict[str, Any], result: dict[str, Any]) -> None:
         if result["formulaId"] != item["formulaId"]:
             raise BatchProcessFailedError("subprocesso devolveu fórmula fora de ordem")
-        if result["reason"] != "MODEL_ERROR":  # May be transient: reported now, tried again next time.
+        if result["reason"] not in RETRIED_REASONS:  # May be transient: reported now, tried again next time.
             name = key(item)
             body = json.dumps(result, ensure_ascii=False, sort_keys=True).encode()
             with checkpoints.lock(name):

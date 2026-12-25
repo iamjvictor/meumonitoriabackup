@@ -96,6 +96,9 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     request = json.loads(request_path.read_text(encoding="utf-8"))
     profile = _profile(request["profile"])
     start, end = request["pageStart"], request["pageEnd"]
+    if profile.formula_stage == "openrouter-v1":
+        import remote_formulas
+        remote_formulas.api_key()  # Fail before minutes of conversion, not after.
     init_started = time.monotonic()
     # One slot so the converter can be released before a full-page OCR retry loads its own models.
     converters = [get_document_converter(knowledge_profile=profile)]
@@ -130,14 +133,32 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     ) if conversion_ok else TextlessPages()
     textless_ms = round((time.monotonic() - retry_started) * 1000)
     blank_pages = {number for number, state in textless.states.items() if state == BLANK_PAGE}
-    text_pages = recognized_characters(document)
 
-    layout = normalize_content_list(document)
-    deferred = None
-    if profile.formula_stage == "deferred-v1":
+    deferred, readings, readings_ms = None, None, None
+    if profile.formula_stage is not None:
         import deferred_formulas
         # After the blank/full-page OCR pass, so indexes match the final document.
         deferred = deferred_formulas.collect(document, request["contentHash"])
+    if profile.formula_stage == "openrouter-v1":
+        readings_started = time.monotonic()
+        readings = remote_formulas.read_formulas(input_path, [record for record, _ in deferred])
+        for (_, item), reading in zip(deferred, readings, strict=True):
+            if reading["status"] == "READ":
+                item.text = reading["text"]
+        # Whatever is still unread keeps its marker and its empty text, which blocks publication.
+        deferred = [pair for pair, reading in zip(deferred, readings, strict=True) if reading["status"] != "READ"]
+        readings_ms = round((time.monotonic() - readings_started) * 1000)
+    import list_numbers
+    list_numbers.restore(document)
+    inline_readings, inline_ms = None, None
+    if profile.formula_stage == "openrouter-v1":
+        import inline_math
+        inline_started = time.monotonic()
+        inline_readings = inline_math.apply(inline_math.read_paragraphs(input_path, inline_math.candidates(document)))
+        inline_ms = round((time.monotonic() - inline_started) * 1000)
+    text_pages = recognized_characters(document)
+    layout = normalize_content_list(document)
+    if deferred is not None:
         deferred_formulas.mark_layout(layout, deferred)
     from visual_asset_export import export_scanned_page_assets, export_visual_assets
     figure_assets, figure_warnings = export_visual_assets(document, request["contentHash"])
@@ -218,6 +239,8 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         "visualAssets": [asset.manifest_entry() for asset in visual_assets],
         "assetWarnings": [*figure_warnings, *page_warnings],
         **({"deferredFormulas": deferred_formulas.manifest_entry(deferred)} if deferred is not None else {}),
+        **({"formulaReadings": remote_formulas.write_evidence(output_dir, readings), "formulaReadingsMs": readings_ms} if readings is not None else {}),
+        **({"inlineMath": inline_readings, "inlineMathMs": inline_ms} if inline_readings is not None else {}),
         "status": "COMPLETED" if all(page["status"] != "FAILED" for page in pages) else "PARTIAL",
         "conversionStatus": status,
         "errors": errors,

@@ -201,7 +201,7 @@ class OcrConfidenceProfileTests(unittest.TestCase):
     def test_legacy_digest_is_unchanged_and_policy_changes_digest(self):
         legacy = KnowledgeProfile()
         enabled = KnowledgeProfile(ocr_confidence_policy="required-v1")
-        self.assertEqual(legacy.digest(), "7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d")
+        self.assertEqual(legacy.digest(), "6820f6a3ab18bb8f53b89943ca64a4cfe3a9acba450d5ad7a830cc2895c382b0")
         self.assertNotEqual(enabled.digest(), legacy.digest())
         self.assertNotEqual(enabled.digest(), KnowledgeProfile(ocr_confidence_policy="required-v1", ocr_review_threshold=0.9).digest())
 
