@@ -15,3 +15,15 @@ test('generation migration ties active pointer, chunks and assets to their ownin
   assert.match(sql, /FOREIGN KEY \(generation_id, document_id\)\s+REFERENCES public\.knowledge_document_generations\(id, document_id\)/gu);
   assert.match(sql, /DEFERRABLE INITIALLY DEFERRED/u);
 });
+
+test('every column of the OCR review model exists in the migration that creates its table', async () => {
+  const schema = await readFile(new URL('../../../prisma/schema.prisma', import.meta.url), 'utf8');
+  const sql = await readFile(new URL('../../../prisma/migrations/20261130000100_ocr_confidence_review/migration.sql', import.meta.url), 'utf8');
+  const model = schema.match(/^model KnowledgeContentReviewIssue \{([\s\S]*?)^\}/mu)?.[1] ?? '';
+  const table = sql.match(/CREATE TABLE[^(]*knowledge_content_review_issues[^(]*\(([\s\S]*?)\n\);/u)?.[1] ?? '';
+  const columns = [...table.matchAll(/^\s+"?([a-z_0-9]+)"?\s/gmu)].map((match) => match[1]);
+  const fields = [...model.matchAll(/^\s+(\w+)\s+(?:String|Int|Float|Json|DateTime|Boolean)\??\s*(.*)$/gmu)]
+    .map((match) => match[2]!.match(/@map\("([^"]+)"\)/u)?.[1] ?? match[1]!);
+  assert.ok(fields.includes('line_refs') && fields.length > 10);
+  assert.deepEqual(fields.filter((field) => !columns.includes(field)), []);
+});

@@ -55,6 +55,12 @@ async function queryKnowledgeProgress(scope: KnowledgeProgressScope) {
   };
 }
 
+/** Origem do navegador para o CORS da sessão retomável; qualquer valor que não seja uma origem http(s) é ignorado. */
+function safeRequestOrigin(value: string | undefined) {
+  if (!value) return undefined;
+  try { const url = new URL(value); return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : undefined; } catch { return undefined; }
+}
+
 export class DocumentController {
   constructor(
     private readonly service: DocumentService,
@@ -193,7 +199,7 @@ export class DocumentController {
     if (request.user.role !== 'teacher') return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem enviar documentos.' });
     const parsed = createDirectUploadSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Dados do arquivo invalidos.', details: parsed.error.flatten().fieldErrors });
-    const result = await this.requireDirectUpload().createUpload(request.user.id, request.params.monitorId, parsed.data);
+    const result = await this.requireDirectUpload().createUpload(request.user.id, request.params.monitorId, parsed.data, safeRequestOrigin(request.headers.origin));
     return reply.code(201).send({ data: result });
   }
 

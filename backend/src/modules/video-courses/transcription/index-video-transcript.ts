@@ -6,6 +6,7 @@ import { loadVideoTranscript, type TranscriptIndexStatus } from './transcript-re
 import type { TranscriptSegment } from './types.js';
 
 export const VIDEO_TRANSCRIPT_CHUNKER_VERSION = 'video-time-window-v1';
+const INSERT_ROWS = 40;
 
 export type VideoKnowledgeScope =
   | { ok: true; teacherId: string; monitorId: string; subjectId: string; courseId: string; lessonId: string }
@@ -115,7 +116,8 @@ export async function indexVideoTranscript(db: PrismaClient, input: { videoId: s
 
   const vectorType = Prisma.raw(deps.vectorType ?? 'extensions.vector');
   const textMd5 = md5(fullText); const docHash = sha256(fullText);
-  return run(async (tx) => {
+  try {
+  return await run(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ text_md5: string | null }>>(Prisma.sql`SELECT md5(full_text) AS text_md5 FROM video_course_transcripts WHERE video_id = ${input.videoId}::uuid AND version = ${input.version} AND status = 'READY' FOR UPDATE`);
     if (!locked.length || locked[0]!.text_md5 !== textMd5) throw new TranscriptIndexError('TRANSCRIPT_CHANGED', 'Transcript changed while indexing; retry');
     // Recheca dentro da transação, com a aula travada: uma versão mais nova pode ter surgido durante os embeddings.
@@ -139,17 +141,25 @@ export async function indexVideoTranscript(db: PrismaClient, input: { videoId: s
     await tx.$executeRaw(Prisma.sql`
       DELETE FROM monitor_documents WHERE tag = 'VIDEO_TRANSCRIPT'::"DocumentTag" AND source_video_id IN (
         SELECT id FROM video_course_videos WHERE lesson_id = ${scope.lessonId}::uuid AND id <> ${input.videoId}::uuid)`);
-    const scanned = withInjectionScan(documentId, windows.map((window) => ({ content: window.text })));
-    const scans = scanned;
-    for (const [index, window] of windows.entries()) {
+    const scans = withInjectionScan(documentId, windows.map((window) => ({ content: window.text })));
+    const rows = windows.map((window, index) => {
       const provenance = { source: 'video_course', courseId: scope.courseId, lessonId: scope.lessonId, videoId: input.videoId, version: input.version, startSec: window.startSec, endSec: window.endSec };
+      return Prisma.sql`(gen_random_uuid(), ${documentId}::uuid, ${scope.teacherId}::uuid, ${scope.monitorId}::uuid, ${scope.subjectId}::uuid, ${index}, ${window.text}, ${window.text}, ${sha256(window.text)}, ${window.text.length}, ${countTokens(window.text)},
+          'video_transcript', 'video_transcript', ${VIDEO_TRANSCRIPT_CHUNKER_VERSION}, ${JSON.stringify(provenance)}::jsonb, ${docHash}, ${`${input.videoId}:v${input.version}:${index}`},
+          ${deps.embeddings.model}, ${deps.embeddings.version}, now(), 'READY'::"ChunkStatus", ${scans[index]!.injectionSuspicious}, ${scans[index]!.injectionRule}, ${JSON.stringify(vectors[index])}::${vectorType}, now())`;
+    });
+    // Em blocos: uma ida ao banco por trecho estourava o prazo em aulas longas.
+    for (let start = 0; start < rows.length; start += INSERT_ROWS) {
       await tx.$executeRaw(Prisma.sql`
         INSERT INTO document_chunks (id, document_id, teacher_id, monitor_id, subject_id, chunk_index, content, embedding_content, content_hash, char_count, token_count, chunk_type, engine, chunker_version, provenance, doc_hash, source_key, embedding_model, embedding_version, embedded_at, status, injection_suspicious, injection_rule, embedding, updated_at)
-        VALUES (gen_random_uuid(), ${documentId}::uuid, ${scope.teacherId}::uuid, ${scope.monitorId}::uuid, ${scope.subjectId}::uuid, ${index}, ${window.text}, ${window.text}, ${sha256(window.text)}, ${window.text.length}, ${countTokens(window.text)},
-          'video_transcript', 'video_transcript', ${VIDEO_TRANSCRIPT_CHUNKER_VERSION}, ${JSON.stringify(provenance)}::jsonb, ${docHash}, ${`${input.videoId}:v${input.version}:${index}`},
-          ${deps.embeddings.model}, ${deps.embeddings.version}, now(), 'READY'::"ChunkStatus", ${scans[index]!.injectionSuspicious}, ${scans[index]!.injectionRule}, ${JSON.stringify(vectors[index])}::${vectorType}, now())`);
+        VALUES ${Prisma.join(rows.slice(start, start + INSERT_ROWS))}`);
     }
     await setIndexStatus(tx, input.videoId, input.version, 'INDEXED');
     return { indexStatus: 'INDEXED' as const, chunkCount: windows.length };
   });
+  } catch (error) {
+    // Sem isto a aula ficaria "aguardando" para sempre no painel.
+    if (!(error instanceof TranscriptIndexError) && !deps.signal?.aborted) await run((tx) => setIndexStatus(tx, input.videoId, input.version, 'FAILED')).catch(() => undefined);
+    throw error;
+  }
 }

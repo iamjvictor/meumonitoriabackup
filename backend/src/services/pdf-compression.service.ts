@@ -132,3 +132,37 @@ async function saveDiagnosticCopy(buffer: Buffer, fileName: string) {
     return null;
   }
 }
+
+export type FileCompressionResult = { ok: true; profile: CompressionProfile['name']; finalSizeBytes: number } | { ok: false };
+export type GhostscriptRunner = (args: string[]) => Promise<void>;
+
+function ghostscriptArgs(profile: CompressionProfile, inputPath: string, outputPath: string) {
+  return [
+    '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.4', `-dPDFSETTINGS=${profile.pdfSettings}`,
+    '-dAutoRotatePages=/None', '-dDownsampleColorImages=true', `-dColorImageResolution=${profile.dpi}`, '-dDownsampleGrayImages=true',
+    `-dGrayImageResolution=${profile.dpi}`, '-dDownsampleMonoImages=true', `-dMonoImageResolution=${Math.max(profile.dpi, 300)}`,
+    `-sOutputFile=${outputPath}`, inputPath,
+  ];
+}
+
+/**
+ * Comprime de arquivo para arquivo, sem carregar o PDF na memória do Node (livros de 100+ MB).
+ * Tenta os perfis em ordem de qualidade e para no primeiro que fica abaixo do alvo. O original nunca é alterado.
+ * Timeout longo (livros grandes); falha de um perfil passa para o próximo.
+ */
+export async function compressPdfFile(input: { inputPath: string; outputPath: string; targetBytes?: number; timeoutMs?: number; run?: GhostscriptRunner }): Promise<FileCompressionResult> {
+  const targetBytes = input.targetBytes ?? COMPRESSION_TARGET_BYTES;
+  const run: GhostscriptRunner = input.run ?? (async (args) => { await execFileAsync('gs', args, { maxBuffer: 1024 * 1024, timeout: input.timeoutMs ?? 600_000 }); });
+  const { open, stat } = await import('node:fs/promises');
+  for (const profile of compressionProfiles) {
+    try {
+      await run(ghostscriptArgs(profile, input.inputPath, input.outputPath));
+      const { size } = await stat(input.outputPath);
+      const handle = await open(input.outputPath, 'r');
+      const head = Buffer.alloc(5);
+      try { await handle.read(head, 0, 5, 0); } finally { await handle.close(); }
+      if (size > 0 && size <= targetBytes && head.toString('latin1') === '%PDF-') return { ok: true, profile: profile.name, finalSizeBytes: size };
+    } catch { /* próximo perfil */ }
+  }
+  return { ok: false };
+}

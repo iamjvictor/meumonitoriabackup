@@ -19,7 +19,7 @@ class KnowledgeProfileTests(unittest.TestCase):
     def test_json_integer_round_trip_produces_worker_compatible_digest(self):
         profile = KnowledgeProfile(ocr_scale=3, images_scale=1, document_timeout_seconds=540, batch_timeout_seconds=600)
         self.assertEqual(profile.digest(), KnowledgeProfile().digest())
-        self.assertEqual(profile.digest(), '7aeb530ea42649d75fed380eea701fb7b5a7102cfd2e925faf02f9355fcd966d')
+        self.assertEqual(profile.digest(), '6820f6a3ab18bb8f53b89943ca64a4cfe3a9acba450d5ad7a830cc2895c382b0')
 
     def test_defaults_keep_existing_quality_settings_and_bounds(self):
         profile = KnowledgeProfile()

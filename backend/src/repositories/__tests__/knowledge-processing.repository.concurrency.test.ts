@@ -119,14 +119,16 @@ function createTransactionalFake() {
           },
         },
         knowledgeProcessingBatch: {
-          async upsert(args: any) {
-            const compound = args.where.runId_batchKey;
-            const key = `${compound.runId}:${compound.batchKey}`;
-            const existing = state.batches.get(key);
-            if (existing) return existing;
-            const batch = { ...args.create, id: `batch-${++nextId}`, status: 'PENDING', attempts: 0 };
-            state.batches.set(key, batch);
-            return batch;
+          async findMany(args: any) {
+            return [...state.batches.values()].filter((batch: any) => batch.runId === args.where.runId).sort((a: any, b: any) => a.pageStart - b.pageStart);
+          },
+          async createMany(args: any) {
+            for (const row of args.data) {
+              const key = `${row.runId}:${row.batchKey}`;
+              if (state.batches.has(key)) throw new Error('Unique constraint failed: run_id, batch_key');
+              state.batches.set(key, { ...row, id: `batch-${++nextId}`, status: 'PENDING', attempts: 0 });
+            }
+            return { count: args.data.length };
           },
         },
       };

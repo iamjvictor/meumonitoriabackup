@@ -28,9 +28,17 @@ export type CreateKnowledgeRunInput = {
   maxAttempts?: number;
   /** Stable BullMQ job id for one explicit teacher-triggered restart. */
   explicitRestartKey?: string;
+  /** Intervalos planejados (livros grandes). Só valem na criação; lotes já gravados nunca são refeitos. */
+  batchPlan?: Array<{ pageStart: number; pageEnd: number }>;
 };
 
+/** Chave fixa do lock que serializa o claim de lotes grandes contra o limite global. */
+const LARGE_CLAIM_LOCK_KEY = '7318842311070212009';
+
 export type KnowledgeLease = { runId: string; owner: string; expiresAt: Date };
+
+/** O padrão do Prisma (5 s) é curto para o banco remoto; depois dele, o que já foi gravado é desfeito. */
+const REMOTE_TRANSACTION = { maxWait: 10_000, timeout: 30_000 };
 
 /** Persistence and fencing primitives for resumable knowledge document runs. */
 export class KnowledgeProcessingRepository {
@@ -89,9 +97,14 @@ export class KnowledgeProcessingRepository {
             ...identityWhere,
             status: { in: [KnowledgeProcessingRunStatus.QUEUED, KnowledgeProcessingRunStatus.RUNNING, KnowledgeProcessingRunStatus.READY_TO_PUBLISH] },
           },
-          select: { id: true, status: true },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
         });
-        if (activeRun) throw new Error(`Já existe uma execução de conhecimento ${activeRun.status.toLowerCase()} para este documento; aguarde o término antes de iniciar outro reprocessamento.`);
+        // Execução interrompida no meio: reprocessar continua dela (o lease impede dois executores) em vez de recusar o pedido.
+        if (activeRun) {
+          await this.ensureBatches(activeRun.id, input, schemaVersion, tx);
+          return tx.knowledgeProcessingRun.findUniqueOrThrow({ where: { id: activeRun.id }, include: { batches: { orderBy: { pageStart: 'asc' } } } });
+        }
       }
 
       const run = await tx.knowledgeProcessingRun.create({
@@ -111,7 +124,7 @@ export class KnowledgeProcessingRepository {
       });
       await this.ensureBatches(run.id, input, schemaVersion, tx);
       return tx.knowledgeProcessingRun.findUniqueOrThrow({ where: { id: run.id }, include: { batches: { orderBy: { pageStart: 'asc' } } } });
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   private async extendPausedRunBudget(tx: Prisma.TransactionClient, run: { id: string; status: KnowledgeProcessingRunStatus; pageBudgetSeconds: number }, requestedBudget: number) {
@@ -254,8 +267,28 @@ export class KnowledgeProcessingRepository {
     return result.count === 1;
   }
 
-  async claimNextBatch(lease: KnowledgeLease) {
-    const run = await this.db.knowledgeProcessingRun.findFirst({
+  /**
+   * Com `globalLimit`, o claim só acontece se houver menos lotes RUNNING de execuções vivas (inclusive esta) que o limite
+   * (serializado por lock transacional). Sem vaga, devolve 'THROTTLED' sem gastar tentativa.
+   */
+  async claimNextBatch(lease: KnowledgeLease, options: { globalLimit?: number } = {}) {
+    if (options.globalLimit === undefined) return this.claimNextBatchIn(this.db, lease);
+    const limit = options.globalLimit;
+    return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(${LARGE_CLAIM_LOCK_KEY}::bigint)::text`);
+      const active = await tx.knowledgeProcessingBatch.count({
+        where: {
+          status: KnowledgeProcessingBatchStatus.RUNNING,
+          run: { is: { status: KnowledgeProcessingRunStatus.RUNNING, leaseExpiresAt: { gt: new Date() } } },
+        },
+      });
+      if (active >= limit) return 'THROTTLED' as const;
+      return this.claimNextBatchIn(tx as unknown as typeof prisma, lease);
+    }, REMOTE_TRANSACTION);
+  }
+
+  private async claimNextBatchIn(db: typeof prisma, lease: KnowledgeLease) {
+    const run = await db.knowledgeProcessingRun.findFirst({
       where: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner, leaseExpiresAt: { gt: new Date() } },
       select: { id: true, consumedSeconds: true, pageBudgetSeconds: true },
     });
@@ -265,12 +298,12 @@ export class KnowledgeProcessingRepository {
       return null;
     }
 
-    const candidate = await this.db.knowledgeProcessingBatch.findFirst({
+    const candidate = await db.knowledgeProcessingBatch.findFirst({
       where: { runId: run.id, status: { in: [KnowledgeProcessingBatchStatus.PENDING, KnowledgeProcessingBatchStatus.FAILED] }, attempts: { lt: env.KNOWLEDGE_BATCH_MAX_ATTEMPTS } },
       orderBy: { pageStart: 'asc' },
     });
     if (!candidate) return null;
-    const claim = await this.db.knowledgeProcessingBatch.updateMany({
+    const claim = await db.knowledgeProcessingBatch.updateMany({
       where: {
         id: candidate.id,
         status: candidate.status,
@@ -286,9 +319,10 @@ export class KnowledgeProcessingRepository {
       },
       data: { status: KnowledgeProcessingBatchStatus.RUNNING, attempts: { increment: 1 }, startedAt: new Date(), completedAt: null, errorMessage: null },
     });
-    return claim.count === 1 ? this.db.knowledgeProcessingBatch.findUnique({ where: { id: candidate.id } }) : null;
+    return claim.count === 1 ? db.knowledgeProcessingBatch.findUnique({ where: { id: candidate.id } }) : null;
   }
 
+  /** Executor caído ou trocado de versão não é culpa do lote: ele volta para a fila e a tentativa não conta. */
   async recoverAbandonedBatches(lease: KnowledgeLease): Promise<number> {
     return this.db.$transaction(async (tx) => {
       const active = await tx.knowledgeProcessingRun.findFirst({
@@ -297,11 +331,11 @@ export class KnowledgeProcessingRepository {
       });
       if (!active) return 0;
       const result = await tx.knowledgeProcessingBatch.updateMany({
-        where: { runId: lease.runId, status: KnowledgeProcessingBatchStatus.RUNNING },
-        data: { status: KnowledgeProcessingBatchStatus.FAILED, completedAt: new Date(), errorMessage: 'Worker interrompido antes de confirmar checkpoint.' },
+        where: { runId: lease.runId, status: KnowledgeProcessingBatchStatus.RUNNING, attempts: { gt: 0 } },
+        data: { status: KnowledgeProcessingBatchStatus.PENDING, attempts: { decrement: 1 }, startedAt: null, completedAt: null, errorMessage: null },
       });
       return result.count;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async completeBatch(lease: KnowledgeLease, batchId: string, artifact: { path: string; checksum: string; manifest: Prisma.InputJsonValue; durationMs: number }) {
@@ -332,7 +366,7 @@ export class KnowledgeProcessingRepository {
         });
       }
       return true;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async failBatch(lease: KnowledgeLease, batchId: string, message: string) {
@@ -348,8 +382,23 @@ export class KnowledgeProcessingRepository {
     return result.count === 1;
   }
 
-  /** Atomically replace an exhausted interval while holding the run lease. */
-  async splitFailedBatch(lease: KnowledgeLease, batchId: string): Promise<boolean> {
+  /** O lote nem começou (sem vaga na nuvem): volta a PENDING e a tentativa não conta. */
+  async requeueUnstartedBatch(lease: KnowledgeLease, batchId: string) {
+    const result = await this.db.knowledgeProcessingBatch.updateMany({
+      where: {
+        id: batchId, runId: lease.runId, status: KnowledgeProcessingBatchStatus.FAILED, attempts: { gt: 0 },
+        run: { is: { id: lease.runId, status: KnowledgeProcessingRunStatus.RUNNING, leaseOwner: lease.owner, leaseExpiresAt: { gt: new Date() } } },
+      },
+      data: { status: KnowledgeProcessingBatchStatus.PENDING, attempts: { decrement: 1 }, errorMessage: null, startedAt: null, completedAt: null },
+    });
+    return result.count === 1;
+  }
+
+  /**
+   * Atomically replace an exhausted interval while holding the run lease.
+   * `requireExhausted: false` divide já na 1ª falha observada de recurso (memória, tempo, processo morto).
+   */
+  async splitFailedBatch(lease: KnowledgeLease, batchId: string, options: { requireExhausted?: boolean } = {}): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM knowledge_processing_runs WHERE id = ${lease.runId}::uuid FOR UPDATE`);
       const run = await tx.knowledgeProcessingRun.findFirst({
@@ -357,7 +406,7 @@ export class KnowledgeProcessingRepository {
       });
       if (!run) return false;
       const batch = await tx.knowledgeProcessingBatch.findFirst({ where: { id: batchId, runId: run.id, status: KnowledgeProcessingBatchStatus.FAILED } });
-      if (!batch || batch.pageStart >= batch.pageEnd || batch.attempts < env.KNOWLEDGE_BATCH_MAX_ATTEMPTS) return false;
+      if (!batch || batch.pageStart >= batch.pageEnd || ((options.requireExhausted ?? true) && batch.attempts < env.KNOWLEDGE_BATCH_MAX_ATTEMPTS)) return false;
       const midpoint = Math.floor((batch.pageStart + batch.pageEnd) / 2);
       const ranges: Array<[number, number]> = [[batch.pageStart, midpoint], [midpoint + 1, batch.pageEnd]];
       const removed = await tx.knowledgeProcessingBatch.deleteMany({ where: { id: batch.id, runId: run.id, status: KnowledgeProcessingBatchStatus.FAILED, attempts: batch.attempts } });
@@ -373,7 +422,7 @@ export class KnowledgeProcessingRepository {
         } });
       }
       return true;
-    });
+    }, REMOTE_TRANSACTION);
   }
 
   async finishRun(lease: KnowledgeLease, status: KnowledgeProcessingRunStatus, errorMessage?: string) {
@@ -396,7 +445,7 @@ export class KnowledgeProcessingRepository {
     return this.db.knowledgeProcessingRun.findUnique({
       where: { id: runId },
       select: {
-        id: true, status: true, consumedSeconds: true, pageBudgetSeconds: true,
+        id: true, status: true, consumedSeconds: true, pageBudgetSeconds: true, errorMessage: true,
         batches: { orderBy: { pageStart: 'asc' }, select: { id: true, pageStart: true, pageEnd: true, status: true, attempts: true } },
       },
     });
@@ -416,21 +465,20 @@ export class KnowledgeProcessingRepository {
       if (next !== input.pageCount + 1) throw new Error('Os intervalos persistidos não cobrem todas as páginas.');
       return;
     }
-    for (let pageStart = 1; pageStart <= input.pageCount; pageStart += input.batchSize) {
-      const pageEnd = Math.min(pageStart + input.batchSize - 1, input.pageCount);
-      const batchKey = createHash('sha256').update([
-        input.teacherId, input.documentId, input.contentHash, input.parserVersion,
-        input.configurationHash, pageStart, pageEnd, schemaVersion,
-      ].join(':')).digest('hex');
-      const batch = await db.knowledgeProcessingBatch.upsert({
-        where: { runId_batchKey: { runId, batchKey } },
-        create: { runId, documentId: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, pageStart, pageEnd, batchKey },
-        update: {},
-      });
-      if (batch.runId !== runId || batch.documentId !== input.documentId || batch.teacherId !== input.teacherId || batch.monitorId !== input.monitorId) {
-        throw new Error('A chave determinística do lote já está vinculada a outra execução ou tenant.');
-      }
-    }
+    const ranges = input.batchPlan ?? Array.from({ length: Math.ceil(input.pageCount / input.batchSize) }, (_, index) => ({
+      pageStart: index * input.batchSize + 1,
+      pageEnd: Math.min((index + 1) * input.batchSize, input.pageCount),
+    }));
+    // Uma gravação só: um livro tem dezenas de lotes, e uma ida ao banco por lote estourava o prazo da transação.
+    await db.knowledgeProcessingBatch.createMany({
+      data: ranges.map(({ pageStart, pageEnd }) => ({
+        runId, documentId: input.documentId, teacherId: input.teacherId, monitorId: input.monitorId, pageStart, pageEnd,
+        batchKey: createHash('sha256').update([
+          input.teacherId, input.documentId, input.contentHash, input.parserVersion,
+          input.configurationHash, pageStart, pageEnd, schemaVersion,
+        ].join(':')).digest('hex'),
+      })),
+    });
   }
 }
 
@@ -440,6 +488,15 @@ function validateCreateInput(input: CreateKnowledgeRunInput) {
   if (input.batchSize < 1 || input.batchSize > 20 || !Number.isInteger(input.batchSize)) throw new Error('Knowledge batch size must be between 1 and 20.');
   if (input.pageBudgetSeconds < 1) throw new Error('Knowledge run budget must be positive.');
   if (input.explicitRestartKey !== undefined && (!input.explicitRestartKey.trim() || input.explicitRestartKey.length > 255)) throw new Error('Knowledge explicit restart key must contain 1 to 255 characters.');
+  if (input.batchPlan) {
+    let next = 1;
+    for (const range of input.batchPlan) {
+      if (!Number.isInteger(range.pageStart) || !Number.isInteger(range.pageEnd) || range.pageStart !== next
+        || range.pageEnd < range.pageStart || range.pageEnd - range.pageStart + 1 > 20) throw new Error('Knowledge batch plan must be contiguous ranges of 1 to 20 pages.');
+      next = range.pageEnd + 1;
+    }
+    if (next !== input.pageCount + 1) throw new Error('Knowledge batch plan must cover every page exactly once.');
+  }
   if (input.maxAttempts !== undefined && (!Number.isInteger(input.maxAttempts) || input.maxAttempts < 1 || input.maxAttempts > 2)) throw new Error('Knowledge batch maxAttempts must be between 1 and 2.');
 }
 

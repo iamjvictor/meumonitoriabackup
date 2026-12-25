@@ -13,6 +13,8 @@ export const TASK_QUEUES = {
   'document-stage-check': { route: 'document-stage-check', envSuffix: 'DOCUMENT_STAGE_CHECK' },
   /** bullmq = legado: o worker de vídeo por polling (video_course_processing_jobs); não há fila BullMQ para ela. */
   'video-processing': { route: 'video-processing', envSuffix: 'VIDEO_PROCESSING' },
+  /** Cópia de leitura (< 50 MiB) dos livros grandes. Só existe no driver cloudtasks; em bullmq nada é criado. */
+  'document-reading-copy': { route: 'document-reading-copy', envSuffix: 'DOCUMENT_READING_COPY' },
   /** scheduler (padrão) = legado: nenhuma tarefa é criada; o Cloud Scheduler email-outbox processa a caixa de saída. */
   'email-outbox': { route: 'email-outbox', envSuffix: 'EMAIL_OUTBOX' },
 } as const;
@@ -26,6 +28,7 @@ export const TASK_QUEUE_RETRY_POLICY = {
   'monitor-weekly-simulations': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 2 },
   'document-stage-check': { maxAttempts: 5, minBackoffSeconds: 5, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
   'video-processing': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 5 },
+  'document-reading-copy': { maxAttempts: 3, minBackoffSeconds: 30, maxBackoffSeconds: 600, maxConcurrentDispatches: 1 },
   'email-outbox': { maxAttempts: 5, minBackoffSeconds: 10, maxBackoffSeconds: 300, maxConcurrentDispatches: 10 },
 } as const satisfies Record<QueueName, { maxAttempts: number; minBackoffSeconds: number; maxBackoffSeconds: number; maxConcurrentDispatches: number }>;
 
@@ -41,6 +44,7 @@ export type TaskPayloads = {
   'monitor-weekly-simulations': { simulationId: string };
   'document-stage-check': { jobId: string; documentId: string; attempts: number; stage: string; /** início da etapa que originou a tarefa (ISO), usado para reagendar. */ stageStartedAt?: string };
   'video-processing': { videoId: string; version: number; dispatchKey: string };
+  'document-reading-copy': { documentId: string };
   'email-outbox': { outboxId: string };
 };
 

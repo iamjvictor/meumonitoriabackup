@@ -60,7 +60,7 @@ class MemoryObjects implements CloudRunJobObjectStore {
   }
 }
 
-function makeAdapter(input: { mode: string; outputBody?: Buffer; failRun?: boolean; legacyOutput?: boolean; badLegacyFingerprint?: boolean; ledger?: MemoryLedger; objects?: MemoryObjects; keyPrefix?: string; overrideFetch?: typeof fetch; now?: () => Date; sleep?: (ms: number) => Promise<void>; lostRun?: 'network-error' | 'accepted-response-lost'; recovery?: { minAgeMs?: number; maxAgeMs?: number }; executions?: Array<{ name: string; template: { containers: Array<{ env: Array<{ name: string; value: unknown }>; args: string[] }> } }> }) {
+function makeAdapter(input: { queueWaitMs?: number; sourceBucket?: string; maxSourceBytes?: number; executionFails?: boolean; mode: string; outputBody?: Buffer; failRun?: boolean; legacyOutput?: boolean; badLegacyFingerprint?: boolean; ledger?: MemoryLedger; objects?: MemoryObjects; keyPrefix?: string; overrideFetch?: typeof fetch; now?: () => Date; sleep?: (ms: number) => Promise<void>; lostRun?: 'network-error' | 'accepted-response-lost'; recovery?: { minAgeMs?: number; maxAgeMs?: number }; executions?: Array<{ name: string; template: { containers: Array<{ env: Array<{ name: string; value: unknown }>; args: string[] }> } }> }) {
   const ledger = input.ledger ?? new MemoryLedger();
   const objects = input.objects ?? new MemoryObjects();
   const logs: Array<Record<string, unknown>> = [];
@@ -94,7 +94,7 @@ function makeAdapter(input: { mode: string; outputBody?: Buffer; failRun?: boole
         mode, batch_request: batchRequest, ocr: true, image_digest: imageDigest,
       }))).digest('hex');
       objects.outputs.set(outputKey!, {
-        bytes: body, generation: 11, contentType: mode === 'batch' ? 'application/vnd.knowledge-batch.v1+json' : mode === 'chunk-v2' ? 'application/vnd.doc-chunker.v2+zip' : 'application/json',
+        bytes: body, generation: 11, contentType: mode === 'inspect' ? 'application/vnd.knowledge-inspect.v1+json' : mode === 'batch' ? 'application/vnd.knowledge-batch.v1+json' : mode === 'chunk-v2' ? 'application/vnd.doc-chunker.v2+zip' : 'application/json',
         metadata: input.legacyOutput ? {
           'contract-version': 'cloud-run-parser-job/v1', 'job-fingerprint': input.badLegacyFingerprint ? `${fingerprint.slice(0, -1)}${fingerprint.endsWith('0') ? '1' : '0'}` : fingerprint,
           'output-sha256': createHash('sha256').update(body).digest('hex'), 'parser-version': '2.122.0',
@@ -112,6 +112,7 @@ function makeAdapter(input: { mode: string; outputBody?: Buffer; failRun?: boole
     }
     if (href.includes('/executions?') || href.includes('/executions&')) return Response.json({ executions: dispatched });
     if (href.endsWith('/operations/operation-1')) return Response.json({ done: true, response: { name: 'projects/test/locations/us-central1/jobs/parser/executions/execution-1' } });
+    if (href.endsWith('/executions/execution-1') && input.executionFails) return Response.json({ completionTime: '2026-11-29T12:00:00Z', conditions: [{ type: 'Completed', state: 'CONDITION_FAILED', executionReason: 'NON_ZERO_EXIT_CODE' }] });
     if (href.endsWith('/executions/execution-1')) return Response.json({ completionTime: '2026-11-29T12:00:00Z', conditions: [{ type: 'Completed', state: 'CONDITION_SUCCEEDED' }] });
     if (href.endsWith('/executions/execution-lost-1')) return Response.json({ completionTime: '2026-11-29T12:00:00Z', conditions: [{ type: 'Completed', state: 'CONDITION_SUCCEEDED' }] });
     throw new Error(`Unexpected URL ${href}`);
@@ -119,7 +120,10 @@ function makeAdapter(input: { mode: string; outputBody?: Buffer; failRun?: boole
   const adapter = new CloudRunJobFetchAdapter({
     project: 'test', region: 'us-central1', job: 'parser', inputBucket: 'input-bucket', outputBucket: 'output-bucket',
     imageDigest, enableOcr: true, pollIntervalMs: 1, timeoutMs: 10_000, ledger, objectStore: objects,
+    ...(input.queueWaitMs ? { queueWaitMs: input.queueWaitMs } : {}),
     ...(input.keyPrefix !== undefined ? { keyPrefix: input.keyPrefix } : {}),
+    ...(input.sourceBucket ? { sourceBucket: input.sourceBucket } : {}),
+    ...(input.maxSourceBytes ? { maxSourceBytes: input.maxSourceBytes } : {}),
     ...(input.recovery ? { submissionRecoveryMinAgeMs: input.recovery.minAgeMs, submissionRecoveryMaxAgeMs: input.recovery.maxAgeMs } : {}),
     auth: { getClient: async () => ({ getAccessToken: async () => ({ token: 'fake-test-token' }) }) } as never,
     fetchImpl: input.overrideFetch ?? fetchImpl, now: input.now, sleep: input.sleep ?? (async () => undefined), logger: (_event, fields) => logs.push(fields),
@@ -224,6 +228,28 @@ test('espera local expira com execução ativa e nova consulta registra falha te
   assert.equal([...ledger.rows.values()][0]!.status, 'FAILED');
   assert.equal([...ledger.rows.values()][0]!.metrics.terminalReason, 'OPERATION_ERROR_4');
   assert.equal(dispatches, 1);
+});
+
+test('espera por vaga na região tem teto próprio e não gasta o prazo do job, que conta do início', async () => {
+  const run = async (polls: { queued: number; running: number }) => {
+    const begin = Date.now(); let timestamp = begin; let poll = 0; let started = 0;
+    const { adapter } = makeAdapter({ mode: 'chunk-v1', queueWaitMs: 60_000, now: () => new Date(timestamp), sleep: async () => { timestamp += 4_000; }, overrideFetch: async (url) => {
+      if (String(url).endsWith(':run')) return Response.json({ name: 'projects/test/locations/us-central1/operations/operation-1' });
+      poll += 1;
+      const createTime = new Date(begin).toISOString();
+      if (poll <= polls.queued) return Response.json({ metadata: { createTime } });
+      started ||= timestamp;
+      if (poll <= polls.queued + polls.running) return Response.json({ metadata: { createTime, startTime: new Date(started).toISOString() } });
+      return Response.json({ done: true, error: { code: 4 } });
+    } });
+    const response = await adapter.fetch(formRequest('/chunk'));
+    return { result: `${response.status} ${JSON.stringify(await response.json())}`, seconds: (timestamp - begin) / 1000 };
+  };
+  assert.match((await run({ queued: 14, running: 2 })).result, /^502 .*CLOUD_RUN_EXECUTION_FAILED/, '56 s de fila e 8 s de execução: não expira');
+  const slow = await run({ queued: 3, running: 99 });
+  assert.match(slow.result, /^504 .*JOB_TIMEOUT/); assert.ok(slow.seconds <= 12 + 10 + 4, `parou aos ${slow.seconds} s`);
+  const stuck = await run({ queued: 99, running: 0 });
+  assert.match(stuck.result, /^504 .*JOB_QUEUE_TIMEOUT/); assert.equal(stuck.seconds, 60);
 });
 
 test('reconciliação em segundo plano registra falha terminal após reinício sem enviar outro job', async () => {
@@ -655,4 +681,127 @@ test('mesma falha terminal na reexecução sinaliza falha repetida; 1ª falha e 
   const fourth = await adapter.fetch(formRequest('/chunk'));
   assert.equal(fourth.headers.get(REPEATED_FAILURE_HEADER), null, 'anterior foi CANCELLED, não a mesma falha');
   assert.equal(isPermanentDocumentError(markRepeatedFailure(new DocChunkerClientError('CLOUD_RUN_EXECUTION_FAILED', 'x', 502), first)), false);
+});
+
+
+// ---- Livro grande: original por referência (bucket de originais), inspeção leve e código específico do job ----
+const originalsBucket = 'mm-originals-test';
+const sourceRef = (overrides: Record<string, unknown> = {}) => ({
+  version: 'document-original-ref/v1', provider: 'gcs', bucket: originalsBucket,
+  objectKey: `originals/t/${documentId}/f0f0f0f0-0000-4000-8000-000000000000.pdf`,
+  generation: '7', sizeBytes: 119_025_823, sha256: inputHash, ...overrides,
+});
+function sourceRequest(path: string, source: Record<string, unknown>, options: { withFile?: boolean; requestBody?: Record<string, unknown> } = {}) {
+  const form = new FormData();
+  form.append('source', JSON.stringify(source));
+  if (options.withFile) form.append('file', new Blob([inputBytes], { type: 'application/pdf' }), 'synthetic.pdf');
+  if (options.requestBody) form.append('request', JSON.stringify(options.requestBody));
+  return new Request(`https://parser.test${path}`, { method: 'POST', body: form, headers: { 'X-Document-Id': documentId, 'X-Request-Id': requestId, 'X-Expected-SHA256': inputHash } });
+}
+const envOf = (execution: { template: { containers: Array<{ env: Array<{ name: string; value: unknown }> }> } }) =>
+  Object.fromEntries(execution.template.containers[0]!.env.map(({ name, value }) => [name, value]));
+
+test('livro grande: inspeção lê o original por referência, sem copiar o PDF para o bucket de entrada', async () => {
+  const inspect = Buffer.from(JSON.stringify({ schemaVersion: 'knowledge-inspect-v1', contentHash: inputHash, sizeBytes: 119_025_823, pageCount: 1, pages: [{ pageNumber: 1, widthPoints: 595, heightPoints: 842, nativeCharacterCount: 0 }] }));
+  const { adapter, objects, starts, dispatched, ledger } = makeAdapter({ mode: 'inspect', outputBody: inspect, sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024 });
+  const response = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef()));
+  assert.equal(response.status, 200, JSON.stringify(await response.clone().text()));
+  assert.equal(response.headers.get('Content-Type'), 'application/vnd.knowledge-inspect.v1+json');
+  assert.equal(objects.inputs.size, 0, 'nenhum byte copiado para o bucket de entrada');
+  assert.equal(starts(), 1);
+  const env = envOf(dispatched()[0]!);
+  assert.equal(env.JOB_SOURCE_BUCKET, originalsBucket);
+  assert.equal(env.JOB_MAX_INPUT_BYTES, String(600 * 1024 * 1024));
+  const args = dispatched()[0]!.template.containers[0]!.args;
+  assert.equal(args[args.indexOf('--input-key') + 1], sourceRef().objectKey);
+  assert.equal(args[args.indexOf('--input-generation') + 1], '7');
+  assert.equal([...ledger.rows.values()][0]!.metrics.sourceBucket, originalsBucket);
+});
+
+test('livro grande: original de outro bucket é recusado antes de iniciar o job', async () => {
+  const { adapter, starts } = makeAdapter({ mode: 'inspect', sourceBucket: originalsBucket });
+  const response = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef({ bucket: 'bucket-de-outra-pessoa' })));
+  assert.equal(response.status, 403);
+  assert.equal((await response.json() as { error: { code: string } }).error.code, 'SOURCE_NOT_ALLOWED');
+  assert.equal(starts(), 0);
+});
+
+test('livro grande: sem bucket de originais configurado, nenhuma referência é aceita', async () => {
+  const { adapter, starts } = makeAdapter({ mode: 'inspect' });
+  const response = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef()));
+  assert.equal(response.status, 403);
+  assert.equal(starts(), 0);
+});
+
+test('livro grande: original acima do limite configurado é recusado com INPUT_TOO_LARGE', async () => {
+  const { adapter, starts } = makeAdapter({ mode: 'inspect', sourceBucket: originalsBucket, maxSourceBytes: 100 * 1024 * 1024 });
+  const response = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef()));
+  assert.equal(response.status, 413);
+  assert.equal((await response.json() as { error: { code: string } }).error.code, 'INPUT_TOO_LARGE');
+  assert.equal(starts(), 0);
+});
+
+test('livro grande: referência com caminho inseguro ou arquivo junto é recusada', async () => {
+  const { adapter, starts } = makeAdapter({ mode: 'inspect', sourceBucket: originalsBucket });
+  const traversal = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef({ objectKey: 'originals/../segredo.pdf' })));
+  assert.equal(traversal.status, 400);
+  const both = await adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef(), { withFile: true }));
+  assert.equal(both.status, 400);
+  assert.equal(starts(), 0);
+});
+
+test('livro grande: falha do job usa o código específico gravado pelo job (ex.: falta de memória)', async () => {
+  class MarkerObjects extends MemoryObjects {
+    override async getOutput() { return null; }
+    async getErrorMarker() { return { errorCode: 'BATCH_OUT_OF_MEMORY' }; }
+  }
+  const objects = new MarkerObjects();
+  const ledger = new MemoryLedger();
+  const requestBody = { documentId, runId, contentHash: inputHash, configurationHash: 'b'.repeat(64), pageStart: 1, pageEnd: 10, profile: {} };
+  const { adapter } = makeAdapter({ mode: 'batch', sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024, executionFails: true, objects, ledger });
+  const response = await adapter.fetch(sourceRequest('/knowledge/batch/v1', sourceRef(), { requestBody }));
+  assert.equal(response.status, 502);
+  assert.equal((await response.json() as { error: { code: string } }).error.code, 'BATCH_OUT_OF_MEMORY');
+  const row = [...ledger.rows.values()][0]!;
+  assert.equal(row.metrics.errorCode, 'BATCH_OUT_OF_MEMORY');
+  assert.equal(row.metrics.cloudRunErrorCode, 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE');
+});
+
+test('consulta com falha passageira (503, rede) não derruba o job; falha contínua ou recusa, sim', async () => {
+  const inspect = Buffer.from('{}');
+  const run = async (fail: (call: number) => Response | Error | null) => {
+    const base = makeAdapter({ mode: 'inspect', outputBody: inspect, sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024 });
+    const inner = (base.adapter as unknown as { options: { fetchImpl: typeof fetch }; fetchImpl: typeof fetch });
+    const real = inner.fetchImpl; let polls = 0;
+    inner.fetchImpl = async (url, init) => {
+      if (String(url).endsWith('/operations/operation-1') || String(url).endsWith('/executions/execution-1')) { const failure = fail(++polls); if (failure instanceof Error) throw failure; if (failure) return failure; }
+      return real(url, init);
+    };
+    const response = await base.adapter.fetch(sourceRequest('/knowledge/inspect/v1', sourceRef()));
+    return { status: response.status, body: await response.text(), polls, starts: base.starts() };
+  };
+  const recovered = await run((call) => (call === 1 ? new Response('x', { status: 503 }) : call === 3 ? new TypeError('rede') : null));
+  assert.equal(recovered.status, 200, recovered.body); assert.equal(recovered.starts, 1);
+  const down = await run(() => new Response('x', { status: 503 }));
+  assert.equal(down.status, 502); assert.equal(down.polls, 10);
+  const denied = await run(() => new Response('x', { status: 403 }));
+  assert.equal(denied.status, 502); assert.equal(denied.polls, 1);
+});
+
+test('nuvem recusa o disparo: 429 dispara de novo na entrega seguinte; 503 sem job correspondente não conta como falha do lote', async () => {
+  const requestBody = { documentId, runId, contentHash: inputHash, configurationHash: 'b'.repeat(64), pageStart: 1, pageEnd: 10, profile: {} };
+  for (const status of [429, 503]) {
+    let clock = Date.parse('2026-12-25T00:00:00Z'); let refuse = 1; let dispatches = 0;
+    const base = makeAdapter({ mode: 'batch', sourceBucket: originalsBucket, maxSourceBytes: 600 * 1024 * 1024, now: () => new Date(clock), sleep: async (ms) => { clock += Math.max(ms, 1_000); }, recovery: { minAgeMs: 1_000, maxAgeMs: 5_000 } });
+    const inner = base.adapter as unknown as { fetchImpl: typeof fetch }; const real = inner.fetchImpl;
+    inner.fetchImpl = async (url, init) => { if (String(url).endsWith(':run')) { dispatches += 1; if (refuse-- > 0) return new Response('x', { status }); } return real(url, init); };
+    const codes: string[] = [];
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      const response = await base.adapter.fetch(sourceRequest('/knowledge/batch/v1', sourceRef(), { requestBody }));
+      if (response.status === 200) { codes.push('ok'); break; }
+      codes.push((await response.json() as { error: { code: string } }).error.code); clock += 60_000;
+    }
+    assert.deepEqual(codes, status === 429 ? ['CLOUD_RUN_HTTP_429', 'ok'] : ['CLOUD_RUN_HTTP_503', 'SUBMISSION_LOST', 'ok']);
+    assert.equal(dispatches, 2);
+  }
 });

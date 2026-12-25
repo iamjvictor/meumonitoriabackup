@@ -9,7 +9,7 @@ test('document forwards attempt and marks final failure once', async () => {
   await assert.rejects(handler({ documentId: 'doc' }, { attempt: 2, maxAttempts: 3, taskName: 'job' }));
   assert.equal(calls.length, 1);
   await assert.rejects(handler({ documentId: 'doc' }, { attempt: 3, maxAttempts: 3, taskName: 'job' }));
-  assert.deepEqual(calls[1], ['doc', { jobId: 'job', attempt: 3, signal: undefined, fenceToken: undefined }]);
+  assert.deepEqual(calls[1], ['doc', { jobId: 'job', attempt: 3, finalAttempt: true, signal: undefined, fenceToken: undefined }]);
   assert.deepEqual(calls[2], ['doc', 'Não foi possível processar o documento. Tente novamente ou envie outro arquivo.']);
 });
 test('question bank and weekly handlers forward arguments', async () => {

@@ -34,6 +34,8 @@ type ChatResponse = {
     finish_reason?: string | null;
     native_finish_reason?: string | null;
     message?: { content?: string | null };
+    /** Falha do fornecedor no meio da resposta: chega com HTTP 200. */
+    error?: { message?: string } | null;
   }>;
   error?: { message?: string };
   usage?: {
@@ -145,6 +147,8 @@ export class OpenRouterClient {
           model,
           temperature: 0,
           max_tokens: 700,
+          // Descrição factual curta: o raciocínio consumiria o limite e cortaria o texto.
+          reasoning: { effort: 'none' },
           messages: [{
             role: 'user',
             content: [
@@ -154,9 +158,14 @@ export class OpenRouterClient {
           }],
         }),
       });
-      const payload = await response.json() as ChatResponse;
-      const description = payload.choices?.[0]?.message?.content?.trim();
-      if (!response.ok || !description) throw new Error(`OpenRouter falhou ao descrever figura (${response.status}).`);
+      // Queda do serviço costuma vir com corpo HTML: o status vale antes de tentar ler o JSON.
+      const payload = await response.json().catch((error: unknown) => { if (response.ok) throw error; return null; }) as ChatResponse | null;
+      const description = payload?.choices?.[0]?.message?.content?.trim();
+      if (!response.ok || !description) {
+        // Só é recusa da imagem quando o modelo respondeu sobre ela; erro no corpo de um 200 é falha do serviço.
+        const imageRefused = [400, 413, 422].includes(response.status) || (response.ok && !payload?.error && !payload?.choices?.[0]?.error && payload?.choices?.[0]?.finish_reason !== 'error');
+        throw Object.assign(new Error(`OpenRouter falhou ao descrever figura (${response.status}).`), { status: response.status, imageRefused });
+      }
       console.log('Descrição visual concluída', {
         event: 'monitor.document_visual_description_completed', model,
         durationMs: Date.now() - startedAt, descriptionChars: description.length,

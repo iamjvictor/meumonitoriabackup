@@ -44,7 +44,7 @@ export function assertProbedVideo(streams: ProbedVideoStream[]) {
  * (necessário para o player trocar de qualidade no meio da aula). Saída: <dir>/master.m3u8, <dir>/<nome>/index.m3u8
  * e <dir>/<nome>/segment-NNNN.ts.
  */
-export function hlsLadderArgs(input: { sourcePath: string; outputDir: string; hasAudio: boolean }): string[] {
+export function hlsLadderArgs(input: { sourcePath: string; outputDir: string; hasAudio: boolean; /** Áudio da transcrição na mesma leitura da fonte (evita uma segunda passada em vídeo longo). */ audioPath?: string }): string[] {
   const split = HLS_LADDER.map((_rendition, index) => `[s${index}]`).join('');
   const scales = HLS_LADDER.map((rendition, index) =>
     `[s${index}]scale=w=-2:h='trunc(min(${rendition.maxHeight},ih)/2)*2',setsar=1[v${index}]`);
@@ -59,6 +59,8 @@ export function hlsLadderArgs(input: { sourcePath: string; outputDir: string; ha
   const streamMap = HLS_LADDER.map((rendition, index) => `v:${index}${input.hasAudio ? `,a:${index}` : ''},name:${rendition.name}`).join(' ');
   return [
     '-nostdin', '-v', 'error', '-i', input.sourcePath,
+    // aresample preenche com silêncio as falhas do áudio da fonte: sem isso os tempos da transcrição adiantam em relação ao vídeo.
+    ...(input.audioPath && input.hasAudio ? ['-map', '0:a:0', '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', '16000', '-c:a', 'flac', input.audioPath] : []),
     '-filter_complex', filter,
     ...perRendition,
     '-pix_fmt', 'yuv420p', '-sc_threshold', '0',

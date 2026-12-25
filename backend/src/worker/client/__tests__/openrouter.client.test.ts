@@ -256,3 +256,21 @@ test('createChatCompletion encaminha imagem como parte multimodal sem modificar 
   assert.deepEqual(receivedBody?.messages, messages);
   globalThis.fetch = originalFetch;
 });
+
+test('descrição de figura pede resposta sem raciocínio, para não cortar o texto', async () => {
+  const { OpenRouterClient } = await import('../openrouter.client.js');
+  const originalFetch = globalThis.fetch;
+  let body: { reasoning?: unknown; max_tokens?: number } = {};
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+    body = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'Gráfico de barras.' } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const result = await new OpenRouterClient().describeVisualAsset({ imageBase64: 'AA==', mimeType: 'image/png', pageNumber: 1 });
+    assert.equal(result.description, 'Gráfico de barras.');
+    assert.deepEqual(body.reasoning, { effort: 'none' });
+    assert.equal(body.max_tokens, 700);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

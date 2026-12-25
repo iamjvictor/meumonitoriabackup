@@ -28,6 +28,33 @@ class BatchCancelledError(RuntimeError):
     pass
 
 
+class BatchTimeoutError(TimeoutError):
+    """Conversion exceeded its deadline; the worker may split the interval."""
+    code = "BATCH_TIMEOUT"
+
+
+class BatchProcessKilledError(RuntimeError):
+    """The Docling child died from a signal (SIGKILL usually means the memory limit)."""
+    code = "BATCH_PROCESS_KILLED"
+
+
+class BatchProcessFailedError(RuntimeError):
+    code = "BATCH_PROCESS_FAILED"
+
+
+class BatchOutputTooLargeError(ValueError):
+    code = "OUTPUT_TOO_LARGE"
+
+
+def _file_sha256(path: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _profile(raw: Any) -> KnowledgeProfile:
     if not isinstance(raw, dict):
         raise ValueError("profile precisa ser um objeto JSON")
@@ -69,11 +96,15 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     request = json.loads(request_path.read_text(encoding="utf-8"))
     profile = _profile(request["profile"])
     start, end = request["pageStart"], request["pageEnd"]
+    if profile.formula_stage == "openrouter-v1":
+        import remote_formulas
+        remote_formulas.api_key()  # Fail before minutes of conversion, not after.
     init_started = time.monotonic()
-    converter = get_document_converter(knowledge_profile=profile)
+    # One slot so the converter can be released before a full-page OCR retry loads its own models.
+    converters = [get_document_converter(knowledge_profile=profile)]
     converter_init_ms = round((time.monotonic() - init_started) * 1000)
     conversion_started = time.monotonic()
-    result = converter.convert(input_path, raises_on_error=False, page_range=(start, end))
+    result = converters[0].convert(input_path, raises_on_error=False, page_range=(start, end))
     conversion_ms = round((time.monotonic() - conversion_started) * 1000)
     document = getattr(result, "document", None)
     status = getattr(getattr(result, "status", None), "value", getattr(result, "status", None))
@@ -82,7 +113,53 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     if document is None:
         raise RuntimeError("Docling retornou ConversionResult sem document")
 
+    native_counts = _native_text_counts(input_path, start, end)
+    conversion_ok = status == "success" and not errors
+    from textless_pages import (
+        BLANK_PAGE, FAILED_PAGE, NOT_RECOGNIZED, RECOVERED, TextlessPages, merge_pages, recognized_characters, resolve_textless_pages,
+    )
+
+    def full_page_converter():
+        import gc
+        converters.clear()
+        gc.collect()
+        return get_document_converter(knowledge_profile=profile, full_page_ocr=True)
+
+    retry_started = time.monotonic()
+    # A failed conversion proves nothing about its pages: every one stays FAILED below.
+    textless = resolve_textless_pages(
+        input_path, document, range(start, end + 1), native_counts,
+        ocr_enabled=profile.do_ocr, full_page_converter=full_page_converter,
+    ) if conversion_ok else TextlessPages()
+    textless_ms = round((time.monotonic() - retry_started) * 1000)
+    blank_pages = {number for number, state in textless.states.items() if state == BLANK_PAGE}
+
+    deferred, readings, readings_ms = None, None, None
+    if profile.formula_stage is not None:
+        import deferred_formulas
+        # After the blank/full-page OCR pass, so indexes match the final document.
+        deferred = deferred_formulas.collect(document, request["contentHash"])
+    if profile.formula_stage == "openrouter-v1":
+        readings_started = time.monotonic()
+        readings = remote_formulas.read_formulas(input_path, [record for record, _ in deferred])
+        for (_, item), reading in zip(deferred, readings, strict=True):
+            if reading["status"] == "READ":
+                item.text = reading["text"]
+        # Whatever is still unread keeps its marker and its empty text, which blocks publication.
+        deferred = [pair for pair, reading in zip(deferred, readings, strict=True) if reading["status"] != "READ"]
+        readings_ms = round((time.monotonic() - readings_started) * 1000)
+    import list_numbers
+    list_numbers.restore(document)
+    inline_readings, inline_ms = None, None
+    if profile.formula_stage == "openrouter-v1":
+        import inline_math
+        inline_started = time.monotonic()
+        inline_readings = inline_math.apply(inline_math.read_paragraphs(input_path, inline_math.candidates(document)))
+        inline_ms = round((time.monotonic() - inline_started) * 1000)
+    text_pages = recognized_characters(document)
     layout = normalize_content_list(document)
+    if deferred is not None:
+        deferred_formulas.mark_layout(layout, deferred)
     from visual_asset_export import export_scanned_page_assets, export_visual_assets
     figure_assets, figure_warnings = export_visual_assets(document, request["contentHash"])
     figure_pages = {asset.page_number for asset in figure_assets}
@@ -90,12 +167,12 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         input_path, request["contentHash"], existing_page_numbers=figure_pages,
         page_start=start, page_end=end,
     )
+    page_assets = [asset for asset in page_assets if asset.page_number not in blank_pages]
     visual_assets = [*figure_assets, *page_assets]
     by_page = {entry["pageNumber"]: entry["elements"] for entry in layout.get("pages", [])}
-    native_counts = _native_text_counts(input_path, start, end)
-    parsed_pages = {getattr(page, 'page_no', None): page for page in getattr(result, 'pages', []) or []}
+    merged_result = merge_pages(result, textless)
+    parsed_pages = {getattr(page, 'page_no', None): page for page in merged_result.pages}
     pages = []
-    conversion_ok = status == "success" and not errors
     for number in range(start, end + 1):
         elements = by_page.get(number, [])
         character_count = sum(len(element.get("text") or "") for element in elements)
@@ -107,18 +184,28 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         cells = getattr(parsed_page, 'textline_cells', None) if parsed_page is not None else None
         ocr_cells = sum(getattr(cell, 'from_ocr', False) is True for cell in cells) if cells is not None else None
         native_count = native_counts[number]
-        # A scanned page with no recognized text is not proven blank, even if
-        # the converter returned an image or another non-text layout item.
-        missing_scan_text = native_count in (None, 0) and character_count == 0
-        page_ok = conversion_ok and has_converted_items and not missing_scan_text
-        page_errors = [] if page_ok else (errors or ["Página sem texto reconhecido ou itens Docling; conteúdo vazio não foi comprovado."])
+        state = textless.states.get(number)
+        if state == BLANK_PAGE and conversion_ok and not elements and image_count == 0:
+            page_status, page_errors = "VERIFIED_BLANK", []
+        elif conversion_ok and has_converted_items and number in text_pages and state != FAILED_PAGE:
+            page_status, page_errors = "CONVERTED", []
+        elif conversion_ok and state == NOT_RECOGNIZED and image_count > 0:
+            # Picture without text: the image is kept and the page is reported, never silently accepted.
+            page_status, page_errors = "CONVERTED", []
+        else:
+            detail = textless.details.get(number) if state == FAILED_PAGE else None
+            page_status = "FAILED"
+            page_errors = errors or [f"{detail or 'Página sem texto reconhecido.'} O raster sozinho não comprova conteúdo nem página em branco."]
         pages.append({
             "pageNumber": number,
-            "status": "CONVERTED" if page_ok else "FAILED",
+            "status": page_status,
             "characterCount": character_count,
             "layoutItemCount": len(elements),
             "imageCount": image_count,
             "errors": page_errors,
+            **({"blankEvidence": textless.details[number]} if page_status == "VERIFIED_BLANK" else {}),
+            **({"textRecognition": "NOT_RECOGNIZED"} if page_status == "CONVERTED" and state == NOT_RECOGNIZED else {}),
+            **({"textRecognition": "RECOVERED_FULL_PAGE_OCR"} if page_status == "CONVERTED" and state == RECOVERED else {}),
             "ocrEvidence": {
                 "requested": profile.do_ocr,
                 "reason": "configured" if profile.do_ocr else "disabled_by_profile",
@@ -129,7 +216,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         })
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    markdown = document.export_to_markdown()
+    markdown = document.export_to_markdown() if deferred is None else deferred_formulas.export_markdown(document, deferred)
     doc_json = document.export_to_dict()
     (output_dir / "document.md").write_text(markdown, encoding="utf-8")
     write_json(output_dir / "document.json", doc_json)
@@ -137,7 +224,7 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
     if profile.ocr_confidence_policy == "required-v1":
         from ocr_confidence import build_ocr_confidence
         sidecar = build_ocr_confidence(
-            result, document, review_threshold=profile.ocr_review_threshold, ocr_enabled=profile.do_ocr,
+            merged_result, document, review_threshold=profile.ocr_review_threshold, ocr_enabled=profile.do_ocr,
         )
         write_json(output_dir / "ocr-confidence.json", sidecar)
     for asset in visual_assets:
@@ -151,11 +238,16 @@ def _conversion_child(input_path: Path, request_path: Path, output_dir: Path) ->
         "pages": pages,
         "visualAssets": [asset.manifest_entry() for asset in visual_assets],
         "assetWarnings": [*figure_warnings, *page_warnings],
+        **({"deferredFormulas": deferred_formulas.manifest_entry(deferred)} if deferred is not None else {}),
+        **({"formulaReadings": remote_formulas.write_evidence(output_dir, readings), "formulaReadingsMs": readings_ms} if readings is not None else {}),
+        **({"inlineMath": inline_readings, "inlineMathMs": inline_ms} if inline_readings is not None else {}),
         "status": "COMPLETED" if all(page["status"] != "FAILED" for page in pages) else "PARTIAL",
         "conversionStatus": status,
         "errors": errors,
         "converterInitializationMs": converter_init_ms,
         "conversionMs": conversion_ms,
+        "textlessPagesMs": textless_ms,
+        "fullPageOcrPages": sorted(textless.full_page_ocr),
         "peakRssBytes": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1024 if sys.platform != "darwin" else 1)),
         "peakRssScope": "conversion_child_process",
     })
@@ -192,7 +284,7 @@ def run_batch(
         raise ValueError("configurationHash não corresponde ao perfil efetivo")
     if not input_path.is_file():
         raise ValueError("arquivo PDF ausente")
-    if sha256_bytes(input_path.read_bytes()) != request["contentHash"].lower():
+    if _file_sha256(input_path) != request["contentHash"].lower():
         raise ValueError("hash do arquivo não corresponde a contentHash")
     if cancel_event is not None and cancel_event.is_set():
         raise BatchCancelledError("O lote foi cancelado antes de criar o subprocesso.")
@@ -208,7 +300,7 @@ def run_batch(
     if started >= local_deadline:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
-        raise TimeoutError("Prazo absoluto expirou antes de iniciar o subprocesso.")
+        raise BatchTimeoutError("Prazo absoluto expirou antes de iniciar o subprocesso.")
     process = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--child", str(input_path), str(req_file), str(child_out)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -224,7 +316,7 @@ def run_batch(
             if remaining <= 0:
                 _terminate_group(process)
                 process.communicate()
-                raise TimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+                raise BatchTimeoutError("O limite absoluto de fila e conversão do lote expirou.")
             try:
                 process.communicate(timeout=min(0.1, remaining))
                 break
@@ -233,20 +325,22 @@ def run_batch(
         if cancel_event is not None and cancel_event.is_set():
             raise BatchCancelledError("Todos os clientes encerraram a solicitação do lote.")
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+            raise BatchTimeoutError("O limite absoluto de fila e conversão do lote expirou.")
+        if process.returncode is not None and process.returncode < 0:
+            raise BatchProcessKilledError(f"subprocesso Docling encerrado pelo sinal {-process.returncode}")
         if process.returncode != 0:
-            raise RuntimeError(f"subprocesso Docling terminou com código {process.returncode}")
+            raise BatchProcessFailedError(f"subprocesso Docling terminou com código {process.returncode}")
         manifest_path = child_out / "manifest.json"
         if not manifest_path.is_file():
             raise RuntimeError("subprocesso terminou sem manifest")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
+            raise BatchTimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
         manifest.update({key: request[key] for key in ("documentId", "runId", "contentHash", "configurationHash", "pageStart", "pageEnd")})
         if max_response_bytes is not None:
             total_file_bytes = sum(path.stat().st_size for path in child_out.rglob("*") if path.is_file() and path.name != "manifest.json")
             if total_file_bytes > max_response_bytes * 3 // 4:
-                raise ValueError("Artefatos do lote excedem o limite de resposta")
+                raise BatchOutputTooLargeError("Artefatos do lote excedem o limite de resposta")
         files = build_files(child_out)
         if cancel_event is not None and cancel_event.is_set():
             raise BatchCancelledError("Todos os clientes encerraram a solicitação do lote.")
@@ -262,7 +356,7 @@ def run_batch(
         write_json(output_dir / "manifest.json", manifest)
         package = [{"path": item["path"], "sha256": item["sha256"], "contentBase64": item["contentBase64"]} for item in files]
         if time.monotonic() >= local_deadline:
-            raise TimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
+            raise BatchTimeoutError("Prazo absoluto expirou durante a preparação dos artefatos.")
         return {"manifest": manifest, "files": files, "artifactChecksum": package_checksum(files), "durationMs": round((time.monotonic() - started) * 1000)}
     finally:
         _terminate_group(process)

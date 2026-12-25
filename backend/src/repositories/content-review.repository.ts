@@ -359,6 +359,13 @@ export async function createManualFlashcard(userId: string, monitorId: string, i
   });
 }
 
+/** Páginas prontas / total da execução de conhecimento mais recente; null quando o documento não é processado em lotes. */
+export function knowledgePageProgress(run: { pageCount: number; batches: Array<{ pageStart: number; pageEnd: number }> } | undefined): { completedPages: number | null; totalPages: number | null } {
+  if (!run || !Number.isInteger(run.pageCount) || run.pageCount <= 0) return { completedPages: null, totalPages: null };
+  const completed = run.batches.reduce((sum, batch) => sum + Math.max(0, batch.pageEnd - batch.pageStart + 1), 0);
+  return { completedPages: Math.min(completed, run.pageCount), totalPages: run.pageCount };
+}
+
 export async function listDocumentsForMonitor(userId: string, monitorId: string) {
   const teacher = await prisma.teacher.findUnique({ where: { userId }, select: { id: true } });
   if (!teacher) return [];
@@ -368,17 +375,24 @@ export async function listDocumentsForMonitor(userId: string, monitorId: string)
     include: {
       subject: { select: { id: true, name: true } },
       topic: { select: { id: true, name: true } },
+      // Progresso de livros em lotes: só a execução mais recente e só as faixas de páginas concluídas.
+      knowledgeProcessingRuns: {
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: { pageCount: true, batches: { where: { status: 'COMPLETED' }, select: { pageStart: true, pageEnd: true } } },
+      },
     },
     orderBy: { createdAt: 'desc' },
   });
   if (!documents.length) return [];
-  return documents.map((document) => {
+  return documents.map(({ knowledgeProcessingRuns, ...document }) => {
     const failed = document.status === 'FAILED';
     const mapped = failed ? mapDocumentError(document.errorMessage) : null;
     // PARTIAL_SUCCESS/NEEDS_OCR também carregam texto técnico: nunca devolver o bruto ao front.
     const friendlyNonFailed = failed ? null : document.status === 'NEEDS_OCR' ? 'Este arquivo parece ser escaneado (imagem). Envie uma versão com texto selecionável ou aplique OCR antes de enviar.' : mapDocumentWarning(document.errorMessage);
     return {
       ...document,
+      ...knowledgePageProgress(knowledgeProcessingRuns?.[0]),
       reprocessCount: document.reprocessCount,
       reprocessLimit: env.DOCUMENT_REPROCESS_LIMIT,
       errorCode: mapped?.errorCode ?? null,

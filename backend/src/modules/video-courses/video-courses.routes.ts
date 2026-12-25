@@ -39,7 +39,13 @@ const coursePatchBody = z.object({
   /** Liga/desliga a oferta de combo (sem preço: o combo usa a tabela padrão). */
   comboEnabled: z.boolean().optional(),
 }).strict();
-const uploadBody = z.object({ fileName: z.string().trim().min(1).max(180), sizeBytes: z.number().int().positive().max(2_147_483_647), contentType: z.enum(['video/mp4', 'video/webm', 'video/quicktime']) }).strict();
+const uploadBody = z.object({ fileName: z.string().trim().min(1).max(180), sizeBytes: z.number().int().positive(), contentType: z.enum(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska']) }).strict();
+/** 2 GB por padrão. Suba para 10 GB só onde o job lê o bucket montado (VIDEO_SOURCE_MOUNT_DIR), sem baixar a fonte para a memória. */
+const DEFAULT_VIDEO_UPLOAD_MAX_BYTES = 2_147_483_647;
+function videoUploadMaxBytes(env: Record<string, string | undefined>) {
+  const value = Number(env.VIDEO_UPLOAD_MAX_BYTES);
+  return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_VIDEO_UPLOAD_MAX_BYTES;
+}
 const VIDEO_UPLOAD_SESSION_TTL_MS = 6 * 24 * 60 * 60_000;
 
 function fail(code: string, statusCode: number, publicMessage: string, details?: unknown): never {
@@ -377,7 +383,10 @@ export async function videoCoursesRoutes(app: FastifyInstance, dependencies: Dep
 
   app.post('/:courseId/lessons/:lessonId/video-uploads', async (request, reply) => {
     const userId = requireTeacher(request); const { courseId, lessonId } = request.params as { courseId: string; lessonId: string };
-    const body = parse(uploadBody, request.body); const course = await ownedCourse(userId, courseId);
+    const body = parse(uploadBody, request.body);
+    const maxBytes = videoUploadMaxBytes(dependencies.storageEnv ?? process.env);
+    if (body.sizeBytes > maxBytes) fail('VIDEO_TOO_LARGE', 413, `O vídeo tem ${(body.sizeBytes / 1024 ** 3).toFixed(1).replace('.', ',')} GB; o limite é ${Math.round(maxBytes / 1024 ** 3)} GB. Divida a aula em partes ou exporte em Full HD (1080p).`);
+    const course = await ownedCourse(userId, courseId);
     if (course.status === 'PUBLISHED') fail('COURSE_ALREADY_PUBLISHED', 409, 'Um curso publicado não pode ser editado.');
     const lesson = await lessonOwner(userId, courseId, lessonId);
     const fileName = body.fileName.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180) || 'video';

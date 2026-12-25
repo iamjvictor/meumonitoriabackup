@@ -19,6 +19,15 @@ export const PERMANENT_MESSAGES: RegExp[] = [
   /^Nao foi possivel extrair texto do PDF/i,
   /^Documento não pertence ao monitor esperado/i,
   /^Nenhum chunk recuperavel/i,
+  // Livros grandes (frases inteiras, escritas para o professor, sem conteúdo do documento).
+  /^Não foi possível processar (?:a|as|a\(s\)) página.*$/i,
+  /^Não foi possível processar o livro.*$/i,
+  /^O original do livro não está completo.*$/i,
+  /^Livros grandes \(acima de 50 MB\) só podem.*$/i,
+  /^O processamento de livros grandes está desativado.*$/i,
+  // Conversão para PDF (document-pdf-preparation.service.ts).
+  /^Este arquivo está protegido por senha\..*$/i,
+  /^Não conseguimos abrir este arquivo(?: a tempo)?\..*$/i,
 ];
 
 /**

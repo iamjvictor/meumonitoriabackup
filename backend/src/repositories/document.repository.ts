@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { supabaseAdmin } from '../lib/supabase.js';
 import type { UploadDocumentInput } from '../models/document.model.js';
 import { documentTagToDatabase } from '../models/document.model.js';
+import type { DocumentOriginalRef } from '../modules/documents/direct-upload.service.js';
 import { DOCUMENT_PROCESSING_VERSION, ensureDocumentProcessingJobs } from './document-processing-job.repository.js';
 import { compressPdfForStorage, STORAGE_FILE_LIMIT_BYTES } from '../services/pdf-compression.service.js';
 
@@ -145,7 +146,11 @@ export class DocumentRepository {
   }
 
   /** Registra no banco um documento cujo arquivo já está no Storage (upload direto). Idempotente por documentId. */
-  async createFromStoredObject(input: { documentId: string; teacherId: string; monitorId: string; subjectId: string; topicId: string | null; tag: UploadDocumentInput['tag']; originalName: string; storagePath: string; mimeType: string; sizeBytes: number }) {
+  async findById(documentId: string) {
+    return prisma.monitorDocument.findUnique({ where: { id: documentId } });
+  }
+
+  async createFromStoredObject(input: { documentId: string; teacherId: string; monitorId: string; subjectId: string; topicId: string | null; tag: UploadDocumentInput['tag']; originalName: string; storagePath: string; mimeType: string; sizeBytes: number; original?: DocumentOriginalRef }) {
     const find = () => prisma.monitorDocument.findUnique({ where: { id: input.documentId } });
     const existing = await find();
     if (existing) return existing;
@@ -155,8 +160,20 @@ export class DocumentRepository {
         tag: documentTagToDatabase[input.tag], originalName: input.originalName, storagePath: input.storagePath, mimeType: input.mimeType,
         sizeBytes: input.sizeBytes, status: 'QUEUED', processingVersion: DOCUMENT_PROCESSING_VERSION,
         ...(input.topicId ? { topicLinks: { create: [{ topicId: input.topicId }] } } : {}),
+        // Mesma transação (create aninhado): documento e referência do original nascem juntos, antes de enfileirar.
+        ...(input.original ? { originalObject: { create: {
+          provider: input.original.provider, bucket: input.original.bucket, objectKey: input.original.objectKey,
+          generation: BigInt(input.original.generation), sizeBytes: BigInt(input.original.sizeBytes), sha256: input.original.sha256, crc32c: input.original.crc32c ?? null,
+        } } } : {}),
       },
     }), find);
+  }
+
+  /** Subconjunto das chaves que ainda têm linha em document_original_objects (usado pela limpeza de originais sem documento). */
+  async findReferencedOriginals(bucket: string, objectKeys: string[]) {
+    if (objectKeys.length === 0) return new Set<string>();
+    const rows = await prisma.documentOriginalObject.findMany({ where: { bucket, objectKey: { in: objectKeys } }, select: { objectKey: true } });
+    return new Set(rows.map((row) => row.objectKey));
   }
 
   /**

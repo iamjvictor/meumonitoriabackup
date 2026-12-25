@@ -10,7 +10,16 @@ const MAX_CHUNK_OUTPUT_BYTES = 20 * 1024 * 1024;
 const MAX_GENERAL_OUTPUT_BYTES = 64 * 1024 * 1024;
 const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
-export type CloudRunJobMode = 'chunk-v1' | 'chunk-v2' | 'parse' | 'batch';
+export type CloudRunJobMode = 'chunk-v1' | 'chunk-v2' | 'parse' | 'batch' | 'inspect';
+
+/** Original lido pelo job direto do bucket de originais (sem bytes no worker). */
+export type CloudRunJobSource = { bucket: string; objectKey: string; generation: number; sizeBytes: number; sha256: string };
+
+/** Códigos específicos que o job grava em `<outputKey>.error`; refinam a falha terminal genérica do Cloud Run. */
+const JOB_ERROR_MARKER_CODES = new Set([
+  'BATCH_TIMEOUT', 'BATCH_PROCESS_KILLED', 'BATCH_OUT_OF_MEMORY', 'BATCH_PROCESS_FAILED',
+  'OUTPUT_TOO_LARGE', 'INPUT_HASH_MISMATCH', 'INPUT_TOO_LARGE', 'INVALID_PDF',
+]);
 
 export type CloudRunJobRecord = {
   id: string;
@@ -39,6 +48,8 @@ export interface CloudRunJobLedger {
 export interface CloudRunJobObjectStore {
   putInput(key: string, bytes: Buffer, metadata: Record<string, string>): Promise<number>;
   getOutput(key: string, maxBytes: number): Promise<{ bytes: Buffer; generation: number; contentType: string; metadata: Record<string, string> } | null>;
+  /** Lê o marcador de erro que o job grava ao falhar (`<outputKey>.error`); opcional. */
+  getErrorMarker?(key: string): Promise<{ errorCode: string } | null>;
 }
 
 export type CloudRunJobFetchOptions = {
@@ -51,8 +62,14 @@ export type CloudRunJobFetchOptions = {
   enableOcr: boolean;
   pollIntervalMs: number;
   timeoutMs: number;
+  /** Espera máxima por vaga na região, fora do prazo do job (padrão 0). */
+  queueWaitMs?: number;
   /** Prefixo privado opcional (com barra final) para as chaves de objetos GCS; vazio mantém inputs//outputs/. */
   keyPrefix?: string;
+  /** Bucket de originais que o job pode ler por referência; sem ele, referências são recusadas. */
+  sourceBucket?: string;
+  /** Teto de tamanho do original por referência (repasse ao job em JOB_MAX_INPUT_BYTES). */
+  maxSourceBytes?: number;
   /** Idade mínima de um envio incerto antes de tentar correlação remota (padrão 120 s). */
   submissionRecoveryMinAgeMs?: number;
   /** Idade máxima de um envio incerto sem correspondência antes de marcar falha de envio (padrão 600 s). */
@@ -103,8 +120,8 @@ export class CloudRunJobFetchAdapter {
       signal: init?.signal,
     });
     try {
-      const { mode, documentId, requestId, expectedSha256, fileBytes, batchRequest } = await parseRequest(request, pathname);
-      const result = await this.execute({ mode, documentId, requestId, expectedSha256, fileBytes, batchRequest, signal: init?.signal ?? sourceRequest?.signal });
+      const { mode, documentId, requestId, expectedSha256, fileBytes, batchRequest, source } = await parseRequest(request, pathname, this.options);
+      const result = await this.execute({ mode, documentId, requestId, expectedSha256, fileBytes, batchRequest, source, signal: init?.signal ?? sourceRequest?.signal });
       return new Response(new Uint8Array(result.bytes), {
         status: 200,
         headers: {
@@ -161,7 +178,7 @@ export class CloudRunJobFetchAdapter {
           continue;
         }
         const { mode, requestId, inputKey, outputKey, inputGeneration } = record.metrics;
-        if (!['parse', 'chunk-v1', 'chunk-v2', 'batch'].includes(String(mode)) || typeof requestId !== 'string' || typeof inputKey !== 'string' || typeof outputKey !== 'string' || typeof inputGeneration !== 'number') continue;
+        if (!['parse', 'chunk-v1', 'chunk-v2', 'batch', 'inspect'].includes(String(mode)) || typeof requestId !== 'string' || typeof inputKey !== 'string' || typeof outputKey !== 'string' || typeof inputGeneration !== 'number') continue;
         const batchRequest = record.metrics.batchRequest && typeof record.metrics.batchRequest === 'object' && !Array.isArray(record.metrics.batchRequest) ? record.metrics.batchRequest as Record<string, unknown> : undefined;
         if (mode === 'batch' && !batchRequest) continue;
         const digest = typeof record.metrics.imageDigest === 'string' ? record.metrics.imageDigest : this.options.imageDigest;
@@ -203,13 +220,17 @@ export class CloudRunJobFetchAdapter {
 
   private async executeOnce(run: { previousFailureCode?: string }, input: {
     mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string;
-    fileBytes: Buffer; batchRequest?: Record<string, unknown>; signal?: AbortSignal;
+    fileBytes?: Buffer; batchRequest?: Record<string, unknown>; source?: CloudRunJobSource; signal?: AbortSignal;
   }) {
-    if (input.fileBytes.length === 0 || input.fileBytes.length > MAX_INPUT_BYTES) throw new CloudRunJobError('INPUT_TOO_LARGE', 413);
-    if (sha256(input.fileBytes) !== input.expectedSha256) throw new CloudRunJobError('INPUT_HASH_MISMATCH', 400);
-    if (!input.fileBytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new CloudRunJobError('INVALID_PDF', 400);
+    if (!input.source) {
+      if (!input.fileBytes || input.fileBytes.length === 0 || input.fileBytes.length > MAX_INPUT_BYTES) throw new CloudRunJobError('INPUT_TOO_LARGE', 413);
+      if (sha256(input.fileBytes) !== input.expectedSha256) throw new CloudRunJobError('INPUT_HASH_MISMATCH', 400);
+      if (!input.fileBytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new CloudRunJobError('INVALID_PDF', 400);
+    }
 
     const identity = {
+      // Só entra na identidade quando há referência: chaves do caminho antigo não mudam.
+      ...(input.source ? { source: { bucket: input.source.bucket, objectKey: input.source.objectKey, generation: input.source.generation } } : {}),
       mode: input.mode,
       documentId: input.documentId,
       requestId: input.requestId,
@@ -220,7 +241,7 @@ export class CloudRunJobFetchAdapter {
     };
     const idempotencyKey = sha256(Buffer.from(stableJson(identity)));
     const keyPrefix = this.options.keyPrefix && this.options.keyPrefix.length > 0 ? `${this.options.keyPrefix.replace(/\/+$/, '')}/` : '';
-    const inputKey = `${keyPrefix}inputs/${idempotencyKey}.pdf`;
+    const inputKey = input.source ? input.source.objectKey : `${keyPrefix}inputs/${idempotencyKey}.pdf`;
     const outputKey = `${keyPrefix}outputs/${idempotencyKey}.bin`;
     const contentHash = input.expectedSha256;
     const configHash = sha256(Buffer.from(stableJson({ mode: input.mode, batchRequest: input.batchRequest ?? null, imageDigest: this.options.imageDigest, enableOcr: this.options.enableOcr })));
@@ -228,9 +249,9 @@ export class CloudRunJobFetchAdapter {
     const candidate: CloudRunJobRecord = {
       id: randomUUID(), documentId: input.documentId, contentHash, configurationHash: configHash,
       idempotencyKey, status: 'SUBMITTING', startedAt: createdAt, updatedAt: createdAt,
-      metrics: { mode: input.mode, requestId: input.requestId, inputKey, outputKey, outputBucket: this.options.outputBucket, batchRequest: input.batchRequest ?? null, imageDigest: this.options.imageDigest, enableOcr: this.options.enableOcr },
+      metrics: { mode: input.mode, requestId: input.requestId, inputKey, outputKey, outputBucket: this.options.outputBucket, batchRequest: input.batchRequest ?? null, imageDigest: this.options.imageDigest, enableOcr: this.options.enableOcr, ...(input.source ? { sourceBucket: input.source.bucket, inputGeneration: input.source.generation } : {}) },
     };
-    const deadline = createdAt.getTime() + this.options.timeoutMs;
+    const deadline: JobDeadline = { at: createdAt.getTime() + this.options.timeoutMs, queueEnd: createdAt.getTime() + (this.options.queueWaitMs ?? 0) };
     const staleBefore = new Date(createdAt.getTime() - Math.max(90_000, this.options.pollIntervalMs * 4));
     // Falha terminal da execução anterior (antes do novo claim, que limpa o registro): base para detectar repetição.
     const previousRun = await this.options.ledger.find(idempotencyKey);
@@ -238,7 +259,8 @@ export class CloudRunJobFetchAdapter {
     let claim = await this.options.ledger.claim(candidate, staleBefore);
     let inputGeneration: number;
     try {
-      inputGeneration = await this.objectStore.putInput(inputKey, input.fileBytes, {
+      // Original por referência: o job lê a geração exata do bucket de originais; nada é copiado.
+      inputGeneration = input.source ? input.source.generation : await this.objectStore.putInput(inputKey, input.fileBytes!, {
         'input-sha256': contentHash, 'document-id': input.documentId, 'request-id': input.requestId,
         'mode': input.mode, 'idempotency-key': idempotencyKey,
       });
@@ -254,7 +276,7 @@ export class CloudRunJobFetchAdapter {
 
     while (true) {
       if (input.signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
-      if (this.now().getTime() >= deadline) throw new CloudRunJobError('JOB_TIMEOUT', 504);
+      if (this.now().getTime() >= deadline.at) throw new CloudRunJobError('JOB_TIMEOUT', 504);
 
       const storedOutput = await this.objectStore.getOutput(outputKey, outputLimit(input.mode));
       if (storedOutput && claim.record.status === 'COMPLETED') {
@@ -277,13 +299,13 @@ export class CloudRunJobFetchAdapter {
         claim = { owner: true, record: { ...claim.record, updatedAt: dispatchTime, metrics: pendingMetrics } };
         try {
           const operation = await this.startJob({ ...input, inputKey, inputGeneration, outputKey, idempotencyKey });
-          const runningMetrics = { ...claim.record.metrics, submissionUncertain: false, inputGeneration, inputBytes: input.fileBytes.length, operationName: operation.name };
+          const runningMetrics = { ...claim.record.metrics, submissionUncertain: false, inputGeneration, inputBytes: input.source?.sizeBytes ?? input.fileBytes!.length, operationName: operation.name };
           claim = { owner: false, record: { ...claim.record, status: 'RUNNING', metrics: runningMetrics, updatedAt: this.now() } };
           await this.options.ledger.update(claim.record.id, { status: 'RUNNING', updatedAt: this.now(), metrics: runningMetrics });
         } catch (error) {
           // A 4xx response is a definitive rejection; timeouts and transport/5xx errors are ambiguous.
           const code = error instanceof CloudRunJobError ? error.code : 'JOB_SUBMISSION_FAILED';
-          if (/^CLOUD_RUN_HTTP_4\d\d$/.test(code) && code !== 'CLOUD_RUN_HTTP_408' && code !== 'CLOUD_RUN_HTTP_429') {
+          if (/^CLOUD_RUN_HTTP_4\d\d$/.test(code) && code !== 'CLOUD_RUN_HTTP_408') {
             await this.options.ledger.update(claim.record.id, { status: 'FAILED', updatedAt: this.now(), finishedAt: this.now(), errorCode: code, metrics: { ...claim.record.metrics, submissionUncertain: false, errorCode: code } });
           }
           throw error;
@@ -311,7 +333,10 @@ export class CloudRunJobFetchAdapter {
           return { bytes: output.bytes, contentType: output.contentType };
         } catch (error) {
           if (error instanceof CloudRunTerminalError) {
-            await this.options.ledger.updateRunning(current.id, current.updatedAt, { status: 'FAILED', updatedAt: this.now(), finishedAt: error.finishedAt ?? this.now(), errorCode: error.code, metrics: { ...current.metrics, errorCode: error.code, ...(error.executionName ? { executionName: error.executionName } : {}), ...(error.reason ? { terminalReason: error.reason } : {}) } });
+            const specific = await this.readErrorMarker(outputKey);
+            const code = specific ?? error.code;
+            await this.options.ledger.updateRunning(current.id, current.updatedAt, { status: 'FAILED', updatedAt: this.now(), finishedAt: error.finishedAt ?? this.now(), errorCode: code, metrics: { ...current.metrics, errorCode: code, ...(specific ? { cloudRunErrorCode: error.code } : {}), ...(error.executionName ? { executionName: error.executionName } : {}), ...(error.reason ? { terminalReason: error.reason } : {}) } });
+            if (specific) throw new CloudRunJobError(specific, 502);
           }
           throw error;
         }
@@ -329,14 +354,25 @@ export class CloudRunJobFetchAdapter {
         claim = await this.options.ledger.claim({ ...candidate, id: current.id, startedAt: this.now(), updatedAt: this.now() }, staleBefore);
         continue;
       }
-      await this.sleep(Math.min(this.options.pollIntervalMs, Math.max(1, deadline - this.now().getTime())), input.signal);
+      await this.sleep(Math.min(this.options.pollIntervalMs, Math.max(1, deadline.at - this.now().getTime())), input.signal);
+    }
+  }
+
+  /** Código específico gravado pelo job; leitura best-effort (falha aqui mantém o código genérico). */
+  private async readErrorMarker(outputKey: string): Promise<string | undefined> {
+    if (!this.objectStore.getErrorMarker) return undefined;
+    try {
+      const marker = await this.objectStore.getErrorMarker(`${outputKey}.error`);
+      return marker && JOB_ERROR_MARKER_CODES.has(marker.errorCode) ? marker.errorCode : undefined;
+    } catch {
+      return undefined;
     }
   }
 
   private async startJob(input: {
     mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string;
     batchRequest?: Record<string, unknown>; inputKey: string; inputGeneration: number;
-    outputKey: string; idempotencyKey: string; fileBytes: Buffer; signal?: AbortSignal;
+    outputKey: string; idempotencyKey: string; source?: CloudRunJobSource; signal?: AbortSignal;
   }) {
     const batchRequest = input.batchRequest ? stableJson(input.batchRequest) : 'null';
     const args = [
@@ -362,6 +398,10 @@ export class CloudRunJobFetchAdapter {
         // cuja resposta se perdeu antes de gravar operationName.
         { name: 'JOB_DOCUMENT_ID', value: input.documentId },
         { name: 'JOB_REQUEST_ID', value: input.requestId },
+        ...(input.source ? [
+          { name: 'JOB_SOURCE_BUCKET', value: input.source.bucket },
+          { name: 'JOB_MAX_INPUT_BYTES', value: String(this.options.maxSourceBytes ?? input.source.sizeBytes) },
+        ] : []),
       ] }] } }),
     });
     if (!response.ok) throw new CloudRunJobError(`CLOUD_RUN_HTTP_${response.status}`, 502);
@@ -370,14 +410,14 @@ export class CloudRunJobFetchAdapter {
     return { name: body.name };
   }
 
-  private async waitForExecution(operationName: string, signal: AbortSignal | undefined, deadline: number) {
+  private async waitForExecution(operationName: string, signal: AbortSignal | undefined, deadline: JobDeadline) {
+    const failures = { inARow: 0 };
     const operationUrl = `https://run.googleapis.com/v2/${operationName.replace(/^\//, '')}`;
-    while (this.now().getTime() < deadline) {
+    while (this.now().getTime() < deadline.at) {
       if (signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
       const token = await this.accessToken();
-      const response = await this.fetchImpl(operationUrl, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline - this.now().getTime()) });
-      if (!response.ok) throw new CloudRunJobError(`CLOUD_RUN_POLL_HTTP_${response.status}`, 502);
-      const operation = await response.json() as Record<string, unknown>;
+      const operation = await this.pollJson(operationUrl, token, signal, deadline, failures, 'CLOUD_RUN_POLL_HTTP');
+      if (!operation) continue;
       if (operation.done === true) {
         if (operation.error) {
           const details = typeof operation.error === 'object' && operation.error !== null ? operation.error as Record<string, unknown> : {};
@@ -389,9 +429,50 @@ export class CloudRunJobFetchAdapter {
         if (!execution) throw new CloudRunJobError('CLOUD_RUN_EXECUTION_MISSING', 502);
         return this.waitForExecutionResource(execution, signal, deadline);
       }
+      this.trackStart(deadline, operation.metadata);
       await this.sleep(this.options.pollIntervalMs, signal);
     }
     throw new CloudRunJobError('JOB_TIMEOUT', 504);
+  }
+
+  /** Consulta com falha passageira não diz nada sobre o job, que segue rodando: espera e consulta de novo. null = repetir. */
+  private async pollJson(url: string, token: string, signal: AbortSignal | undefined, deadline: JobDeadline, failures: { inARow: number }, errorPrefix: string): Promise<Record<string, unknown> | null> {
+    let failure: unknown;
+    try {
+      const response = await this.fetchImpl(url, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline.at - this.now().getTime()) });
+      if (response.ok) {
+        const body = await response.json() as Record<string, unknown>;
+        failures.inARow = 0;
+        return body;
+      }
+      failure = new CloudRunJobError(`${errorPrefix}_${response.status}`, 502);
+      if (response.status < 500 && response.status !== 429 && response.status !== 408) throw failure;
+    } catch (error) {
+      if (error === failure || signal?.aborted || this.now().getTime() >= deadline.at) throw error;
+      failure = error;
+    }
+    failures.inARow += 1;
+    if (failures.inARow >= MAX_POLL_FAILURES) throw failure;
+    await this.sleep(this.options.pollIntervalMs, signal);
+    return null;
+  }
+
+  /**
+   * Job à espera de vaga na região não gasta o próprio prazo: ele conta do início. A espera tem teto separado e, ao
+   * estourar, o job continua na fila do Cloud Run e a próxima tentativa o reencontra pelo registro.
+   */
+  private trackStart(deadline: JobDeadline, execution: unknown) {
+    if (!this.options.queueWaitMs || !execution || typeof execution !== 'object') return;
+    const { createTime, startTime } = execution as Record<string, unknown>;
+    if (typeof createTime !== 'string') return;
+    const now = this.now().getTime();
+    if (typeof startTime !== 'string') {
+      if (now >= deadline.queueEnd) throw new CloudRunJobError('JOB_QUEUE_TIMEOUT', 504);
+      deadline.at = Math.max(deadline.at, now + this.options.timeoutMs);
+      return;
+    }
+    const started = Date.parse(startTime);
+    if (Number.isFinite(started) && started > deadline.queueEnd - this.options.queueWaitMs) deadline.at = Math.min(started, now) + this.options.timeoutMs;
   }
 
   /** Match an uncertain submission against recent job executions using the
@@ -458,14 +539,15 @@ export class CloudRunJobFetchAdapter {
     return 'lost';
   }
 
-  private async waitForExecutionResource(executionName: string, signal: AbortSignal | undefined, deadline: number) {
+  private async waitForExecutionResource(executionName: string, signal: AbortSignal | undefined, deadline: JobDeadline) {
+    const failures = { inARow: 0 };
     const executionUrl = `https://run.googleapis.com/v2/${executionName.replace(/^\//, '')}`;
-    while (this.now().getTime() < deadline) {
+    while (this.now().getTime() < deadline.at) {
       if (signal?.aborted) throw new CloudRunJobError('REQUEST_ABORTED', 499);
       const token = await this.accessToken();
-      const response = await this.fetchImpl(executionUrl, { headers: { Authorization: `Bearer ${token}` }, signal: mergeTimeoutSignal(signal, deadline - this.now().getTime()) });
-      if (!response.ok) throw new CloudRunJobError(`CLOUD_RUN_EXECUTION_HTTP_${response.status}`, 502);
-      const execution = await response.json() as { completionTime?: unknown; conditions?: Array<{ type?: unknown; state?: unknown; reason?: unknown; executionReason?: unknown }> };
+      const polled = await this.pollJson(executionUrl, token, signal, deadline, failures, 'CLOUD_RUN_EXECUTION_HTTP');
+      if (!polled) continue;
+      const execution = polled as { completionTime?: unknown; conditions?: Array<{ type?: unknown; state?: unknown; reason?: unknown; executionReason?: unknown }> };
       if (execution.completionTime) {
         const completed = execution.conditions?.find((condition) => condition.type === 'Completed');
         if (completed?.state !== 'CONDITION_SUCCEEDED' && completed?.state !== 'CONDITION_FAILED') {
@@ -488,13 +570,14 @@ export class CloudRunJobFetchAdapter {
         }
         return executionName;
       }
+      this.trackStart(deadline, execution);
       await this.sleep(this.options.pollIntervalMs, signal);
     }
     throw new CloudRunJobError('JOB_TIMEOUT', 504);
   }
 
-  private async waitForOutput(key: string, input: { mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string; signal?: AbortSignal }, deadline: number) {
-    while (this.now().getTime() < deadline) {
+  private async waitForOutput(key: string, input: { mode: CloudRunJobMode; documentId: string; requestId: string; expectedSha256: string; signal?: AbortSignal }, deadline: JobDeadline) {
+    while (this.now().getTime() < deadline.at) {
       const output = await this.objectStore.getOutput(key, outputLimit(input.mode));
       if (output) return output;
       await this.sleep(this.options.pollIntervalMs, input.signal);
@@ -513,6 +596,18 @@ export class CloudRunJobFetchAdapter {
     return `https://run.googleapis.com/v2/projects/${encodeURIComponent(this.options.project)}/locations/${encodeURIComponent(this.options.region)}/jobs/${encodeURIComponent(this.options.job)}:run`;
   }
 }
+
+/** A região tem cota de processadores: um lote pode esperar outro job (vídeo, livro) terminar. */
+export const CLOUD_RUN_JOB_QUEUE_WAIT_MS = 8 * 60_000;
+
+/** O job não chegou a ler nada (nuvem sem vaga ou recusando pedidos): o trabalho espera e a tentativa não conta. */
+export const CAPACITY_CODES = new Set(['JOB_QUEUE_TIMEOUT', 'CLOUD_RUN_HTTP_429', 'CLOUD_RUN_HTTP_503', 'SUBMISSION_LOST']);
+
+/** Consultas seguidas com falha antes de desistir de acompanhar o job. */
+const MAX_POLL_FAILURES = 10;
+
+/** `at`: fim do prazo do job, contado do início dele. `queueEnd`: até quando esperar que ele comece. */
+type JobDeadline = { at: number; queueEnd: number };
 
 /** Falhas terminais de execução que podem ser de infra na 1ª vez, mas são determinísticas se repetem na reexecução. */
 const REPEATABLE_TERMINAL_CODES = new Set(['CLOUD_RUN_EXECUTION_FAILED', 'JOB_FAILED', 'CLOUD_RUN_EXECUTION_NON_ZERO_EXIT_CODE']);
@@ -562,29 +657,69 @@ export class GcsCloudRunJobObjectStore implements CloudRunJobObjectStore {
     const [bytes] = await version.download();
     return { bytes, generation, contentType: metadata.contentType ?? 'application/octet-stream', metadata: (metadata.metadata ?? {}) as Record<string, string> };
   }
+
+  async getErrorMarker(key: string) {
+    const file = this.storage.bucket(this.outputBucket).file(key);
+    let metadata;
+    try { [metadata] = await file.getMetadata(); }
+    catch (error) { if ((error as { code?: number }).code === 404) return null; throw error; }
+    if (Number(metadata.size) > 4096) return null;
+    const [bytes] = await file.download();
+    const parsed = JSON.parse(bytes.toString('utf8')) as { errorCode?: unknown };
+    return typeof parsed.errorCode === 'string' ? { errorCode: parsed.errorCode } : null;
+  }
 }
 
 function isJobPath(pathname: string): boolean {
-  return ['/chunk', '/chunk/v2', '/knowledge/batch/v1', '/v1/parse'].includes(pathname);
+  return ['/chunk', '/chunk/v2', '/knowledge/batch/v1', '/knowledge/inspect/v1', '/v1/parse'].includes(pathname);
 }
 
-async function parseRequest(request: Request, pathname: string) {
+async function parseRequest(request: Request, pathname: string, options: Pick<CloudRunJobFetchOptions, 'sourceBucket' | 'maxSourceBytes'>) {
   const form = await request.formData();
   const file = form.get('file');
-  if (!isBlob(file)) throw new CloudRunJobError('FILE_REQUIRED', 400);
-  const fileBytes = Buffer.from(await file.arrayBuffer());
+  const rawSource = form.get('source');
+  if (pathname === '/knowledge/inspect/v1' && typeof rawSource !== 'string') throw new CloudRunJobError('SOURCE_REQUIRED', 400);
+  if (typeof rawSource === 'string' && isBlob(file)) throw new CloudRunJobError('INVALID_SOURCE', 400);
+  const source = typeof rawSource === 'string' && (pathname === '/knowledge/batch/v1' || pathname === '/knowledge/inspect/v1')
+    ? parseSource(rawSource, options)
+    : undefined;
+  if (!source && !isBlob(file)) throw new CloudRunJobError('FILE_REQUIRED', 400);
+  const fileBytes = source ? undefined : Buffer.from(await (file as File).arrayBuffer());
   const headers = request.headers;
   const rawRequest = form.get('request');
   const batchRequest = pathname === '/knowledge/batch/v1' && typeof rawRequest === 'string'
     ? parseBatchRequest(rawRequest)
     : undefined;
-  const mode: CloudRunJobMode = pathname === '/chunk' ? 'chunk-v1' : pathname === '/chunk/v2' ? 'chunk-v2' : pathname === '/knowledge/batch/v1' ? 'batch' : 'parse';
+  const mode: CloudRunJobMode = pathname === '/chunk' ? 'chunk-v1' : pathname === '/chunk/v2' ? 'chunk-v2' : pathname === '/knowledge/batch/v1' ? 'batch' : pathname === '/knowledge/inspect/v1' ? 'inspect' : 'parse';
   const documentId = headers.get('X-Document-Id') ?? String(batchRequest?.documentId ?? '');
   const expectedSha256 = (headers.get('X-Expected-SHA256') ?? String(batchRequest?.contentHash ?? '')).toLowerCase();
   const requestId = headers.get('X-Request-Id') ?? stableUuid(`${mode}:${documentId}:${expectedSha256}:${stableJson(batchRequest ?? {})}`);
   if (!isUuid(documentId) || !isUuid(requestId) || !/^[a-f0-9]{64}$/.test(expectedSha256)) throw new CloudRunJobError('INVALID_REQUEST_IDENTITY', 400);
   if (batchRequest && (batchRequest.documentId !== documentId || batchRequest.contentHash !== expectedSha256 || !isUuid(String(batchRequest.runId)))) throw new CloudRunJobError('INVALID_BATCH_REQUEST', 400);
-  return { mode, documentId, requestId, expectedSha256, fileBytes, batchRequest };
+  if (mode === 'batch' && !batchRequest) throw new CloudRunJobError('INVALID_BATCH_REQUEST', 400);
+  if (source && source.sha256 !== expectedSha256) throw new CloudRunJobError('INVALID_SOURCE', 400);
+  return { mode, documentId, requestId, expectedSha256, fileBytes, batchRequest, source };
+}
+
+/** Valida a referência ao original: só o bucket configurado, chave segura, geração exata e tamanho dentro do teto. */
+function parseSource(raw: string, options: Pick<CloudRunJobFetchOptions, 'sourceBucket' | 'maxSourceBytes'>): CloudRunJobSource {
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Buffer.byteLength(raw) > 4096) throw new Error();
+    parsed = value as Record<string, unknown>;
+  } catch { throw new CloudRunJobError('INVALID_SOURCE', 400); }
+  if (!options.sourceBucket || parsed.bucket !== options.sourceBucket) throw new CloudRunJobError('SOURCE_NOT_ALLOWED', 403);
+  const { objectKey, generation, sizeBytes, sha256: hash } = parsed;
+  if (parsed.version !== 'document-original-ref/v1' || parsed.provider !== 'gcs'
+    || typeof objectKey !== 'string' || !/^[A-Za-z0-9._/-]{1,512}$/.test(objectKey) || objectKey.split('/').some((part) => part === '' || part === '.' || part === '..')
+    || typeof generation !== 'string' || !/^[1-9]\d{0,18}$/.test(generation) || !Number.isSafeInteger(Number(generation))
+    || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0
+    || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+    throw new CloudRunJobError('INVALID_SOURCE', 400);
+  }
+  if (sizeBytes > (options.maxSourceBytes ?? MAX_INPUT_BYTES)) throw new CloudRunJobError('INPUT_TOO_LARGE', 413);
+  return { bucket: options.sourceBucket, objectKey, generation: Number(generation), sizeBytes, sha256: hash };
 }
 
 function parseBatchRequest(raw: string): Record<string, unknown> {
@@ -628,7 +763,7 @@ function verifyOutput(output: { bytes: Buffer; contentType: string; metadata: Re
 }
 
 function outputLimit(mode: CloudRunJobMode) { return mode === 'chunk-v1' || mode === 'chunk-v2' ? MAX_CHUNK_OUTPUT_BYTES : MAX_GENERAL_OUTPUT_BYTES; }
-function expectedContentType(mode: CloudRunJobMode) { return mode === 'chunk-v2' ? 'application/vnd.doc-chunker.v2+zip' : mode === 'batch' ? 'application/vnd.knowledge-batch.v1+json' : 'application/json'; }
+function expectedContentType(mode: CloudRunJobMode) { return mode === 'chunk-v2' ? 'application/vnd.doc-chunker.v2+zip' : mode === 'batch' ? 'application/vnd.knowledge-batch.v1+json' : mode === 'inspect' ? 'application/vnd.knowledge-inspect.v1+json' : 'application/json'; }
 function isBlob(value: FormDataEntryValue | null): value is File { return typeof value === 'object' && value !== null && 'arrayBuffer' in value; }
 function isUuid(value: string) { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
 function sha256(value: Buffer) { return createHash('sha256').update(value).digest('hex'); }

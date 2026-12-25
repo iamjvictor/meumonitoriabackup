@@ -6,8 +6,10 @@ import { prisma } from '../../lib/prisma.js';
 import { supabaseAdmin } from '../../lib/supabase.js';
 import { KnowledgeGenerationRepository, type KnowledgeGenerationScope } from '../../repositories/knowledge-generation.repository.js';
 import { OpenRouterClient } from '../client/openrouter.client.js';
+import { isStorageObjectConflict } from './storage-conflict.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
-import { assembleKnowledgeChunks, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
+import { assembleKnowledgeChunks, assembleKnowledgeChunksWithDiagnostics, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
+import { applyFormulaReadings, FORMULA_IMAGE_PATH } from './knowledge-formula-readings.service.js';
 import { ContentRecoveryDiagnosticError, recoverMissingElementText } from './knowledge-content-recovery.service.js';
 import {
   applyOcrConfidencePolicy, OcrConfidenceDiagnosticError, selectReviewRequiredChunks,
@@ -55,6 +57,7 @@ type BatchManifest = {
   pageEnd: number;
   status: string;
   ocrConfidencePolicy?: string | null;
+  formulaReadings?: unknown;
   pages: Array<{
     pageNumber: number;
     status: string;
@@ -110,7 +113,7 @@ export class KnowledgeGenerationMaterializerService {
     generations?: KnowledgeGenerationRepository;
   } = {}) {}
 
-  async materializeAndPublish(input: KnowledgeGenerationScope & { runId: string }) {
+  async materializeAndPublish(input: KnowledgeGenerationScope & { runId: string }, options: { finalAttempt?: boolean } = {}) {
     if (!env.KNOWLEDGE_BATCH_PROCESSING_ENABLED) throw new Error('A publicação de gerações de conhecimento está desativada.');
     const run = await prisma.knowledgeProcessingRun.findFirst({
       where: {
@@ -166,12 +169,13 @@ export class KnowledgeGenerationMaterializerService {
       contentHash: run.contentHash, configurationHash: run.configurationHash, parserVersion: run.parserVersion,
       teacherId: input.teacherId, monitorId: input.monitorId,
       ...runOcrConfidenceSettings(run.profile),
+      runFormulaStage: runFormulaStage(run.profile),
       onBatchAssets: async (assets) => {
         for (const asset of assets) {
           const path = `knowledge-generations/${input.teacherId}/${input.documentId}/${generation.id}/assets/${asset.id}.png`;
           if (!asset.bytes) throw new Error('Asset do checkpoint ausente antes do staging.');
           const upload = await storage.upload(path, asset.bytes, { contentType: asset.mimeType, upsert: false });
-          if (upload.error && (typeof upload.error !== 'object' || !('status' in upload.error) || upload.error.status !== 409)) {
+          if (upload.error && !isStorageObjectConflict(upload.error)) {
             throw new Error('Falha ao gravar asset da geração staging no Storage privado.');
           }
           const stored = await storage.download(path);
@@ -207,7 +211,14 @@ export class KnowledgeGenerationMaterializerService {
       configurationHash: run.configurationHash, parserVersion: run.parserVersion, schemaVersion: 'docling-layout-v1',
     });
 
-    const chunks = assembleKnowledgeChunks(assembled.pages);
+    const { chunks, seams } = assembleKnowledgeChunksWithDiagnostics(assembled.pages);
+    if (seams.length) {
+      // Diagnóstico sem conteúdo: só páginas e tipos das emendas entre lotes.
+      console.log('Emendas entre lotes unidas na montagem', {
+        event: 'monitor.knowledge_batch_seams', documentId: input.documentId, runId: input.runId,
+        seamCount: seams.length, seams: seams.slice(0, 50).map(({ pageBefore, pageAfter, kind }) => ({ pageBefore, pageAfter, kind })),
+      });
+    }
     if (chunks.length === 0 && assembled.assets.length === 0) throw new Error('O documento não possui texto indexável nem assets visuais comprovados.');
     const reviewRequiredChunks = selectReviewRequiredChunks(chunks, assembled.ocrReviewFlags);
     await persistAndEmbedChunks({
@@ -238,7 +249,15 @@ export class KnowledgeGenerationMaterializerService {
           OR dvi.embedding_model IS DISTINCT FROM ${env.OPENROUTER_EMBEDDING_MODEL})
       ORDER BY dva.page_number, dva.id
     `);
-    for (const { visualAssetId } of assetsToIndex) await indexVisual(visualAssetId);
+    const pendingVisuals = await indexVisualAssets(assetsToIndex.map(({ visualAssetId }) => visualAssetId), indexVisual, {
+      concurrency: env.KNOWLEDGE_VISUAL_CONCURRENCY, totalAssets: assembled.assets.length, assertLease, finalAttempt: options.finalAttempt ?? false,
+    });
+    if (pendingVisuals.length) {
+      console.warn('Figuras publicadas sem descrição', {
+        event: 'monitor.knowledge_visuals_pending', documentId: input.documentId, generationId: generation.id,
+        pending: pendingVisuals.length, total: assembled.assets.length, assetIds: pendingVisuals.slice(0, 20),
+      });
+    }
     await assertLease();
 
     const metricsSaved = await prisma.knowledgeDocumentGeneration.updateMany({
@@ -253,6 +272,7 @@ export class KnowledgeGenerationMaterializerService {
       expectedActiveGenerationId,
       leaseOwner,
       embeddingModel: env.OPENROUTER_EMBEDDING_MODEL,
+      pendingVisualAssetIds: pendingVisuals,
     });
     if (!published) throw new Error('Outra publicação alterou a geração ativa; nenhum ponteiro foi trocado por esta execução.');
 
@@ -271,6 +291,69 @@ export class KnowledgeGenerationMaterializerService {
       await generationRepository.releaseGenerationLease(generation.id, leaseOwner).catch(() => false);
     }
   }
+}
+
+const VISUAL_ATTEMPTS = 3;
+/** O modelo respondeu, mas não descreveu esta imagem (vazia, recusada ou inválida). Qualquer outra falha é do serviço. */
+function isImageRefusal(error: unknown) {
+  return (error as { imageRefused?: unknown } | null)?.imageRefused === true
+    || (error instanceof Error && /descrição visual está vazia/i.test(error.message));
+}
+
+/** Pedido recusado (400/413/422). Se todas as figuras forem recusadas assim, o defeito é do pedido ou do modelo, não delas. */
+function isRequestRejection(error: unknown) {
+  return Number((error as { status?: unknown } | null)?.status) >= 400;
+}
+
+/**
+ * Descreve as figuras em paralelo. Só a figura recusada pelo modelo fica pendente de imediato: repetir não muda a recusa,
+ * e até metade delas não reprova um material com o texto pronto. Falha do serviço ganha uma segunda rodada e depois repete
+ * a tarefa, que refaz só as que faltam; na última tentativa, poucas pendentes passam e muitas reprovam.
+ */
+export async function indexVisualAssets(
+  assetIds: string[],
+  index: (assetId: string) => Promise<unknown>,
+  options: { concurrency: number; totalAssets: number; assertLease?: () => Promise<void>; finalAttempt?: boolean; retryDelayMs?: number; secondPassDelayMs?: number },
+): Promise<string[]> {
+  const tolerated = Math.max(3, Math.floor(options.totalAssets * 0.05));
+  const refusalsTolerated = Math.max(3, Math.floor(options.totalAssets * 0.5));
+  const failed = new Map<string, unknown>();
+  const tooMany = () => {
+    const refusals = [...failed.values()].filter(isImageRefusal).length;
+    return failed.size - refusals > tolerated || refusals > refusalsTolerated;
+  };
+  let next = 0;
+  const lane = async () => {
+    while (next < assetIds.length && !tooMany()) {
+      const assetId = assetIds[next++]!;
+      await options.assertLease?.();
+      for (let attempt = 1; ; attempt += 1) {
+        try { await index(assetId); break; } catch (error) {
+          if (attempt >= VISUAL_ATTEMPTS) { failed.set(assetId, error); break; }
+          await new Promise((resolve) => setTimeout(resolve, (options.retryDelayMs ?? 2_000) * attempt));
+        }
+      }
+    }
+  };
+  const lanes = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(options.concurrency, assetIds.length)) }, lane));
+  const broken = lanes.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+  if (broken) throw broken.reason;
+  if (tooMany()) throw [...failed.values()].at(-1);
+
+  const retry = [...failed].filter(([, error]) => !isImageRefusal(error)).map(([assetId]) => assetId);
+  if (retry.length) await new Promise((resolve) => setTimeout(resolve, options.secondPassDelayMs ?? 20_000));
+  for (const assetId of retry) {
+    await options.assertLease?.();
+    try { await index(assetId); failed.delete(assetId); } catch (error) { failed.set(assetId, error); }
+  }
+  const outage = [...failed.values()].find((error) => !isImageRefusal(error));
+  if (outage && (!options.finalAttempt || failed.size === options.totalAssets)) throw outage;
+  if (!options.finalAttempt && failed.size > 0 && failed.size === options.totalAssets && [...failed.values()].every(isRequestRejection)) throw [...failed.values()][0];
+  return [...failed.keys()];
+}
+
+function runFormulaStage(profile: unknown): string | null {
+  return isRecord(profile) && typeof profile.formula_stage === 'string' ? profile.formula_stage : null;
 }
 
 /** Extrai a política/threshold de confiança OCR do perfil persistido da execução (spec §5: backend confere com o perfil). */
@@ -296,6 +379,8 @@ export async function loadAndAssembleCheckpoints(input: {  batches: BatchRecord[
   /** Política/threshold exigidos pelo perfil persistido da execução; quando informados, drift do manifest bloqueia. */
   runOcrConfidencePolicy?: string | null;
   runOcrReviewThreshold?: number | null;
+  /** Etapa de fórmulas do perfil persistido; quando informada, drift do manifest bloqueia. */
+  runFormulaStage?: string | null;
   resolveSourceCheckpoint?: (sourceRunId: string, batchKey: string) => Promise<SourceCheckpoint | null>;
   onBatchAssets?: (assets: GenerationAsset[]) => Promise<void>;
   storage: Storage;
@@ -417,8 +502,13 @@ export async function loadAndAssembleCheckpoints(input: {  batches: BatchRecord[
     }
     assets.push(...batchAssets);
 
-    // Recovery runs only after page coverage/counts are validated against the original layout text.
     const batchPages = manifest.pages.map((info) => pages.get(info.pageNumber)!.page);
+    // Antes da recuperação: as leituras são conferidas contra o texto original do layout.
+    const formulaFlags = applyFormulaReadings({
+      readings: manifest.formulaReadings, runFormulaStage: input.runFormulaStage, pages: batchPages, files, batchKey: batch.batchKey,
+    });
+    for (const [key, flag] of formulaFlags) ocrReviewFlags.set(key, flag);
+    // Recovery runs only after page coverage/counts are validated against the original layout text.
     if (batchPages.some((page) => page.elements.some((element) => ['TABLE', 'FORMULA'].includes(element.type.toUpperCase()) && !element.text?.trim()))) {
       recoveryDiagnostics.push(...recoverMissingElementText(batchPages, parseDocumentJson(files.get('document.json')!)));
     }
@@ -496,7 +586,7 @@ function validateManifestIdentity(manifest: BatchManifest, batch: BatchRecord, e
 function validateArtifactFilePaths(files: Map<string, Buffer>) {
   for (const path of files.keys()) {
     if (!isSafeArtifactPath(path) || !['document.json', 'document.md', 'layout.json', 'ocr-confidence.json'].includes(path)
-      && !/^assets\/[a-f0-9]{32}\.png$/i.test(path)) {
+      && !/^assets\/[a-f0-9]{32}\.png$/i.test(path) && !FORMULA_IMAGE_PATH.test(path)) {
       throw new Error('Checkpoint contém caminho de artefato não permitido.');
     }
   }

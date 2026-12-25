@@ -10,7 +10,8 @@ import os
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeProfile:
-    version: str = "knowledge-v1"
+    # v2: line orientation is verified by reading both ways (line_orientation.py), so v1 checkpoints are not reusable.
+    version: str = "knowledge-v2"
     do_ocr: bool = True
     do_formula_enrichment: bool = True
     do_table_structure: bool = True
@@ -22,6 +23,9 @@ class KnowledgeProfile:
     batch_timeout_seconds: float = 600.0
     ocr_confidence_policy: str | None = None
     ocr_review_threshold: float = 0.85
+    # "deferred-v1": the batch skips the formula model and records each unread formula for a later stage.
+    # "openrouter-v1": same, then reads them right away with the remote vision model (see remote_formulas.py).
+    formula_stage: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("ocr_scale", "images_scale", "document_timeout_seconds", "batch_timeout_seconds", "ocr_review_threshold"):
@@ -45,6 +49,10 @@ class KnowledgeProfile:
             raise ValueError("ocr_confidence_policy deve ser required-v1 ou ausente")
         if not math.isfinite(self.ocr_review_threshold) or not 0 <= self.ocr_review_threshold <= 1:
             raise ValueError("ocr_review_threshold deve estar entre 0 e 1")
+        if self.formula_stage not in (None, "deferred-v1", "openrouter-v1"):
+            raise ValueError("formula_stage deve ser deferred-v1, openrouter-v1 ou ausente")
+        if self.formula_stage and not self.do_formula_enrichment:
+            raise ValueError("formula_stage exige do_formula_enrichment ativo: as fórmulas são adiadas, não descartadas")
 
     @classmethod
     def from_env(cls) -> "KnowledgeProfile":
@@ -55,7 +63,7 @@ class KnowledgeProfile:
             return value == "true"
 
         return cls(
-            version=os.getenv("KNOWLEDGE_PROFILE_VERSION", "knowledge-v1"),
+            version=os.getenv("KNOWLEDGE_PROFILE_VERSION", "knowledge-v2"),
             do_ocr=env_bool("KNOWLEDGE_DO_OCR", "true"),
             do_formula_enrichment=env_bool("KNOWLEDGE_FORMULA_ENRICHMENT", "true"),
             do_table_structure=env_bool("KNOWLEDGE_TABLE_STRUCTURE", "true"),
@@ -67,6 +75,7 @@ class KnowledgeProfile:
             batch_timeout_seconds=float(os.getenv("KNOWLEDGE_BATCH_TIMEOUT_SECONDS", "600")),
             ocr_confidence_policy=os.getenv("KNOWLEDGE_OCR_CONFIDENCE_POLICY", "").strip() or None,
             ocr_review_threshold=float(os.getenv("KNOWLEDGE_OCR_REVIEW_THRESHOLD", "0.85")),
+            formula_stage=os.getenv("KNOWLEDGE_FORMULA_STAGE", "").strip() or None,
         )
 
     def digest(self) -> str:
@@ -79,17 +88,20 @@ class KnowledgeProfile:
         if self.ocr_confidence_policy is None:
             effective.pop("ocr_confidence_policy")
             effective.pop("ocr_review_threshold")
+        if self.formula_stage is None:
+            effective.pop("formula_stage")
         return hashlib.sha256(json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def build_pipeline_options(profile: KnowledgeProfile):
+def build_pipeline_options(profile: KnowledgeProfile, *, full_page_ocr: bool = False):
+    """`full_page_ocr` is the single retry for pages without text; it is not part of the profile digest."""
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.datamodel.accelerator_options import AcceleratorOptions
 
     options = PdfPipelineOptions(
         do_ocr=profile.do_ocr,
         force_backend_text=not profile.do_ocr,
-        do_formula_enrichment=profile.do_formula_enrichment,
+        do_formula_enrichment=profile.do_formula_enrichment and profile.formula_stage is None,
         do_table_structure=profile.do_table_structure,
         generate_picture_images=True,
         images_scale=profile.images_scale,
@@ -98,4 +110,9 @@ def build_pipeline_options(profile: KnowledgeProfile):
         accelerator_options=AcceleratorOptions(num_threads=profile.num_threads),
     )
     options.ocr_options.scale = profile.ocr_scale
+    if full_page_ocr:
+        from docling.datamodel.pipeline_options import OcrMode
+        options.ocr_options.mode = OcrMode.FULL_PAGE
+        # The retry only looks for text; the formula model would double the memory for nothing.
+        options.do_formula_enrichment = False
     return options

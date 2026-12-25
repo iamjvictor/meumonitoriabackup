@@ -35,7 +35,29 @@ const WARNING_TEXT: Record<string, string> = {
   QUESTIONS_COVERAGE_REFERENCE_MISSING: 'Não foi possível confirmar que todas as questões do arquivo foram identificadas. Revise os resultados antes de publicar.',
   FLASHCARDS_EMPTY: 'Não encontramos conteúdo para gerar flashcards neste arquivo.',
 };
+const MAX_LISTED_RANGES = 40;
 const PARTIAL_GENERIC = 'O documento foi processado parcialmente. Revise os resultados ou tente novamente.';
+
+/** Texto bruto gravado pelo worker; listas longas são cortadas (o total continua exato). */
+export function pagesWithoutTextWarning(pages: number[]): string {
+  const ranges: string[] = [];
+  for (let start = 0, end = 0; start < pages.length; start = end + 1) {
+    end = start;
+    while (pages[end + 1] === pages[end]! + 1) end += 1;
+    ranges.push(start === end ? `${pages[start]}` : `${pages[start]}-${pages[end]}`);
+  }
+  const shown = ranges.slice(0, MAX_LISTED_RANGES).join(', ');
+  return `KNOWLEDGE_PAGES_WITHOUT_TEXT(${pages.length}): ${shown}${ranges.length > MAX_LISTED_RANGES ? ', ...' : ''}`;
+}
+
+function friendlyPagesWithoutText(raw: string): string | null {
+  const match = raw.match(/KNOWLEDGE_PAGES_WITHOUT_TEXT\((\d+)\): ([\d, -]*\d)(, \.\.\.)?/);
+  if (!match) return null;
+  const list = match[2]!.replace(/-/g, ' a ') + (match[3] ? ' e outras' : '');
+  return Number(match[1]) === 1
+    ? `Não conseguimos ler texto na página ${list}, que parece ter só imagem. O restante do documento já está disponível; confira essa página no arquivo original.`
+    : `Não conseguimos ler texto em ${match[1]} páginas (${list}), que parecem ter só imagem. O restante do documento já está disponível; confira essas páginas no arquivo original.`;
+}
 
 /**
  * Aviso amigável para PARTIAL_SUCCESS/NEEDS_OCR. O texto bruto vem de "Operacoes pendentes: A, B; Avisos: W1, W2" (tokens técnicos):
@@ -44,7 +66,8 @@ const PARTIAL_GENERIC = 'O documento foi processado parcialmente. Revise os resu
 export function mapDocumentWarning(rawMessage: string | null | undefined): string | null {
   const raw = (rawMessage ?? '').trim();
   if (!raw) return null;
-  const sentences: string[] = [];
+  const withoutText = friendlyPagesWithoutText(raw);
+  const sentences: string[] = withoutText ? [withoutText] : [];
   for (const token of raw.match(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/g) ?? []) {
     const text = WARNING_TEXT[token];
     if (text && !sentences.includes(text)) sentences.push(text);

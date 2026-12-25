@@ -175,6 +175,8 @@ export async function findDocumentForProcessing(documentId: string) {
       subjectId: true,
       topicId: true,
       topicLinks: { select: { topicId: true } },
+      // Livro grande: o worker processa o original por referência, nunca a cópia de leitura em storagePath.
+      originalObject: { select: { provider: true, bucket: true, objectKey: true, generation: true, sizeBytes: true, sha256: true } },
     },
   });
 

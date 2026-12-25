@@ -11,7 +11,11 @@ import { assertEntityFence, FenceLostError, releaseEntityFence, renewEntityFence
 import { logHeartbeatError } from '../../../core/tasks/heartbeat-log.js';
 
 type Raw = { $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T> };
-export type VideoJobDb = Raw & { $transaction<T>(fn: (tx: Raw) => Promise<T>): Promise<T> };
+export type VideoJobDb = Raw & { $transaction<T>(fn: (tx: Raw) => Promise<T>, options?: { maxWait: number; timeout: number }): Promise<T> };
+
+/** O padrão do Prisma (5 s) não comporta a gravação dos trechos de uma aula de horas. */
+const TRANSACTION = { maxWait: 15_000, timeout: 120_000 };
+const WRITE_ATTEMPTS = 5;
 
 export type VideoJobInput = { videoId: string; version: number; dispatchKey: string; fenceToken: string; executionName?: string | null };
 
@@ -23,6 +27,7 @@ export type VideoJobDeps = {
   /** Transcreve, persiste e indexa (R5–R8). Ausente = só vídeo. */
   transcribe?: (input: { videoId: string; version: number; audioUri: string | null; signal: AbortSignal; guard: <T>(effect: (tx: any) => Promise<T>) => Promise<T> }) => Promise<unknown>;
   heartbeatMs?: number;
+  writeRetryMs?: number;
   newToken?: () => string;
 };
 
@@ -48,15 +53,22 @@ export async function runVideoJob(input: VideoJobInput, deps: VideoJobDeps): Pro
       if (!alive && !lost.signal.aborted) lost.abort(new FenceLostError(TABLE, input.videoId));
     }).catch((error) => logHeartbeatError('video_job.fence_renew_failed', { videoId: input.videoId }, error));
   }, deps.heartbeatMs ?? 60_000);
+  // Horas de codificação ou de transcrição não podem se perder por uma oscilação do banco. As gravações são repetíveis.
   const guard = async <T>(effect: (tx: any) => Promise<T>) => {
-    lost.signal.throwIfAborted();
-    return deps.db.$transaction(async (tx) => { await assertEntityFence(tx, TABLE, input.videoId, token); return effect(tx); });
+    for (let attempt = 1; ; attempt += 1) {
+      lost.signal.throwIfAborted();
+      try {
+        return await deps.db.$transaction(async (tx) => { await assertEntityFence(tx, TABLE, input.videoId, token); return effect(tx); }, TRANSACTION);
+      } catch (error) {
+        // Queda de conexão chega como Error comum. Só não se repete o que outra tentativa não muda.
+        const definitive = !(error instanceof Error) || error instanceof FenceLostError || lost.signal.aborted || error.name === 'AbortError' || error.name === 'TranscriptIndexError';
+        if (attempt >= WRITE_ATTEMPTS || definitive) throw error;
+        console.warn(JSON.stringify({ level: 'warn', event: 'video_job.write_retry', videoId: input.videoId, attempt, error: error.message.slice(-300) }));
+        await new Promise((resolve) => setTimeout(resolve, (deps.writeRetryMs ?? 3_000) * attempt));
+      }
+    }
   };
-  const fenced = (sql: string, ...values: unknown[]) => deps.db.$transaction(async (tx) => {
-    lost.signal.throwIfAborted();
-    await assertEntityFence(tx, TABLE, input.videoId, token);
-    return tx.$queryRawUnsafe(sql, ...values);
-  });
+  const fenced = (sql: string, ...values: unknown[]) => guard((tx: Raw) => tx.$queryRawUnsafe(sql, ...values));
 
   try {
     let media: Awaited<ReturnType<VideoJobDeps['processHls']>>;

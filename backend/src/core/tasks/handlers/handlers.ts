@@ -8,7 +8,7 @@ function requiredId(payload: unknown, field: string): string {
   return value;
 }
 
-type DocumentProcessContext = { jobId?: string; attempt: number; signal?: AbortSignal; fenceToken?: string; onFinalFailure?: (error: unknown) => Promise<unknown> };
+type DocumentProcessContext = { jobId?: string; attempt: number; finalAttempt?: boolean; signal?: AbortSignal; fenceToken?: string; onFinalFailure?: (error: unknown) => Promise<unknown> };
 
 /**
  * Serviços com `handlesFinalFailure = true` (DocumentWorkerService) gravam a falha final dentro do próprio fence,
@@ -45,7 +45,7 @@ export function createDocumentHandler(service: { process(id: string, context: Do
     try {
       context.signal?.throwIfAborted();
       const result = await service.process(id, {
-        jobId: context.taskName, attempt: context.attempt, signal: context.signal, fenceToken: context.fenceToken,
+        jobId: context.taskName, attempt: context.attempt, finalAttempt: isFinalAttempt, signal: context.signal, fenceToken: context.fenceToken,
         ...(service.handlesFinalFailure ? { onFinalFailure } : {}),
       });
       context.signal?.throwIfAborted();

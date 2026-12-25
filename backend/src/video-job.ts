@@ -16,7 +16,7 @@ let exitCode = 0;
 try {
   const outcome = await runVideoJob(input, {
     db: prisma as never,
-    processHls: ({ videoId, sourceKey, audioKey }) => processVideoToGcsHls({ videoId, sourceKey, audioKey, storage, env: process.env, force: true }),
+    processHls: ({ videoId, sourceKey, audioKey, signal }) => processVideoToGcsHls({ videoId, sourceKey, audioKey, signal, storage, env: process.env, force: true }),
     audioUri: (key) => `gs://${bucket}/${key}`,
     transcribe: createVideoTranscriptionStep(process.env, { db: prisma, env: jobEnv.transcription }),
   });
