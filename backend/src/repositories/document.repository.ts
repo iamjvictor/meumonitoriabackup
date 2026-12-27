@@ -10,6 +10,7 @@ import { compressPdfForStorage, STORAGE_FILE_LIMIT_BYTES } from '../services/pdf
 
 export const DOCUMENT_BUCKET = 'monitor-documents';
 const BUCKET = DOCUMENT_BUCKET;
+const ARTIFACT_BUCKET = 'document-parser-artifacts';
 
 export class DocumentRepository {
   async save(
@@ -201,6 +202,56 @@ export class DocumentRepository {
     if (!row) return { kind: 'NOT_FOUND' as const };
     if (row.status === 'QUEUED' || row.status === 'PROCESSING') return { kind: 'ALREADY_ACTIVE' as const };
     return { kind: 'LIMIT_REACHED' as const, reprocessCount: Number(row.reprocess_count), reprocessLimit: limit };
+  }
+
+  /**
+   * Exclui o material e tudo o que veio dele (trechos, figuras, leitura). Questões e flashcards já criados continuam;
+   * se alguma questão usa figura deste arquivo, a exclusão é recusada para não deixar a questão sem imagem.
+   * Em processamento também pode: a linha some, o worker perde o fence e a próxima entrega ignora o documento inexistente.
+   */
+  async deleteOwned(userId: string, monitorId: string, documentId: string) {
+    return prisma.$transaction(async (tx) => {
+      const owned = await tx.$queryRaw<Array<{ id: string; storage_path: string; tag: string; source_video_id: string | null }>>`
+        SELECT d.id, d.storage_path, d.tag::text AS tag, d.source_video_id
+        FROM monitor_documents d JOIN monitors m ON m.id = d.monitor_id JOIN teachers t ON t.id = m.teacher_id
+        WHERE d.id = ${documentId}::uuid AND d.monitor_id = ${monitorId}::uuid AND t.user_id = ${userId}::uuid
+        FOR UPDATE OF d`;
+      const row = owned[0];
+      if (!row) return { kind: 'NOT_FOUND' as const };
+      if (row.source_video_id || row.tag === 'VIDEO_TRANSCRIPT') return { kind: 'MANAGED_BY_COURSE' as const };
+      const questionsWithImages = await tx.question.count({
+        where: { status: { not: 'REJECTED' }, visualAssets: { some: { visualAsset: { documentId } } } },
+      });
+      if (questionsWithImages > 0) return { kind: 'IN_USE_BY_QUESTIONS' as const, questionsWithImages };
+
+      const [original, assets, batches] = await Promise.all([
+        tx.documentOriginalObject.findUnique({ where: { documentId }, select: { bucket: true, objectKey: true, generation: true } }),
+        tx.documentVisualAsset.findMany({ where: { documentId }, select: { storagePath: true } }),
+        tx.knowledgeProcessingBatch.findMany({ where: { documentId, artifactPath: { not: null } }, select: { artifactPath: true } }),
+      ]);
+      // Estas referências são RESTRICT/NO ACTION e impediriam o cascade: saem antes, na mesma transação.
+      await tx.monitorDocument.update({ where: { id: documentId }, data: { activeGenerationId: null } });
+      await tx.documentChunk.deleteMany({ where: { documentId } });
+      await tx.documentVisualAsset.deleteMany({ where: { documentId } });
+      await tx.knowledgeProcessingBatch.deleteMany({ where: { documentId } });
+      await tx.monitorDocument.delete({ where: { id: documentId } });
+      return {
+        kind: 'DELETED' as const,
+        storagePath: row.storage_path,
+        original: original ? { bucket: original.bucket, objectKey: original.objectKey, generation: original.generation.toString() } : null,
+        artifactPaths: [...assets.map(({ storagePath }) => storagePath), ...batches.map(({ artifactPath }) => artifactPath!)],
+      };
+    }, { timeout: 60_000, maxWait: 10_000 });
+  }
+
+  /** Arquivos do material já excluído do banco. Falha aqui não desfaz a exclusão: só sobra arquivo privado, registrado no log. */
+  async removeStoredFiles(storagePath: string, artifactPaths: string[]) {
+    const removals: Array<[string, string[]]> = [[BUCKET, [storagePath]]];
+    for (let start = 0; start < artifactPaths.length; start += 500) removals.push([ARTIFACT_BUCKET, artifactPaths.slice(start, start + 500)]);
+    for (const [bucket, paths] of removals) {
+      const { error } = await supabaseAdmin.storage.from(bucket).remove(paths);
+      if (error) throw new DocumentRepositoryError(error.message);
+    }
   }
 
   /**

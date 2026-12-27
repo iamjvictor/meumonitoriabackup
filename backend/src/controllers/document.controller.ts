@@ -8,6 +8,8 @@ import { DocumentRepositoryError } from '../repositories/document.repository.js'
 import { DocumentQueueError, DocumentService } from '../services/document.service.js';
 import { prisma } from '../lib/prisma.js';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type DocumentParams = { monitorId: string };
 type ProcessingParams = { monitorId: string; documentId: string };
 
@@ -198,7 +200,13 @@ export class DocumentController {
     if (!request.user) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Sessao de usuario obrigatoria.' });
     if (request.user.role !== 'teacher') return reply.code(403).send({ error: 'FORBIDDEN', message: 'Apenas professores podem enviar documentos.' });
     const parsed = createDirectUploadSchema.safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Dados do arquivo invalidos.', details: parsed.error.flatten().fieldErrors });
+    if (!parsed.success) {
+      const fields = parsed.error.flatten().fieldErrors as Record<string, string[] | undefined>;
+      const message = fields.sizeBytes ? 'Este arquivo está vazio. Confira o arquivo no seu computador e envie de novo.'
+        : fields.fileName ? 'O nome do arquivo é inválido ou longo demais. Renomeie o arquivo e envie de novo.'
+          : 'Não foi possível reconhecer os dados deste arquivo. Escolha o arquivo e envie de novo.';
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message, details: fields });
+    }
     const result = await this.requireDirectUpload().createUpload(request.user.id, request.params.monitorId, parsed.data, safeRequestOrigin(request.headers.origin));
     return reply.code(201).send({ data: result });
   }
@@ -247,8 +255,7 @@ export class DocumentController {
     if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de usuário obrigatória.' });
     if (request.user.role !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem reprocessar documentos.' });
 
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuid.test(request.params.monitorId) || !uuid.test(request.params.documentId)) throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
+    if (!UUID.test(request.params.monitorId) || !UUID.test(request.params.documentId)) throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
     const result = await this.service.reprocess(
       request.user.id,
       request.params.monitorId,
@@ -259,5 +266,17 @@ export class DocumentController {
     if (result.kind === 'LIMIT_REACHED') throw new AppError({ code: 'REPROCESS_LIMIT_REACHED', statusCode: 409, publicMessage: 'Limite de tentativas atingido. Envie o arquivo novamente ou fale com o suporte.' });
     const { kind: _kind, ...data } = result;
     return reply.code(202).send({ data });
+  }
+
+  async remove(request: FastifyRequest<{ Params: ProcessingParams }>, reply: FastifyReply) {
+    if (!request.user) throw new AppError({ code: 'UNAUTHENTICATED', statusCode: 401, publicMessage: 'Sessão de usuário obrigatória.' });
+    if (request.user.role !== 'teacher') throw new AppError({ code: 'FORBIDDEN', statusCode: 403, publicMessage: 'Apenas professores podem excluir documentos.' });
+    const { monitorId, documentId } = request.params;
+    if (!UUID.test(monitorId) || !UUID.test(documentId)) throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
+    const result = await this.service.remove(request.user.id, monitorId, documentId);
+    if (result.kind === 'NOT_FOUND') throw new AppError({ code: 'DOCUMENT_NOT_FOUND', statusCode: 404, publicMessage: 'Documento não encontrado.' });
+    if (result.kind === 'MANAGED_BY_COURSE') throw new AppError({ code: 'DOCUMENT_MANAGED_BY_COURSE', statusCode: 409, publicMessage: 'Este material vem de uma videoaula e não pode ser excluído por aqui.' });
+    if (result.kind === 'IN_USE_BY_QUESTIONS') throw new AppError({ code: 'DOCUMENT_IN_USE_BY_QUESTIONS', statusCode: 409, publicMessage: `Este arquivo tem figuras usadas em ${result.questionsWithImages === 1 ? '1 questão' : `${result.questionsWithImages} questões`}. Recuse essas questões antes de excluir o arquivo.` });
+    return reply.code(204).send();
   }
 }
