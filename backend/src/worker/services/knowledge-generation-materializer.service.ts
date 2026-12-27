@@ -10,10 +10,12 @@ import { isStorageObjectConflict } from './storage-conflict.js';
 import { DocumentVisualIndexingService } from './document-visual-indexing.service.js';
 import { assembleKnowledgeChunks, assembleKnowledgeChunksWithDiagnostics, type KnowledgeLayoutPage } from './knowledge-document.assembler.js';
 import { applyFormulaReadings, FORMULA_IMAGE_PATH } from './knowledge-formula-readings.service.js';
-import { ContentRecoveryDiagnosticError, recoverMissingElementText } from './knowledge-content-recovery.service.js';
+import {
+  canPublishWithUnreadableContent, ContentRecoveryDiagnosticError, recoverMissingElementText, UNREADABLE_FORMULA_TEXT, UNREADABLE_TABLE_TEXT,
+} from './knowledge-content-recovery.service.js';
 import {
   applyOcrConfidencePolicy, OcrConfidenceDiagnosticError, selectReviewRequiredChunks,
-  type OcrConfidenceDiagnostic, type OcrReviewFlag, type OcrReviewKey,
+  ocrReviewKey, type OcrConfidenceDiagnostic, type OcrReviewFlag, type OcrReviewKey,
 } from './knowledge-ocr-confidence.service.js';
 
 const ARTIFACT_BUCKET = 'document-parser-artifacts';
@@ -530,7 +532,21 @@ export async function loadAndAssembleCheckpoints(input: {  batches: BatchRecord[
   }
 
   if (expectedPage !== input.pageCount + 1 || pages.size !== input.pageCount) throw new Error('A cobertura final não inclui cada página exatamente uma vez.');
-  if (recoveryDiagnostics.length) throw new ContentRecoveryDiagnosticError(recoveryDiagnostics);
+  if (recoveryDiagnostics.length) {
+    const elements = [...pages.values()].flatMap(({ page }) => page.elements);
+    const formulasAndTables = elements.filter(({ type }) => ['TABLE', 'FORMULA'].includes(type.toUpperCase())).length;
+    if (!canPublishWithUnreadableContent(recoveryDiagnostics, formulasAndTables)) throw new ContentRecoveryDiagnosticError(recoveryDiagnostics);
+    // Só o trecho do elemento ilegível espera revisão (fora do RAG); o restante do documento é publicado.
+    for (const { pageNumber, externalIndex, elementType, code } of recoveryDiagnostics) {
+      const { page, batchKey } = pages.get(pageNumber)!;
+      page.elements.find((element) => element.externalIndex === externalIndex)!.text = elementType === 'TABLE' ? UNREADABLE_TABLE_TEXT : UNREADABLE_FORMULA_TEXT;
+      ocrReviewFlags.set(ocrReviewKey(batchKey, pageNumber, externalIndex), {
+        code: 'CONTENT_UNREADABLE', batchKey, pageNumber, externalIndex, elementType,
+        minConfidence: 0, reviewThreshold: 1, lineRefs: [], textSha256: null,
+      });
+      console.warn('Trecho ilegível separado para revisão', { event: 'monitor.knowledge_content_unreadable', documentId: input.documentId, runId: input.runId, pageNumber, externalIndex, elementType, code });
+    }
+  }
   if (ocrDiagnostics.length) throw new OcrConfidenceDiagnosticError(ocrDiagnostics);
   return {
     schemaVersion: schemaVersion ?? 'knowledge-batch-v1',

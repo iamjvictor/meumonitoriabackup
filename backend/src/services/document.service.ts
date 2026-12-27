@@ -8,7 +8,10 @@ import { env } from '../config/env.js';
 import { ensureDocumentProcessingJobs, findDocumentProcessingStatus } from '../repositories/document-processing-job.repository.js';
 
 export class DocumentService {
-  constructor(private readonly repository: DocumentRepository) {}
+  constructor(
+    private readonly repository: DocumentRepository,
+    private readonly originals?: { bucket: string; deleteGeneration(key: string, generation: string): Promise<void> },
+  ) {}
 
   async upload(
     userId: string,
@@ -35,6 +38,22 @@ export class DocumentService {
 
   async findProcessingStatus(userId: string, monitorId: string, documentId: string) {
     return findDocumentProcessingStatus(userId, monitorId, documentId);
+  }
+
+  async remove(userId: string, monitorId: string, documentId: string) {
+    const result = await this.repository.deleteOwned(userId, monitorId, documentId);
+    if (result.kind !== 'DELETED') return result;
+    // O material já saiu do banco e do chat; limpeza dos arquivos é melhor esforço.
+    const cleanups = [
+      this.repository.removeStoredFiles(result.storagePath, result.artifactPaths),
+      ...(result.original && this.originals?.bucket === result.original.bucket
+        ? [this.originals.deleteGeneration(result.original.objectKey, result.original.generation)] : []),
+    ];
+    for (const outcome of await Promise.allSettled(cleanups)) {
+      if (outcome.status === 'rejected') console.warn('Arquivo de material excluído não pôde ser removido', { event: 'document.delete_cleanup_failed', documentId, errorType: outcome.reason instanceof Error ? outcome.reason.name : 'UnknownError' });
+    }
+    console.info('Material excluído pelo professor', { event: 'document.deleted', documentId, monitorId });
+    return { kind: 'DELETED' as const };
   }
 
   async reprocess(userId: string, monitorId: string, documentId: string, limit = env.DOCUMENT_REPROCESS_LIMIT) {

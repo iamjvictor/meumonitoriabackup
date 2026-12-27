@@ -29,6 +29,22 @@ export class ContentRecoveryDiagnosticError extends Error {
   }
 }
 
+/** Lido pelo professor: uma falha espalhada (não um trecho isolado) recusa o arquivo sem expor detalhes internos. */
+export const TOO_MUCH_UNREADABLE_CONTENT_MESSAGE = 'Não conseguimos ler boa parte das fórmulas ou tabelas deste arquivo. Envie uma versão com melhor qualidade ou tente novamente mais tarde.';
+export const UNREADABLE_FORMULA_TEXT = '[Fórmula não reconhecida: consulte o arquivo original]';
+export const UNREADABLE_TABLE_TEXT = '[Tabela não reconhecida: consulte o arquivo original]';
+/** Um elemento ilegível sempre pode ficar para revisão; além dele, no máximo 5% das fórmulas e tabelas do documento. */
+const MAX_UNREADABLE_RATIO = 0.05;
+
+/**
+ * Separa o trecho ilegível isolado (o livro é publicado e só aquele trecho espera revisão) da falha que impede confiar
+ * no pacote inteiro. Checkpoint corrompido sempre bloqueia.
+ */
+export function canPublishWithUnreadableContent(diagnostics: ContentRecoveryDiagnostic[], totalFormulasAndTables: number): boolean {
+  if (diagnostics.some(({ code }) => code === 'DOCUMENT_JSON_UNREADABLE')) return false;
+  return diagnostics.length <= Math.max(1, Math.floor(totalFormulasAndTables * MAX_UNREADABLE_RATIO));
+}
+
 type DoclingCell = {
   text: string | null;
   rowSpan: number;

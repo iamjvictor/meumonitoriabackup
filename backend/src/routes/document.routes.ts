@@ -31,7 +31,7 @@ export async function documentRoutes(app: FastifyInstance) {
     ...(large && env.DOCUMENT_READING_COPY_ENABLED && resolveTaskQueueDriver('document-reading-copy') === 'cloudtasks' ? { scheduleReadingCopy: (documentId: string) => enqueueDocumentReadingCopy(getTaskQueue(), documentId) } : {}),
     onEvent: (event, fields) => console.info(event, fields),
   });
-  const controller = new DocumentController(new DocumentService(repository), undefined, directUpload);
+  const controller = new DocumentController(new DocumentService(repository, large?.storage), undefined, directUpload);
 
   app.post<{ Params: { monitorId: string } }>('/:monitorId/documents/upload-url', {
     onRequest: authMiddleware,
@@ -58,5 +58,11 @@ export async function documentRoutes(app: FastifyInstance) {
     '/:monitorId/documents/:documentId/reprocess',
     { onRequest: authMiddleware },
     controller.reprocess.bind(controller),
+  );
+
+  app.delete<{ Params: { monitorId: string; documentId: string } }>(
+    '/:monitorId/documents/:documentId',
+    { onRequest: authMiddleware, config: { rateLimit: { max: 60, timeWindow: '15 minutes' } } },
+    controller.remove.bind(controller),
   );
 }

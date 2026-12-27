@@ -1,3 +1,4 @@
+import { TOO_MUCH_UNREADABLE_CONTENT_MESSAGE } from '../../worker/services/knowledge-content-recovery.service.js';
 import { PermanentTaskError } from './task-queue.js';
 
 /** Códigos de erro (CloudRunJobError / DocChunker*ClientError) que indicam arquivo ou pedido inválido: repetir não resolve. */
@@ -30,6 +31,39 @@ export const PERMANENT_MESSAGES: RegExp[] = [
   /^Não conseguimos abrir este arquivo(?: a tempo)?\..*$/i,
 ];
 
+// Não afirma a causa: o parser pode falhar por OCR desligado, arquivo ruim ou erro do job.
+export const PARSER_EXIT_MESSAGE = 'Não conseguimos extrair o texto deste PDF. Se ele for escaneado (só imagem), envie uma versão com texto selecionável.';
+export const NO_USABLE_CONTENT_MESSAGE = 'Não encontramos texto nem imagens para aproveitar neste arquivo. Confira se ele não está em branco e envie outro.';
+export const UNREADABLE_FILE_MESSAGE = 'Não conseguimos ler este arquivo. Ele pode estar incompleto ou danificado. Confira se ele abre no seu computador e envie de novo.';
+
+/** Erros internos definitivos que têm uma explicação útil para o professor. */
+const EXPLAINED_FAILURES: Array<[RegExp, string]> = [
+  [/^Nenhum chunk recuperavel/i, NO_USABLE_CONTENT_MESSAGE],
+  [/^O documento não possui texto indexável/i, NO_USABLE_CONTENT_MESSAGE],
+  [/^OCR_NO_USABLE_CONTENT\b/, NO_USABLE_CONTENT_MESSAGE],
+  [/^Conteúdo não pôde ser recuperado de forma verificável/i, TOO_MUCH_UNREADABLE_CONTENT_MESSAGE],
+];
+
+const UNREADABLE_FILE_CODES = new Set(['INVALID_PDF', 'CORRUPT_PDF', 'EMPTY_PDF']);
+
+/** Texto que pode ser mostrado ao professor para um erro conhecido; null quando o erro é interno ou desconhecido. */
+export function explainedDocumentFailure(error: Error): string | null {
+  const explained = EXPLAINED_FAILURES.find(([pattern]) => pattern.test(error.message))?.[1];
+  if (explained) return explained;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && UNREADABLE_FILE_CODES.has(code)) return UNREADABLE_FILE_MESSAGE;
+  return PERMANENT_MESSAGES.map((re) => error.message.match(re)).find(Boolean)?.[0] ?? null;
+}
+
+/** Texto gravado por versões anteriores. */
+const LEGACY_NO_CONTENT_MESSAGE = 'Não encontramos conteúdo aproveitável no documento.';
+
+/** Frases já gravadas em monitor_documents.error_message que a listagem pode repetir sem trocar pelo texto genérico. */
+export function isPublicDocumentFailure(message: string): boolean {
+  return [PARSER_EXIT_MESSAGE, NO_USABLE_CONTENT_MESSAGE, UNREADABLE_FILE_MESSAGE, TOO_MUCH_UNREADABLE_CONTENT_MESSAGE, LEGACY_NO_CONTENT_MESSAGE].includes(message)
+    || PERMANENT_MESSAGES.some((re) => message.match(re)?.[0] === message);
+}
+
 /**
  * Critério único: erro cuja repetição não pode dar resultado diferente (arquivo inválido/corrompido/formato não suportado,
  * pedido recusado com 4xx definitivo). DB, rede, timeout, 5xx, 408/425/429 e lease ocupado NÃO são permanentes.
@@ -47,7 +81,7 @@ export function isPermanentDocumentError(error: unknown): boolean {
     if (typeof status === 'number' && PERMANENT_CHUNKER_STATUS.has(status)) return true;
   }
   if (error.name === 'CloudRunJobError' && typeof status === 'number' && status >= 400 && status < 500 && !TRANSIENT_HTTP.has(status) && status !== 401 && status !== 403) return true;
-  return PERMANENT_MESSAGES.some((re) => re.test(error.message));
+  return PERMANENT_MESSAGES.some((re) => re.test(error.message)) || EXPLAINED_FAILURES.some(([re]) => re.test(error.message));
 }
 
 export function toPermanentTaskError(error: unknown, reason = 'document_permanent_failure'): PermanentTaskError {

@@ -2,6 +2,8 @@
  * Mensagem amigável para documentos com falha: nunca expõe detalhes internos (URLs, stack, nomes de serviços).
  * errorCode = token técnico estável reconhecido no texto bruto (ou PROCESSING_FAILED).
  */
+import { isPublicDocumentFailure } from '../../core/tasks/permanent-errors.js';
+
 const GENERIC = 'Não foi possível processar o documento. Tente novamente.';
 const SERVICE = 'O serviço de processamento está indisponível no momento. Tente novamente em alguns minutos.';
 const TIMEOUT = 'O processamento demorou mais do que o esperado. Tente novamente.';
@@ -19,6 +21,8 @@ const PUBLIC_TEXT_CODES: Array<[RegExp, string]> = [
 
 export function mapDocumentError(rawMessage: string | null | undefined): { errorCode: string; errorMessage: string } {
   const raw = (rawMessage ?? '').trim();
+  // O worker já gravou a explicação para o professor (senha, arquivo danificado, em branco): repetir como está.
+  if (isPublicDocumentFailure(raw)) return { errorCode: 'FILE_NOT_USABLE', errorMessage: raw };
   const code = raw.match(TOKEN)?.[1] ?? PUBLIC_TEXT_CODES.find(([pattern]) => pattern.test(raw))?.[1] ?? null;
   if (!code) return { errorCode: 'PROCESSING_FAILED', errorMessage: GENERIC };
   if (/^CLOUD_RUN_POLL_HTTP_(401|403)$/.test(code) || code.startsWith('GOOGLE_ADC_')) return { errorCode: code, errorMessage: SERVICE };

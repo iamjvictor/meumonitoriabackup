@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { professorFailureMessage } from '../../../core/tasks/handlers/handlers.js';
+import { canPublishWithUnreadableContent, TOO_MUCH_UNREADABLE_CONTENT_MESSAGE, UNREADABLE_FORMULA_TEXT } from '../knowledge-content-recovery.service.js';
 import { loadAndAssembleCheckpoints } from '../knowledge-generation-materializer.service.js';
 
 const documentId = '7af3c4ad-75a4-4dac-8327-becf514b8da4';
@@ -16,7 +18,10 @@ function assemble(formulas: Reading[], options: { stage?: string | null; omitRea
     ...formulas.map(({ text }, index) => ({ externalIndex: index + 1, level: null, type: 'FORMULA', text, bbox: null })),
   ];
   const files = [
-    { path: 'document.json', bytes: Buffer.from(JSON.stringify({ schema_name: 'DoclingDocument', texts: [] })) },
+    { path: 'document.json', bytes: Buffer.from(JSON.stringify({
+      schema_name: 'DoclingDocument',
+      texts: formulas.map(({ text }) => ({ label: 'formula', text, prov: [{ page_no: 1, bbox: { l: 0, t: 1, r: 1, b: 0, coord_origin: 'BOTTOMLEFT' } }] })),
+    })) },
     { path: 'document.md', bytes: Buffer.from('# Livro') },
     ...(options.omitImages ? [] : formulas.map((_, index) => ({ path: id(index), bytes: Buffer.from(`png-${index}`) }))),
     ...(options.extraFile ? [{ path: options.extraFile, bytes: Buffer.from('x') }] : []),
@@ -55,8 +60,27 @@ test('só fórmula incerta ou que não abre no KaTeX vira pendência', async () 
   assert.equal(result.ocrReviewFlags.get(`${batchKey}:1:2`)!.textSha256, sha(Buffer.from('x_1')));
 });
 
-test('fórmula sem leitura continua bloqueando a publicação', async () => {
-  await assert.rejects(assemble([{ text: '', status: 'UNREAD' }]), /FORMULA/u);
+test('uma fórmula sem leitura separa só o trecho dela e publica o restante', async () => {
+  const result = await assemble([{ text: 'x_1' }, { text: '', status: 'UNREAD' }, { text: 'y_1' }]);
+  assert.deepEqual([...result.ocrReviewFlags].map(([key, { code, elementType, textSha256 }]) => [key, code, elementType, textSha256]), [
+    [`${batchKey}:1:2`, 'CONTENT_UNREADABLE', 'FORMULA', null],
+  ]);
+  assert.deepEqual(result.pages[0]!.page.elements.map(({ text }) => text), ['Antes.', 'x_1', UNREADABLE_FORMULA_TEXT, 'y_1']);
+});
+
+test('muitas fórmulas sem leitura (ex.: leitor fora do ar) ainda bloqueiam, com motivo para o professor', async () => {
+  const error = await assemble(Array.from({ length: 4 }, () => ({ text: '', status: 'UNREAD' }))).then(() => null, (reason) => reason);
+  assert.match(error.message, /FORMULA/u);
+  assert.equal(professorFailureMessage(error), TOO_MUCH_UNREADABLE_CONTENT_MESSAGE);
+});
+
+test('limite de trechos ilegíveis: 1 sempre, 5% do documento, nunca com checkpoint corrompido', () => {
+  const unread = (count: number, code = 'FORMULA_TEXT_UNRECOVERABLE') => Array.from({ length: count }, () => ({ code, pageNumber: 1, externalIndex: 1, elementType: 'FORMULA', message: '' })) as never;
+  assert.equal(canPublishWithUnreadableContent(unread(1), 1), true);
+  assert.equal(canPublishWithUnreadableContent(unread(2), 10), false);
+  assert.equal(canPublishWithUnreadableContent(unread(26), 538), true);
+  assert.equal(canPublishWithUnreadableContent(unread(27), 538), false);
+  assert.equal(canPublishWithUnreadableContent(unread(1, 'DOCUMENT_JSON_UNREADABLE'), 538), false);
 });
 
 test('registro das leituras precisa bater com o perfil, o layout e as imagens', async () => {

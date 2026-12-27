@@ -69,7 +69,12 @@ test("exit não zero do parser é permanente: 1ª tentativa grava FAILED com men
 
 test("mensagem ao professor: negócio conhecido passa; erro desconhecido vira genérica sem detalhe interno", async () => {
   const { professorFailureMessage } = await import("./handlers.js");
-  assert.equal(professorFailureMessage(new Error("Nenhum chunk recuperavel foi produzido apos a validacao de qualidade.")), "Não encontramos conteúdo aproveitável no documento.");
+  assert.equal(professorFailureMessage(new Error("Nenhum chunk recuperavel foi produzido apos a validacao de qualidade.")), "Não encontramos texto nem imagens para aproveitar neste arquivo. Confira se ele não está em branco e envie outro.");
+  const { isPermanentDocumentError } = await import("../permanent-errors.js");
+  const blank = new Error("O documento não possui texto indexável nem assets visuais comprovados.");
+  assert.match(professorFailureMessage(blank), /em branco/);
+  assert.equal(isPermanentDocumentError(blank), true, "arquivo em branco não é repetido na fila");
+  assert.match(professorFailureMessage(Object.assign(new Error("O parser recusou a inspeção do original."), { code: "INVALID_PDF" })), /incompleto ou danificado/);
   assert.equal(professorFailureMessage(new Error("O PDF não possui páginas válidas (0 páginas)")), "O PDF não possui páginas válidas");
   for (const raw of ["connect ECONNREFUSED 10.0.0.1:5432", "Invalid `prisma.x.create()` invocation: { data: {...} }", "https://storage.example/secret?token=abc"]) {
     const message = professorFailureMessage(new Error(raw));

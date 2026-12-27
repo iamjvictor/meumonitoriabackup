@@ -33,6 +33,10 @@ test('mensagens amigáveis: mapeiam códigos técnicos sem vazar detalhes intern
   assert.match(mapDocumentError('INVALID_PDF').errorMessage, /inválido/);
   assert.match(mapDocumentError('INPUT_TOO_LARGE').errorMessage, /grande demais/);
   assert.deepEqual(mapDocumentError('TypeError: x is undefined at /app/dist/worker.js:10'), { errorCode: 'PROCESSING_FAILED', errorMessage: 'Não foi possível processar o documento. Tente novamente.' });
+  // o motivo que o worker já escreveu para o professor chega à listagem
+  const password = 'Este arquivo está protegido por senha. Remova a senha e envie novamente.';
+  assert.deepEqual(mapDocumentError(password), { errorCode: 'FILE_NOT_USABLE', errorMessage: password });
+  assert.equal(mapDocumentError(`${password}\n    at /app/dist/x.js:1`).errorCode, 'PROCESSING_FAILED', 'texto com detalhe interno não passa');
   assert.deepEqual(mapDocumentError(null), { errorCode: 'PROCESSING_FAILED', errorMessage: 'Não foi possível processar o documento. Tente novamente.' });
 });
 
