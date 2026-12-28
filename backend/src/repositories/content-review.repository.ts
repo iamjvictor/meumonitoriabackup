@@ -233,6 +233,7 @@ export async function listQuestionsForMonitor(userId: string, monitorId: string)
   const questions = await prisma.question.findMany({
     where: { monitorId, teacherId: teacher.id },
     include: {
+      questionBankItem: { select: { board: true, institution: true, examName: true, examYear: true } },
       topic: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true } },
       sources: {
