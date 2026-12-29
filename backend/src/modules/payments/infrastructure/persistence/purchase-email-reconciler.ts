@@ -52,6 +52,7 @@ export function createPurchaseEmailReconciler(settings: Settings, payments: Pick
           )
       ), eligible AS (
         SELECT s.id AS subscription_id, c.id AS charge_id, e.id AS event_id, e.occurred_at, e.event_type,
+               CASE WHEN e.event_type = 'PAYMENT_REFUNDED' THEN NULLIF(trim(e.payload #>> '{payment,installment}'), '') END AS installment_id,
                COALESCE(c.provider_payment_id, applied.after->>'providerSubscriptionId', s.id::text) AS resource_id
         FROM events e
         LEFT JOIN payment_charges c ON c.environment = ${settings.environment} AND c.provider_payment_id = e.payment_id
@@ -89,7 +90,7 @@ export function createPurchaseEmailReconciler(settings: Settings, payments: Pick
           WHEN 'PAYMENT_CONFIRMED' THEN 'payment-success:' || e.resource_id
           WHEN 'PAYMENT_RECEIVED' THEN 'payment-success:' || e.resource_id
           WHEN 'PAYMENT_OVERDUE' THEN 'PAYMENT_OVERDUE:' || e.resource_id || ':OVERDUE'
-          WHEN 'PAYMENT_REFUNDED' THEN 'PAYMENT_REFUNDED:' || e.resource_id || ':REFUNDED'
+          WHEN 'PAYMENT_REFUNDED' THEN 'PAYMENT_REFUNDED:' || COALESCE(e.installment_id, e.resource_id) || ':REFUNDED'
           WHEN 'PAYMENT_PARTIALLY_REFUNDED' THEN 'PAYMENT_REFUNDED:' || e.resource_id || ':PARTIALLY_REFUNDED'
           ELSE 'SUBSCRIPTION_CANCELED:' || e.resource_id || ':CANCELED'
         END AS student_key,

@@ -701,3 +701,34 @@ test('compra parcelada: 12 confirmações geram um único e-mail para cada lado,
     await removeFixture(fixture);
   }
 });
+
+test('estorno de compra parcelada: 12 avisos geram um único e-mail com o valor total e nada a reconciliar', skip, async () => {
+  const fixture = await createFixture(50, { providerSubscriptionId: null });
+  const inbox = new PrismaPaymentWebhookRepository('SANDBOX');
+  const installment = `ins-${fixture.runId}`;
+  const events: string[] = [];
+  const paidAt = new Date('2026-09-10T12:00:00Z');
+  const refundedAt = new Date('2026-09-10T18:00:00Z');
+  try {
+    for (let n = 1; n <= 12; n++) {
+      await paidEvent(fixture, `pay-est-${n}-${fixture.runId}`, paidAt.toISOString(), { installment, installmentNumber: n, value: 5, netValue: 4.8 });
+    }
+    for (let n = 1; n <= 12; n++) {
+      const payment = { id: `pay-est-${n}-${fixture.runId}`, externalReference: fixture.externalReference, installment, installmentNumber: n, value: 5 };
+      events.push((await prisma.paymentWebhookEvent.create({ data: {
+        environment: 'SANDBOX', providerEventId: `ref-${payment.id}`, eventType: 'PAYMENT_REFUNDED', payload: { payment }, createdAt: refundedAt,
+      } })).id);
+    }
+    const useCase = new ProcessPaymentWebhookUseCase(inbox, undefined, paymentEvents);
+    const results = await Promise.all(events.map((id) => useCase.execute(id)));
+    assert.equal(results.filter((r) => r.skipped).length, 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { purpose: 'PAYMENT_REFUNDED', idempotencyKey: { contains: fixture.runId } } }), 1);
+    const refund = await readEmail(purchaseEmailIdempotencyKey('PAYMENT_REFUNDED', installment, 'REFUNDED'));
+    assert.ok(refund.html.includes('59,90'));
+    const reconcile = createPurchaseEmailReconciler({ enabled: true, since: new Date('2026-09-09T00:00:00Z'), environment: 'SANDBOX' }, paymentEvents);
+    assert.equal(await reconcile({ now: new Date('2026-09-11T00:00:00Z'), signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 }), 0);
+  } finally {
+    await prisma.paymentWebhookEvent.deleteMany({ where: { id: { in: events } } });
+    await removeFixture(fixture);
+  }
+});

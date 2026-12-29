@@ -567,7 +567,8 @@ export class PaymentEventRepository {
         }));
       }
       return true;
-    });
+    // Estorno de compra parcelada também chega uma vez por parcela, tudo junto.
+    }, { transaction: { maxWait: 10_000, timeout: 20_000 } });
     return { updatedRows: applied ? 1 : 0, ...(applied ? { studentId: subscription.studentId } : {}) };
   }
 
@@ -659,12 +660,18 @@ export class PaymentEventRepository {
     if (!context.paymentId) return;
     const partial = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
     // Valor estornado real: estornos concluídos do webhook; no estorno total sem eles, o valor do próprio pagamento.
-    const refundedAmountCents = readRefundedCents(paymentPayload)
+    let refundedAmountCents = readRefundedCents(paymentPayload)
       ?? (partial ? null : readMoneyInCents(paymentPayload.value));
     // Sem o valor real não há e-mail a enviar: nunca se usa o preço do item nem R$ 0,00.
     if (refundedAmountCents === null) return;
+    // Estorno total de compra parcelada: um e-mail só (a chave é o parcelamento), com o valor da compra.
+    const installmentId = partial ? null : readString(paymentPayload.installment);
+    if (installmentId) {
+      const total = await transaction.paymentSubscription.findUnique({ where: { id: context.subscription.id }, select: { order: { select: { grossCents: true } } } });
+      refundedAmountCents = total?.order.grossCents || refundedAmountCents;
+    }
     await purchaseEmails.enqueuePaymentRefunded(transaction, {
-      ...common, paymentId: context.paymentId,
+      ...common, paymentId: installmentId ?? context.paymentId,
       event: partial ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
       refundedAmountCents, accessEffect: partial ? 'KEPT' : 'REVOKED',
     });
