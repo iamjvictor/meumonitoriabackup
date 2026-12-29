@@ -120,6 +120,14 @@ export class PrismaPaymentWebhookRepository implements PaymentWebhookInbox {
     return event;
   }
 
+  /** Evento que ainda não terminou: a tarefa que não conseguiu reivindicá-lo precisa ser entregue de novo. */
+  async isStillPending(eventId: string) {
+    const count = await prisma.paymentWebhookEvent.count({
+      where: { id: eventId, environment: this.environment, attempts: { lt: MAX_PAYMENT_WEBHOOK_ATTEMPTS }, state: { in: ['RECEIVED', 'FAILED', 'PROCESSING'] } },
+    });
+    return count > 0;
+  }
+
   findRecoverable(limit = 100) {
     return prisma.paymentWebhookEvent.findMany({
       where: {

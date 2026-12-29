@@ -79,9 +79,8 @@ export class StartPaymentAccountUseCase {
         durationMs: Date.now() - startedAt,
       });
       if (!created.apiKey) {
-        try { await this.repository.recordProviderWebhookSyncFailure(account.id, 'ASAAS_ACCOUNT_CREDENTIAL_MISSING'); }
-        catch (syncStateError) { console.error('Não foi possível persistir o estado de sincronização do webhook', { event: 'payments.asaas_subaccount_webhook_sync_state_write_failed', accountId: account.id, errorType: syncStateError instanceof Error ? syncStateError.name : 'UnknownError' }); }
-        return { ...account, webhookSyncState: 'FAILED' };
+        console.warn('Subconta criada sem chave de API; saldo indisponível até uma chave ser cadastrada', { event: 'payments.asaas_subaccount_credential_missing', accountId: account.id, providerAccountId: created.providerAccountId });
+        return account;
       }
       if (!await this.repository.claimProviderWebhookSync(account.id)) return account;
       try {

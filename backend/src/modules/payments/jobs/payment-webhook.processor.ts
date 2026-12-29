@@ -12,6 +12,7 @@ import { EmailOutboxCipher } from '../../email/outbox-crypto.js';
 import { EmailOutboxRepository } from '../../email/outbox.repository.js';
 import { TransientEmailError } from '../../email/transient-email-error.js';
 import type { TaskHandler } from '../../../core/tasks/task-queue.js';
+import { TaskInProgressError } from '../../../core/tasks/processed-tasks.js';
 import { PurchaseEmailClassifier } from '../infrastructure/persistence/purchase-email-classifier.js';
 import { listSubscriptionCharges } from '../infrastructure/providers/asaas/asaas-subscription-charges.js';
 import { AsaasHttpClient } from '../infrastructure/providers/asaas/asaas-http.client.js';
@@ -36,8 +37,16 @@ export function createPaymentWebhookProcessor(redis: Redis, repository = new Pri
   return { useCase, repository, emailOutboxRepository };
 }
 
-export function createPaymentWebhookTaskHandler(useCase: Pick<ProcessPaymentWebhookUseCase, 'execute'>): TaskHandler<'payments-webhooks'> {
-  return async ({ eventId }) => useCase.execute(eventId);
+export function createPaymentWebhookTaskHandler(
+  useCase: Pick<ProcessPaymentWebhookUseCase, 'execute'>,
+  repository?: Pick<PrismaPaymentWebhookRepository, 'isStillPending'>,
+): TaskHandler<'payments-webhooks'> {
+  return async ({ eventId }) => {
+    const result = await useCase.execute(eventId);
+    // Falhou há pouco (ou está em outra entrega): responder 503 para o Cloud Tasks tentar de novo, em vez de descartar.
+    if (result.skipped && await repository?.isStillPending(eventId)) throw new TaskInProgressError();
+    return result;
+  };
 }
 
 /**

@@ -257,27 +257,31 @@ export class PaymentAccountRepository {
           status: created.status,
           onboardingUrl: created.onboardingUrl,
           activationChannel: created.onboardingUrl ? 'ONBOARDING_URL' : 'EMAIL_ACTIVATION',
+          // Sem chave não há o que sincronizar: o webhook de status já foi cadastrado na criação da subconta.
+          ...(created.apiKey ? {} : { webhookSyncState: 'ACTIVE', webhookSyncNextAttemptAt: null }),
         },
       });
-      if (!created.apiKey) throw new Error('ASAAS_ACCOUNT_CREDENTIAL_MISSING');
-      const environment = (process.env.ASAAS_ENV?.toUpperCase() ?? 'SANDBOX') as 'SANDBOX' | 'PRODUCTION';
-      const encryptedCredential = this.credentialStore.encrypt(account.id, environment, created.apiKey);
-      const credentialId = randomUUID();
-      await transaction.paymentAccountCredential.create({
-        data: {
-          id: credentialId,
-          paymentAccountId: account.id,
-          environment,
-          ciphertext: encryptedCredential.ciphertext,
-          nonce: encryptedCredential.nonce,
-          authTag: encryptedCredential.authTag,
-          keyVersion: encryptedCredential.keyVersion,
-        },
-      });
-      await transaction.paymentAccount.update({
-        where: { id: account.id },
-        data: { credentialRef: credentialId },
-      });
+      // O Asaas pode criar a subconta sem devolver a apiKey. O repasse só usa a walletId; a chave serve ao saldo.
+      if (created.apiKey) {
+        const environment = (process.env.ASAAS_ENV?.toUpperCase() ?? 'SANDBOX') as 'SANDBOX' | 'PRODUCTION';
+        const encryptedCredential = this.credentialStore.encrypt(account.id, environment, created.apiKey);
+        const credentialId = randomUUID();
+        await transaction.paymentAccountCredential.create({
+          data: {
+            id: credentialId,
+            paymentAccountId: account.id,
+            environment,
+            ciphertext: encryptedCredential.ciphertext,
+            nonce: encryptedCredential.nonce,
+            authTag: encryptedCredential.authTag,
+            keyVersion: encryptedCredential.keyVersion,
+          },
+        });
+        await transaction.paymentAccount.update({
+          where: { id: account.id },
+          data: { credentialRef: credentialId },
+        });
+      }
       console.log('Conta de recebimento salva', {
         event: 'payments.persistence_write_completed',
         tableName: 'payment_accounts',

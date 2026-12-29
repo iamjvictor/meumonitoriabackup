@@ -567,7 +567,8 @@ export class PaymentEventRepository {
         }));
       }
       return true;
-    });
+    // Estorno de compra parcelada também chega uma vez por parcela, tudo junto.
+    }, { transaction: { maxWait: 10_000, timeout: 20_000 } });
     return { updatedRows: applied ? 1 : 0, ...(applied ? { studentId: subscription.studentId } : {}) };
   }
 
@@ -659,12 +660,18 @@ export class PaymentEventRepository {
     if (!context.paymentId) return;
     const partial = input.eventType === 'PAYMENT_PARTIALLY_REFUNDED';
     // Valor estornado real: estornos concluídos do webhook; no estorno total sem eles, o valor do próprio pagamento.
-    const refundedAmountCents = readRefundedCents(paymentPayload)
+    let refundedAmountCents = readRefundedCents(paymentPayload)
       ?? (partial ? null : readMoneyInCents(paymentPayload.value));
     // Sem o valor real não há e-mail a enviar: nunca se usa o preço do item nem R$ 0,00.
     if (refundedAmountCents === null) return;
+    // Estorno total de compra parcelada: um e-mail só (a chave é o parcelamento), com o valor da compra.
+    const installmentId = partial ? null : readString(paymentPayload.installment);
+    if (installmentId) {
+      const total = await transaction.paymentSubscription.findUnique({ where: { id: context.subscription.id }, select: { order: { select: { grossCents: true } } } });
+      refundedAmountCents = total?.order.grossCents || refundedAmountCents;
+    }
     await purchaseEmails.enqueuePaymentRefunded(transaction, {
-      ...common, paymentId: context.paymentId,
+      ...common, paymentId: installmentId ?? context.paymentId,
       event: partial ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
       refundedAmountCents, accessEffect: partial ? 'KEPT' : 'REVOKED',
     });
@@ -685,6 +692,18 @@ export class PaymentEventRepository {
     const purchaseEmails = this.purchaseEmails!;
     const providerPaymentId = readString(payment.id);
     if (!providerPaymentId) return;
+    // Compra parcelada: o Asaas manda um evento por parcela. A compra é uma só, então só a 1ª gera e-mail, com o total.
+    const installment = Boolean(readString(payment.installment));
+    if (installment && Number(payment.installmentNumber ?? 1) !== 1) return;
+    let amountCents = context.amountCents;
+    let totalRatio = 1;
+    if (installment) {
+      const total = await transaction.paymentSubscription.findUnique({ where: { id: context.subscription.id }, select: { order: { select: { grossCents: true } } } });
+      if (total?.order.grossCents && context.amountCents > 0) {
+        amountCents = total.order.grossCents;
+        totalRatio = amountCents / context.amountCents;
+      }
+    }
     const student = await transaction.student.findUnique({ where: { id: context.order.studentId }, select: { fullName: true, email: true } });
     const monitor = await transaction.monitor.findUnique({ where: { id: context.item.monitorId }, select: { name: true } });
     if (!student || !monitor) return;
@@ -694,11 +713,12 @@ export class PaymentEventRepository {
     const estimatedTeacherCents = teacherPercentage <= 0 ? 0
       : context.netCents === null ? null
         : Math.round(context.netCents * teacherPercentage / 100);
+    const teacherCents = split?.expectedCents ?? estimatedTeacherCents;
     const common = {
       paymentId: providerPaymentId, subscriptionId: context.subscription.id, recurring: context.recurring, studentName: student.fullName, studentEmail: student.email, productName: monitor.name,
-      amountCents: context.amountCents, paymentMethod: readString(payment.billingType) ?? '', nextDueAt: context.nextDueAt,
+      amountCents, paymentMethod: readString(payment.billingType) ?? '', nextDueAt: context.nextDueAt,
       teacher: teacher ? { name: teacher.fullName, email: teacher.email } : null,
-      teacherNetAmountCents: split?.expectedCents ?? estimatedTeacherCents,
+      teacherNetAmountCents: teacherCents === null ? null : Math.round(teacherCents * totalRatio),
     };
 
     await purchaseEmails.enqueuePendingPaidEmails(transaction, common);
@@ -1097,7 +1117,8 @@ export class PaymentEventRepository {
         }));
       }
       return { charge, accessGranted: true, state: 'PAYMENT_ACCESS_APPLIED' };
-    });
+    // Parcelas do mesmo pedido chegam juntas e fazem fila no lock; o padrão do Prisma (2 s / 5 s) não basta.
+    }, { transaction: { maxWait: 10_000, timeout: 20_000 } });
     if (!result.charge) return { updatedRows: 0, accessGranted: false, state: result.state };
     if (!result.accessGranted) {
       console.warn('Pagamento recebido após estorno ou contestação; acesso permanece revogado', { event: 'payments.payment_terminal_state_preserved', eventId: input.eventId, chargeId: result.charge.id, providerPaymentId, priorStatus: result.charge.status });

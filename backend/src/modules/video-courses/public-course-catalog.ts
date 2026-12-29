@@ -46,7 +46,9 @@ export function parsePublicCoursesAllowlist(raw: string | undefined): Set<string
 
 export function isTeacherListedForPublicCourses(username: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!username) return false;
-  return parsePublicCoursesAllowlist(env.PUBLIC_COURSES_ENABLED_TEACHERS).has(username.trim().toLowerCase());
+  const allowlist = parsePublicCoursesAllowlist(env.PUBLIC_COURSES_ENABLED_TEACHERS);
+  // "*" libera a vitrine para todos os professores.
+  return allowlist.has('*') || allowlist.has(username.trim().toLowerCase());
 }
 
 // Ponto único de elegibilidade do combo: course-offer-eligibility (compartilhado com o checkout).

@@ -16,6 +16,8 @@ test('allowlist vazia ou ausente não lista ninguém', () => {
   assert.equal(parsePublicCoursesAllowlist(undefined).size, 0);
   assert.equal(parsePublicCoursesAllowlist('').size, 0);
   assert.equal(isTeacherListedForPublicCourses('joao', { PUBLIC_COURSES_ENABLED_TEACHERS: '' } as any), false);
+  assert.equal(isTeacherListedForPublicCourses('qualquer', { PUBLIC_COURSES_ENABLED_TEACHERS: '*' } as any), true);
+  assert.equal(isTeacherListedForPublicCourses(undefined, { PUBLIC_COURSES_ENABLED_TEACHERS: '*' } as any), false);
 });
 
 test('allowlist aceita usernames separados por vírgula, sem diferenciar maiúsculas', () => {

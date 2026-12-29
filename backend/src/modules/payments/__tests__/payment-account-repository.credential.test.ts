@@ -64,3 +64,12 @@ test('busca a conta atual do ambiente solicitado, sem usar a conta Sandbox apont
 
   assert.equal(result?.currentPaymentAccount?.id, 'production-account');
 });
+
+test('Asaas não devolve a apiKey: a conta é salva e vinculada, sem credencial', async () => {
+  const { database, calls } = makeDatabase();
+  const repository = new PaymentAccountRepository({ encrypt: () => { throw new Error('não deveria cifrar'); }, decrypt: () => 'secret' }, database as any);
+  const account = await repository.persistCreatedAccount('user-1', input, { ...created, apiKey: undefined } as any);
+  assert.deepEqual(calls, ['account.create', 'profile.create', 'teacher.update']);
+  assert.equal(account.walletId, 'wal-1');
+  assert.equal(account.webhookSyncState, 'ACTIVE');
+});

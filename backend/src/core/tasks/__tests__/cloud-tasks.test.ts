@@ -201,3 +201,14 @@ test('tarefa autenticada sem X-CloudTasks-TaskName é descartada sem efeito', as
   assert.equal(effects, 0);
   await app.close();
 });
+
+test('webhook de pagamento ainda pendente responde 503 para o Cloud Tasks retentar; terminado responde 200', async () => {
+  let pending = true;
+  const useCase = { async execute() { return { skipped: true }; } };
+  const app = await buildApp({ 'payments-webhooks': createPaymentWebhookTaskHandler(useCase, { async isStillPending() { return pending; } }) });
+  const req = () => app.inject({ method: 'POST', url: '/internal/tasks/payments-webhook', headers: { authorization: tokenFor('payments-webhook'), 'x-cloudtasks-taskname': 'evt_p' }, payload: { eventId: 'evt_p' } });
+  assert.equal((await req()).statusCode, 503);
+  pending = false;
+  assert.equal((await req()).statusCode, 200);
+  await app.close();
+});
