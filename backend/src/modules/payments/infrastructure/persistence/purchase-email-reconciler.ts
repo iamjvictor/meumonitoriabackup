@@ -43,7 +43,9 @@ export function createPurchaseEmailReconciler(settings: Settings, payments: Pick
         WHERE w.environment = ${settings.environment}
           AND w.created_at > ${cutoff}::timestamptz - interval '1 day'
           AND (
-            (w.state = 'PAYMENT_ACCESS_APPLIED' AND w.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'))
+            (w.state = 'PAYMENT_ACCESS_APPLIED' AND w.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED')
+              -- Só a 1ª parcela tem e-mail; as demais não podem contar como e-mail faltando.
+              AND (w.payload #>> '{payment,installment}' IS NULL OR COALESCE(w.payload #>> '{payment,installmentNumber}', '1') = '1'))
             OR (w.state = 'SUBSCRIPTION_STATE_APPLIED' AND w.event_type IN (
               'PAYMENT_OVERDUE', 'PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED', 'SUBSCRIPTION_DELETED', 'SUBSCRIPTION_INACTIVATED'
             ))

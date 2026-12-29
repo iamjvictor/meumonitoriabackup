@@ -73,7 +73,7 @@ export async function registerInternalTasks(app: FastifyInstance, redis: Redis, 
   if (!invokerServiceAccount || !baseUrl) return false;
   const payments = createPaymentWebhookProcessor(redis);
   await app.register(internalTaskRoutes, {
-    handlers: { ...createDefaultQueueHandlers(), 'payments-webhooks': createPaymentWebhookTaskHandler(payments.useCase), ...extraHandlers },
+    handlers: { ...createDefaultQueueHandlers(), 'payments-webhooks': createPaymentWebhookTaskHandler(payments.useCase, payments.repository), ...extraHandlers },
     invokerServiceAccount,
     baseUrl,
     audience: source.CLOUD_TASKS_AUDIENCE?.trim() || undefined,

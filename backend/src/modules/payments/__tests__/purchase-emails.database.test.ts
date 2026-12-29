@@ -679,3 +679,25 @@ test('turma patrocinada não recebe e-mail de compra: continua só com os e-mail
     await removeFixture(fixture);
   }
 });
+
+test('compra parcelada: 12 confirmações geram um único e-mail para cada lado, com o valor total', skip, async () => {
+  const fixture = await createFixture(50, { providerSubscriptionId: null });
+  const id = (n: number) => `pay-parc-${n}-${fixture.runId}`;
+  try {
+    // Fora de ordem e em paralelo, como o Asaas entrega.
+    const results = await Promise.all([12, 3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => paidEvent(fixture, id(n), '2026-09-10T12:00:00.000Z', {
+      installment: `ins-${fixture.runId}`, installmentNumber: n, value: 5, netValue: 4.8, billingType: 'CREDIT_CARD',
+    })));
+    assert.equal(results.filter((r) => r.accessGranted).length, 12);
+    assert.equal(await prisma.paymentCharge.count({ where: { subscriptionId: fixture.subscription.id } }), 12);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: { idempotencyKey: { contains: fixture.runId } } }), 2);
+
+    const confirmed = await readEmail(paidPaymentEmailKey(id(1)));
+    assert.ok(confirmed.html.includes('59,90'));
+    const sale = await readEmail(purchaseEmailIdempotencyKey('TEACHER_NEW_SALE', id(1), 'PAID'));
+    assert.ok(sale.html.includes('59,90'));
+    assert.ok(sale.html.includes('28,75')); // 50% do líquido de uma parcela, proporcional ao total
+  } finally {
+    await removeFixture(fixture);
+  }
+});
